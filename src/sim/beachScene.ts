@@ -1,0 +1,2719 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  BEACH_BOUNDS,
+  KARTING_TRACK,
+  SAIL_SIZE_PRESETS,
+  WATER_POOLS_BY_TERRAIN,
+  WEATHER_SCENARIOS,
+  YACHT_SPECS,
+} from './catalog';
+import { getWindSpeedRgb, LandYachtSimulation, sampleWindFieldAt } from './physics';
+import {
+  createProceduralTextures,
+  type ProceduralTextureSet,
+} from './textures';
+import type {
+  AppMode,
+  AtmosphereKind,
+  CameraMode,
+  ChassisId,
+  CourseMark,
+  SailSizeId,
+  SandType,
+  SimTelemetry,
+  StopZoneConfig,
+  TerrainId,
+  WeatherScenarioId,
+  YachtClassId,
+} from './types';
+import {
+  buildLandYachtMesh,
+  updateYachtRigAnimation,
+  type YachtRigHandles,
+} from './yachtMesh';
+
+function detectSoftwareGl(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export interface BeachSceneOptions {
+  container: HTMLElement;
+  simulation: LandYachtSimulation;
+  onTelemetry: (t: SimTelemetry) => void;
+  onBeachClick?: (x: number, z: number) => void;
+  onAudioStep?: (t: SimTelemetry, dt: number) => void;
+  onDragSteer?: (steer: number | null) => void;
+}
+
+const _camTargetPos = new THREE.Vector3();
+const _camLookTarget = new THREE.Vector3();
+const _camCurLook = new THREE.Vector3(0, 1.8, 100);
+const _raycaster = new THREE.Raycaster();
+const _ndc = new THREE.Vector2();
+const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _hitPoint = new THREE.Vector3();
+const _dummy = new THREE.Object3D();
+const _color = new THREE.Color();
+
+interface SprayParticle {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  isWater: boolean;
+}
+
+interface WindArrowParticle {
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  maxLife: number;
+  heightNorm: number;
+  sizeJitter: number;
+}
+
+interface GullAgent {
+  group: THREE.Group;
+  leftWing: THREE.Mesh;
+  rightWing: THREE.Mesh;
+  angle: number;
+  radius: number;
+  height: number;
+  speed: number;
+  centerX: number;
+  centerZ: number;
+  phase: number;
+}
+
+const OCEAN_VERTEX_SHADER = `
+  uniform float uTime;
+  varying vec3 vWorldPos;
+  varying float vWaveH;
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    float shoreFactor = smoothstep(-102.0, -155.0, worldPosition.x);
+    float w1 = sin(worldPosition.x * 0.085 + uTime * 1.85) * 0.24;
+    float w2 = cos(worldPosition.z * 0.042 + uTime * 1.18) * 0.16;
+    float w3 = sin((worldPosition.x * 0.14 - worldPosition.z * 0.09) + uTime * 2.4) * 0.08;
+    float h = (w1 + w2 + w3) * (0.24 + 0.76 * shoreFactor);
+    worldPosition.y += h;
+    vWaveH = h;
+    vWorldPos = worldPosition.xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  }
+`;
+
+const OCEAN_FRAGMENT_SHADER = `
+  uniform float uTime;
+  uniform vec3 uDeepColor;
+  uniform vec3 uShallowColor;
+  uniform vec3 uFoamColor;
+  uniform vec3 uSunDir;
+  uniform vec3 uFogColor;
+  uniform float uFogDensity;
+
+  varying vec3 vWorldPos;
+  varying float vWaveH;
+  varying vec2 vUv;
+
+  void main() {
+    float distToShore = max(0.0, -102.0 - vWorldPos.x);
+    float shallowMix = exp(-distToShore * 0.035);
+    vec3 waterCol = mix(uDeepColor, uShallowColor, shallowMix);
+
+    // Procedural normal perturbation for crisp sun glitter ripples
+    float nx = cos(vWorldPos.x * 0.22 + uTime * 2.1) * 0.12 + sin(vWorldPos.z * 0.31 - uTime * 1.7) * 0.06;
+    float nz = sin(vWorldPos.z * 0.18 + uTime * 1.6) * 0.10 + cos(vWorldPos.x * 0.29 + uTime * 2.3) * 0.05;
+    vec3 N = normalize(vec3(nx, 1.0, nz));
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    vec3 L = normalize(uSunDir);
+    vec3 H = normalize(L + V);
+
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+    float spec = pow(max(dot(N, H), 0.0), 96.0) * 1.25;
+
+    // Sky reflection + sun specular glitter
+    waterCol = mix(waterCol, vec3(0.76, 0.89, 0.98), fresnel * 0.42);
+    waterCol += vec3(1.0, 0.94, 0.80) * spec;
+
+    // Animated shoreline surf bands & wave crest whitecaps right along seaEdgeX = -102
+    float surfWave1 = sin(distToShore * 0.46 - uTime * 2.3 + sin(vWorldPos.z * 0.035) * 1.8);
+    float surfBand = smoothstep(0.64, 0.94, surfWave1) * smoothstep(26.0, 1.5, distToShore);
+    float edgeWash = smoothstep(3.8, 0.05, distToShore);
+    float crestFoam = smoothstep(0.24, 0.42, vWaveH) * 0.45;
+    float foam = clamp(surfBand * 0.85 + edgeWash * 0.95 + crestFoam, 0.0, 1.0);
+    waterCol = mix(waterCol, uFoamColor, foam);
+
+    // Match scene FogExp2 seamlessly
+    float camDist = length(cameraPosition - vWorldPos);
+    float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
+    waterCol = mix(waterCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+    gl_FragColor = vec4(waterCol, 1.0);
+  }
+`;
+
+const GUST_CORRIDOR_VERTEX_SHADER = `
+  varying vec3 vWorldPos;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const GUST_CORRIDOR_FRAGMENT_SHADER = `
+  uniform float uTime;
+  uniform float uWindSpeedKts;
+  uniform float uWindFromRad;
+  uniform float uTurbulence;
+  uniform vec3 uCamPos;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vec2 uDir = vec2(-sin(uWindFromRad), cos(uWindFromRad));
+    vec2 cDir = vec2(uDir.y, -uDir.x);
+
+    float sDown = dot(vWorldPos.xz, uDir);
+    float sCross = dot(vWorldPos.xz, cDir);
+    float advect = max(4.5, uWindSpeedKts * 0.42);
+    float p = sDown - uTime * advect;
+
+    // Exact match to sampleWindFieldAt() in physics.ts so players catch REAL gusts!
+    float band1 = sin(p * 0.026 + sin(sCross * 0.021) * 1.45);
+    float band2 = cos(sCross * 0.034 + p * 0.015 - uTime * 0.14);
+    float band3 = sin(p * 0.048 - sCross * 0.024 + 0.7);
+    float combinedWave = band1 * 0.54 + band2 * 0.31 + band3 * 0.15;
+
+    // Smooth gust corridor mask (only highlight real stronger-air veins!)
+    float gustStrength = smoothstep(0.08, 0.78, combinedWave);
+    if (gustStrength < 0.02) discard;
+
+    // Sleek animated wind-ripple flow lines drifting downwind inside each gust corridor
+    float flowLines = sin(sCross * 0.85 + sin(p * 0.07) * 1.8) * 0.5 + 0.5;
+    float fastDash = sin(sDown * 0.22 - uTime * (advect * 0.52) + sCross * 0.14) * 0.5 + 0.5;
+    float streakPattern = smoothstep(0.45, 0.92, flowLines) * (0.45 + 0.55 * fastDash);
+
+    // Distance fade so horizon remains clean and natural
+    float camDist = length(uCamPos.xz - vWorldPos.xz);
+    float distFade = 1.0 - smoothstep(135.0, 320.0, camDist);
+
+    // Soft beach-edge fade (keep strictly on sand between sea edge and dunes)
+    float edgeFade = smoothstep(-101.0, -86.0, vWorldPos.x) * smoothstep(111.0, 88.0, vWorldPos.x);
+
+    // Tactical color: marine cyan/emerald for catchy risées, warm amber for strong gusts
+    float strongGust = smoothstep(16.5, 23.0, uWindSpeedKts + combinedWave * uWindSpeedKts * (0.28 + uTurbulence * 0.48));
+    vec3 colCyan = vec3(0.05, 0.58, 0.72);
+    vec3 colEmerald = vec3(0.06, 0.72, 0.51);
+    vec3 colAmber = vec3(0.96, 0.62, 0.08);
+    vec3 col = mix(colCyan, colEmerald, smoothstep(0.25, 0.75, gustStrength));
+    col = mix(col, colAmber, strongGust);
+    col = mix(col, vec3(0.92, 0.99, 1.0), streakPattern * 0.42);
+
+    // Subtle natural wind-ripple shimmer on sand so real gust corridors read cleanly without looking painted
+    float alpha = (gustStrength * 0.085 + gustStrength * streakPattern * 0.115) * distFade * edgeFade;
+    if (alpha < 0.008) discard;
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+function buildWindArrowGeometry(): THREE.BufferGeometry {
+  // Ultra-sleek streamlined wind arrow (thin tapered shaft + sharp pointed arrowhead)
+  // Crossed horizontal & delicate vertical fin so it stays razor-sharp in Cockpit, Chase, 3/4 & Top-down views!
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  const pushTri = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    nx: number, ny: number, nz: number,
+  ) => {
+    const base = positions.length / 3;
+    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    indices.push(base, base + 1, base + 2);
+  };
+
+  // Streamlined elongated proportions (~1.95 m total length, razor-clean silhouette)
+  const tipZ = 0.94;
+  const wingZ = 0.28;
+  const notchZ = 0.34;
+  const tailZ = -1.02;
+  const wingW = 0.145;
+  const neckW = 0.028;
+  const tailW = 0.015;
+
+  // 1. Horizontal sleek arrowhead + tapered shaft
+  pushTri(0, 0, tipZ, -wingW, 0, wingZ, 0, 0, notchZ, 0, 1, 0);
+  pushTri(0, 0, tipZ, 0, 0, notchZ, wingW, 0, wingZ, 0, 1, 0);
+  pushTri(-neckW, 0, notchZ, -tailW, 0, tailZ, tailW, 0, tailZ, 0, 1, 0);
+  pushTri(-neckW, 0, notchZ, tailW, 0, tailZ, neckW, 0, notchZ, 0, 1, 0);
+
+  // 2. Delicate vertical crossed fin (keeps every arrow crisp at Pilote eye-level!)
+  const finH = 0.115;
+  const neckH = 0.022;
+  const tailH = 0.012;
+  pushTri(0, 0, tipZ, 0, finH, wingZ, 0, 0, notchZ, 1, 0, 0);
+  pushTri(0, 0, tipZ, 0, 0, notchZ, 0, -finH, wingZ, 1, 0, 0);
+  pushTri(0, neckH, notchZ, 0, tailH, tailZ, 0, -tailH, tailZ, 1, 0, 0);
+  pushTri(0, neckH, notchZ, 0, -tailH, tailZ, 0, -neckH, notchZ, 1, 0, 0);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function buildWindLineGeometry(): THREE.BufferGeometry {
+  // Long, airy, razor-tapered 3D wind-stream line (~4.2 m long, crossed horizontal & vertical planes)
+  // Gives rich continuous wind lines across the beach readable from Cockpit, Chase, 3/4 & Top-down views!
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  const pushTri = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    nx: number, ny: number, nz: number,
+  ) => {
+    const base = positions.length / 3;
+    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    indices.push(base, base + 1, base + 2);
+  };
+
+  const headZ = 2.15;
+  const midF = 0.72;
+  const midB = -0.78;
+  const tailZ = -2.15;
+  const w = 0.024;
+  const h = 0.019;
+
+  // Horizontal tapered wind ribbon (pointed nose -> slim body -> pointed tail)
+  pushTri(0, 0, headZ, -w, 0, midF, w, 0, midF, 0, 1, 0);
+  pushTri(-w, 0, midF, -w * 0.8, 0, midB, w * 0.8, 0, midB, 0, 1, 0);
+  pushTri(-w, 0, midF, w * 0.8, 0, midB, w, 0, midF, 0, 1, 0);
+  pushTri(-w * 0.8, 0, midB, 0, 0, tailZ, w * 0.8, 0, midB, 0, 1, 0);
+
+  // Vertical crossed ribbon fin so lines stay legible at Pilote eye-level
+  pushTri(0, 0, headZ, 0, h, midF, 0, -h, midF, 1, 0, 0);
+  pushTri(0, h, midF, 0, h * 0.8, midB, 0, -h * 0.8, midB, 1, 0, 0);
+  pushTri(0, h, midF, 0, -h * 0.8, midB, 0, -h, midF, 1, 0, 0);
+  pushTri(0, h * 0.8, midB, 0, 0, tailZ, 0, -h * 0.8, midB, 1, 0, 0);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function buildMarramTussockGeometry(): THREE.BufferGeometry {
+  // Realistic multi-blade fanning marram grass (oyats) tussock instead of a solid cone
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const bladeCount = 7;
+
+  for (let b = 0; b < bladeCount; b++) {
+    const angle = (b / bladeCount) * Math.PI * 2 + (b % 2) * 0.28;
+    const tilt = 0.26 + (b % 3) * 0.14;
+    const h = 0.72 + (b % 3) * 0.22;
+    const w = 0.055;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const px = -sinA * w;
+    const pz = cosA * w;
+
+    const baseIdx = positions.length / 3;
+    // 4-vertex curved tapered grass blade (base L, base R, mid, tip)
+    const bx = cosA * 0.08;
+    const bz = sinA * 0.08;
+    const mx = cosA * (0.08 + tilt * 0.45);
+    const mz = sinA * (0.08 + tilt * 0.45);
+    const tx = cosA * (0.08 + tilt * 1.15);
+    const tz = sinA * (0.08 + tilt * 1.15);
+
+    positions.push(
+      bx - px, 0, bz - pz,
+      bx + px, 0, bz + pz,
+      mx - px * 0.55, h * 0.54, mz - pz * 0.55,
+      mx + px * 0.55, h * 0.54, mz + pz * 0.55,
+      tx, h, tz,
+    );
+    for (let k = 0; k < 5; k++) {
+      normals.push(cosA * 0.35, 0.92, sinA * 0.35);
+    }
+    indices.push(
+      baseIdx, baseIdx + 1, baseIdx + 2,
+      baseIdx + 1, baseIdx + 3, baseIdx + 2,
+      baseIdx + 2, baseIdx + 3, baseIdx + 4,
+    );
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+export class BeachSceneController {
+  private container: HTMLElement;
+  private sim: LandYachtSimulation;
+  private onTelemetry: (t: SimTelemetry) => void;
+  private onBeachClick?: (x: number, z: number) => void;
+  private onAudioStep?: (t: SimTelemetry, dt: number) => void;
+  private onDragSteer?: (steer: number | null) => void;
+
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private textures: ProceduralTextureSet;
+  private envRT: THREE.WebGLRenderTarget;
+
+  private yachtHandles: YachtRigHandles;
+  private currentYachtClass: YachtClassId;
+  private currentChassis: ChassisId;
+  private currentSailSize: SailSizeId;
+  private currentHullColor: string;
+  private currentSailPrimary: string;
+  private currentSailAccent: string;
+  private currentSailNumber: string;
+  private currentTerrain: TerrainId;
+  private currentSandType: SandType;
+  private currentAtmosphere: AtmosphereKind;
+  private ghostHandles: YachtRigHandles;
+
+  private hemiLight!: THREE.HemisphereLight;
+  private sunLight: THREE.DirectionalLight;
+  private sceneFog: THREE.FogExp2;
+  private skyDome!: THREE.Mesh;
+  private skyMat!: THREE.MeshBasicMaterial;
+  private beachSandMat!: THREE.MeshPhysicalMaterial;
+  private wetStripMesh!: THREE.Mesh;
+
+  // World groups
+  private beachGroup = new THREE.Group();
+  private poolsGroup = new THREE.Group();
+  private stBrevinGroup = new THREE.Group();
+  private kartingGroup = new THREE.Group();
+
+  private oceanMat!: THREE.ShaderMaterial;
+  private windSockPivot!: THREE.Group;
+  private windSockCone!: THREE.Mesh;
+  private gulls: GullAgent[] = [];
+
+  // Organic Streamlined Flowing 3D Wind Arrows + Long Wind Flow Lines (color-coded by wind force) & Rain
+  private windArrowMesh!: THREE.InstancedMesh;
+  private windFlowArrows: WindArrowParticle[] = [];
+  private windFlowCount = 340;
+  private windLineMesh!: THREE.InstancedMesh;
+  private windFlowLines: WindArrowParticle[] = [];
+  private windLineCount = 260;
+  private gustCorridorMesh!: THREE.Mesh;
+  private gustCorridorMat!: THREE.ShaderMaterial;
+  private rainMesh!: THREE.InstancedMesh;
+  private rainData: Array<{ x: number; y: number; z: number; speed: number }> = [];
+
+  // Tire tracks & spray
+  private trackMesh!: THREE.InstancedMesh;
+  private trackCursor = 0;
+  private trackDistAccum = 0;
+  private lastTrackX = 0;
+  private lastTrackZ = 110;
+
+  private sprayMesh!: THREE.InstancedMesh;
+  private sprayParticles: SprayParticle[] = [];
+  private spraySpawnTimer = 0;
+
+  private marksGroup = new THREE.Group();
+  private stopZoneGroup = new THREE.Group();
+
+  // Public interactive state
+  public cameraMode: CameraMode = 'haute';
+  public appMode: AppMode = 'pilotage';
+  public forceMapView = false;
+  public showVectors = false;
+  public showWindField = true;
+  public glanceAtSail = false;
+  public welcomeOrbit = false;
+
+  // Camera gesture state
+  private pointerDown = false;
+  private pointerButton = 0;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private orbitYaw = 0.72;
+  private orbitPitch = 0.28;
+  private orbitDist = 6.0;
+  private satYaw = 0.35;
+  private satPitch = 1.05;
+  private satDist = 210;
+  private topHeightM = 68;
+  private cockpitFreeYaw = 0;
+  private cockpitFreePitch = 0;
+  private pedPitch = 0;
+  private camSideOffset = 0;
+  private camSwayLat = 0;
+  private camAccelLag = 0;
+  private camLookAheadYaw = 0;
+
+  // Atmosphere lerp targets
+  private targetBgColor = new THREE.Color('#dceaf4');
+  private targetFogDensity = 0.00118;
+  private targetSunIntensity = 2.15;
+
+  private frameId = 0;
+  private disposed = false;
+  private lastPerfMs = 0;
+  private uiThrottleMs = 0;
+  private resizeObserver: ResizeObserver;
+
+  constructor(opts: BeachSceneOptions) {
+    this.container = opts.container;
+    this.sim = opts.simulation;
+    this.onTelemetry = opts.onTelemetry;
+    this.onBeachClick = opts.onBeachClick;
+    this.onAudioStep = opts.onAudioStep;
+    this.onDragSteer = opts.onDragSteer;
+
+    this.isSoftwareGl = detectSoftwareGl();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+    );
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(w, h);
+    this.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    const horizonHex = '#dceaf4';
+    this.scene.background = new THREE.Color(horizonHex);
+    this.sceneFog = new THREE.FogExp2(horizonHex, 0.00118);
+    this.scene.fog = this.sceneFog;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(56, w / h, 0.15, 1600);
+    this.camera.position.set(10, 9.5, 128);
+
+    this.hemiLight = new THREE.HemisphereLight(0xcde7ff, 0xcfae84, 0.94);
+    this.hemiLight.position.set(0, 90, 0);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xffe7c2, 2.15);
+    this.sunLight.position.set(-75, 58, -55);
+    this.sunLight.castShadow = !this.isSoftwareGl;
+    this.sunLight.shadow.mapSize.width = 2048;
+    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 260;
+    const d = 52;
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.025;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    const rimLight = new THREE.DirectionalLight(0x8bc9f5, 0.55);
+    rimLight.position.set(70, 32, 60);
+    this.scene.add(rimLight);
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createProceduralTextures(maxAniso);
+
+    this.buildSkyDome();
+    this.buildBeachWorld();
+    this.buildCoastalLandmarks();
+    this.buildStBrevinLandmark();
+    this.buildKartingWorld();
+    this.buildWindStreaks();
+    this.buildRainParticles();
+    this.buildTireTracksAndSpray();
+    this.buildSeagulls();
+
+    this.scene.add(this.beachGroup);
+    this.scene.add(this.poolsGroup);
+    this.scene.add(this.stBrevinGroup);
+    this.scene.add(this.kartingGroup);
+    this.scene.add(this.marksGroup);
+    this.scene.add(this.stopZoneGroup);
+
+    this.currentTerrain = this.sim.terrainId;
+    this.currentSandType = this.sim.sandType;
+    this.currentAtmosphere = this.sim.wind.atmosphere;
+    this.syncTerrain(this.currentTerrain);
+    this.syncSandType(this.currentSandType);
+    this.syncAtmosphere(this.currentAtmosphere);
+
+    this.currentYachtClass = this.sim.yachtId;
+    this.currentChassis = this.sim.tuning.chassis;
+    this.currentSailSize = this.sim.tuning.sailSizeId;
+    this.currentHullColor = this.sim.tuning.hullColor;
+    this.currentSailPrimary = this.sim.tuning.sailPrimaryColor;
+    this.currentSailAccent = this.sim.tuning.sailAccentColor;
+    this.currentSailNumber = this.sim.tuning.pilotSailNumber;
+
+    const sailPreset = SAIL_SIZE_PRESETS[this.currentSailSize];
+    this.yachtHandles = buildLandYachtMesh(
+      YACHT_SPECS[this.currentYachtClass],
+      this.currentChassis,
+      this.sim.tuning.seatColor,
+      this.currentSailPrimary,
+      this.currentSailAccent,
+      this.currentSailNumber,
+      this.textures.tireTreadMap,
+      this.textures.contactShadowMap,
+      maxAniso,
+      false,
+      this.currentHullColor,
+      sailPreset.mastHeightM,
+      sailPreset.boomLengthM,
+      this.textures.tireTreadNormalMap,
+      this.textures.carbonWeaveMap,
+      this.textures.carbonNormalMap,
+    );
+    this.scene.add(this.yachtHandles.root);
+
+    this.ghostHandles = buildLandYachtMesh(
+      YACHT_SPECS[this.currentYachtClass],
+      this.currentChassis,
+      this.sim.tuning.seatColor,
+      this.currentSailPrimary,
+      this.currentSailAccent,
+      this.currentSailNumber,
+      this.textures.tireTreadMap,
+      this.textures.contactShadowMap,
+      maxAniso,
+      true,
+      this.currentHullColor,
+      sailPreset.mastHeightM,
+      sailPreset.boomLengthM,
+      this.textures.tireTreadNormalMap,
+      this.textures.carbonWeaveMap,
+      this.textures.carbonNormalMap,
+    );
+    this.ghostHandles.root.visible = false;
+    this.scene.add(this.ghostHandles.root);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.handlePointerDown);
+    dom.addEventListener('contextmenu', this.handleContextMenu);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    dom.addEventListener('webglcontextlost', this.handleContextLost);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(this.container);
+
+    this.lastPerfMs = performance.now();
+    this.tick();
+  }
+
+  private buildSkyDome(): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d')!;
+
+    // Crisp sunlit Atlantic coastal sky gradient
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, 512);
+    skyGrad.addColorStop(0.0, '#16528e');
+    skyGrad.addColorStop(0.24, '#4189c6');
+    skyGrad.addColorStop(0.43, '#a9d0ec');
+    skyGrad.addColorStop(0.495, '#eef1ea');
+    skyGrad.addColorStop(0.525, '#dceaf4');
+    skyGrad.addColorStop(1.0, '#8fb4cd');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, 1024, 512);
+
+    // Warm sunlit coastal glow
+    const sunX = 275;
+    const sunY = 198;
+    const sunGlow = ctx.createRadialGradient(sunX, sunY, 5, sunX, sunY, 175);
+    sunGlow.addColorStop(0.0, 'rgba(255, 254, 244, 1.0)');
+    sunGlow.addColorStop(0.11, 'rgba(255, 243, 212, 0.90)');
+    sunGlow.addColorStop(0.36, 'rgba(255, 232, 190, 0.28)');
+    sunGlow.addColorStop(1.0, 'rgba(255, 232, 190, 0.0)');
+    ctx.fillStyle = sunGlow;
+    ctx.fillRect(sunX - 180, sunY - 180, 360, 360);
+
+    // Layered soft horizontal maritime cumulus bands
+    for (let i = 0; i < 32; i++) {
+      const cx = (i * 97 + Math.random() * 64) % 1024;
+      const cy = 128 + Math.random() * 98;
+      const rw = 70 + Math.random() * 140;
+      const rh = 9 + Math.random() * 16;
+      const cg = ctx.createRadialGradient(cx, cy, rh * 0.15, cx, cy, rw);
+      cg.addColorStop(0, 'rgba(255, 255, 255, 0.42)');
+      cg.addColorStop(0.55, 'rgba(244, 249, 254, 0.18)');
+      cg.addColorStop(1, 'rgba(244, 249, 254, 0)');
+      ctx.fillStyle = cg;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, rh / rw);
+      ctx.beginPath();
+      ctx.arc(0, 0, rw, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const skyTex = new THREE.CanvasTexture(canvas);
+    skyTex.colorSpace = THREE.SRGBColorSpace;
+    const skyGeo = new THREE.SphereGeometry(1400, 32, 20);
+    this.skyMat = new THREE.MeshBasicMaterial({
+      map: skyTex,
+      color: '#ffffff',
+      side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
+    });
+    this.skyDome = new THREE.Mesh(skyGeo, this.skyMat);
+    this.scene.add(this.skyDome);
+  }
+
+  private buildBeachWorld(): void {
+    // Single seamless coastal beach + gentle dune terrain mesh (ZERO harsh plane seams!)
+    // Spans x in [-112, +308] (width 420 centered at +98), z in [-1200, +1200] (length 2400)
+    const terrainGeo = new THREE.PlaneGeometry(420, 2400, 84, 140);
+    terrainGeo.rotateX(-Math.PI / 2);
+
+    const pos = terrainGeo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(pos.count * 3);
+    const cWet = new THREE.Color('#9e8e74');
+    const cHard = new THREE.Color('#e5d6bb');
+    const cDry = new THREE.Color('#f4e7cb');
+    const cDune = new THREE.Color('#ead7b2');
+    const cTmp = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i);
+      const lz = pos.getZ(i);
+      const wx = lx + 98; // world X in [-112, +308]
+
+      // Gentle flat foreshore (-112..+112) rising organically into soft coastal dunes (> +112)
+      let y = 0;
+      if (wx < BEACH_BOUNDS.seaEdgeX) {
+        y = (wx - BEACH_BOUNDS.seaEdgeX) * 0.04;
+      } else if (wx > BEACH_BOUNDS.duneEdgeX) {
+        const dt = THREE.MathUtils.clamp((wx - BEACH_BOUNDS.duneEdgeX) / 170, 0, 1);
+        y =
+          Math.pow(dt, 1.38) * 14.5 +
+          Math.sin(lz * 0.011 + wx * 0.028) * 2.1 * dt +
+          Math.cos(lz * 0.029) * 0.9 * dt;
+      }
+      pos.setY(i, y);
+
+      // Seamless natural vertex-color coastal transition
+      if (wx < BEACH_BOUNDS.seaEdgeX + 26) {
+        const f = THREE.MathUtils.smoothstep(wx, BEACH_BOUNDS.seaEdgeX - 2, BEACH_BOUNDS.seaEdgeX + 26);
+        cTmp.copy(cWet).lerp(cHard, f);
+      } else if (wx < BEACH_BOUNDS.softSandStartX) {
+        cTmp.copy(cHard);
+      } else if (wx < BEACH_BOUNDS.duneEdgeX) {
+        const f = THREE.MathUtils.smoothstep(wx, BEACH_BOUNDS.softSandStartX, BEACH_BOUNDS.duneEdgeX);
+        cTmp.copy(cHard).lerp(cDry, f);
+      } else {
+        const f = THREE.MathUtils.smoothstep(wx, BEACH_BOUNDS.duneEdgeX, BEACH_BOUNDS.duneEdgeX + 75);
+        cTmp.copy(cDry).lerp(cDune, f);
+      }
+      colors[i * 3] = cTmp.r;
+      colors[i * 3 + 1] = cTmp.g;
+      colors[i * 3 + 2] = cTmp.b;
+    }
+
+    terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    terrainGeo.computeVertexNormals();
+
+    this.beachSandMat = new THREE.MeshPhysicalMaterial({
+      map: this.textures.hardSandMap,
+      normalMap: this.textures.hardSandNormalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      vertexColors: true,
+      color: '#ffffff',
+      roughness: 0.64,
+      metalness: 0.03,
+      clearcoat: 0.06,
+      clearcoatRoughness: 0.28,
+    });
+    const beachTerrain = new THREE.Mesh(terrainGeo, this.beachSandMat);
+    beachTerrain.position.set(98, 0, 0);
+    beachTerrain.receiveShadow = true;
+    this.beachGroup.add(beachTerrain);
+
+    // Subtle mirror-sheen wet tide film along the water's edge with soft seamless alpha fade
+    const wetAlphaCanvas = document.createElement('canvas');
+    wetAlphaCanvas.width = 128;
+    wetAlphaCanvas.height = 8;
+    const waCtx = wetAlphaCanvas.getContext('2d')!;
+    const waGrad = waCtx.createLinearGradient(0, 0, 128, 0);
+    waGrad.addColorStop(0.0, '#ffffff');
+    waGrad.addColorStop(0.42, '#c0c0c0');
+    waGrad.addColorStop(0.78, '#404040');
+    waGrad.addColorStop(1.0, '#000000');
+    waCtx.fillStyle = waGrad;
+    waCtx.fillRect(0, 0, 128, 8);
+    const wetAlphaTex = new THREE.CanvasTexture(wetAlphaCanvas);
+
+    const wetStripGeo = new THREE.PlaneGeometry(34, 2400);
+    wetStripGeo.rotateX(-Math.PI / 2);
+    const wetStripMat = new THREE.MeshPhysicalMaterial({
+      color: '#867861',
+      normalMap: this.textures.wetSandNormalMap,
+      normalScale: new THREE.Vector2(0.22, 0.22),
+      roughness: 0.07,
+      metalness: 0.14,
+      clearcoat: 0.98,
+      clearcoatRoughness: 0.05,
+      alphaMap: wetAlphaTex,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.wetStripMesh = new THREE.Mesh(wetStripGeo, wetStripMat);
+    this.wetStripMesh.position.set(BEACH_BOUNDS.seaEdgeX + 17, 0.012, 0);
+    this.wetStripMesh.receiveShadow = true;
+    this.beachGroup.add(this.wetStripMesh);
+
+    // Realistic multi-blade fanning marram grass tussocks (oyats) along the coastal dunes
+    const grassCount = 540;
+    const grassGeo = buildMarramTussockGeometry();
+    const grassMat = new THREE.MeshStandardMaterial({
+      color: '#6e8458',
+      roughness: 0.92,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
+    for (let i = 0; i < grassCount; i++) {
+      const gx = BEACH_BOUNDS.duneEdgeX + 8 + Math.random() * 98;
+      const gz = (Math.random() - 0.5) * 1650;
+      const dt = THREE.MathUtils.clamp((gx - BEACH_BOUNDS.duneEdgeX) / 170, 0, 1);
+      const gy =
+        Math.pow(dt, 1.38) * 14.5 +
+        Math.sin(gz * 0.011 + gx * 0.028) * 2.1 * dt +
+        Math.cos(gz * 0.029) * 0.9 * dt;
+      _dummy.position.set(gx, gy - 0.06, gz);
+      _dummy.rotation.set(
+        (Math.random() - 0.5) * 0.22,
+        Math.random() * Math.PI * 2,
+        (Math.random() - 0.5) * 0.22,
+      );
+      const sc = 0.85 + Math.random() * 0.85;
+      _dummy.scale.set(sc, sc * (0.85 + Math.random() * 0.45), sc);
+      _dummy.updateMatrix();
+      grassInst.setMatrixAt(i, _dummy.matrix);
+      _color.setHSL(0.24 + (Math.random() - 0.5) * 0.05, 0.22 + Math.random() * 0.1, 0.36 + Math.random() * 0.12);
+      grassInst.setColorAt(i, _color);
+    }
+    grassInst.instanceMatrix.needsUpdate = true;
+    if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+    grassInst.computeBoundingSphere();
+    this.beachGroup.add(grassInst);
+
+    // Coastal Brittany granite outcrops nestled along the dune base (authentic Finistère touch)
+    const rockGeo = new THREE.DodecahedronGeometry(1.0, 1);
+    const rockPos = rockGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < rockPos.count; i++) {
+      const rx = rockPos.getX(i);
+      const ry = rockPos.getY(i);
+      const rz = rockPos.getZ(i);
+      const n = 0.82 + 0.28 * Math.sin(rx * 3.1 + ry * 2.7 + rz * 4.3);
+      rockPos.setXYZ(i, rx * n * 1.25, ry * n * 0.68, rz * n * 1.15);
+    }
+    rockGeo.computeVertexNormals();
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: '#6b6d6b',
+      roughness: 0.92,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const rockCount = 46;
+    const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+    for (let i = 0; i < rockCount; i++) {
+      const rx = BEACH_BOUNDS.duneEdgeX + 4 + Math.random() * 24;
+      const rz = -780 + (i / rockCount) * 1560 + (Math.random() - 0.5) * 28;
+      const dt = THREE.MathUtils.clamp((rx - BEACH_BOUNDS.duneEdgeX) / 170, 0, 1);
+      const ry = Math.pow(dt, 1.38) * 14.5;
+      const sc = 0.8 + Math.random() * 1.6;
+      _dummy.position.set(rx, ry + sc * 0.18, rz);
+      _dummy.rotation.set(Math.random() * 0.3, Math.random() * Math.PI * 2, Math.random() * 0.3);
+      _dummy.scale.set(sc * (0.9 + Math.random() * 0.5), sc * 0.72, sc * (0.9 + Math.random() * 0.6));
+      _dummy.updateMatrix();
+      rockInst.setMatrixAt(i, _dummy.matrix);
+      _color.setHSL(0.08 + Math.random() * 0.04, 0.06, 0.36 + Math.random() * 0.14);
+      rockInst.setColorAt(i, _color);
+    }
+    rockInst.instanceMatrix.needsUpdate = true;
+    if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
+    rockInst.computeBoundingSphere();
+    this.beachGroup.add(rockInst);
+
+    // Sculpted Maritime Pines along the upper dune ridge (trunk + organic canopy crowns)
+    const pineCount = 42;
+    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 6.2, 7);
+    trunkGeo.translate(0, 3.1, 0);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c4636', roughness: 0.94 });
+    const canopyGeo = new THREE.IcosahedronGeometry(2.8, 1);
+    canopyGeo.scale(1.35, 0.56, 1.25);
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: '#345236',
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, pineCount);
+    const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, pineCount * 2);
+    for (let i = 0; i < pineCount; i++) {
+      const px = BEACH_BOUNDS.duneEdgeX + 78 + Math.random() * 88;
+      const pz = -860 + (i / pineCount) * 1720 + (Math.random() - 0.5) * 30;
+      const dt = THREE.MathUtils.clamp((px - BEACH_BOUNDS.duneEdgeX) / 170, 0, 1);
+      const py =
+        Math.pow(dt, 1.38) * 14.5 +
+        Math.sin(pz * 0.011 + px * 0.028) * 2.1 * dt +
+        Math.cos(pz * 0.029) * 0.9 * dt;
+      const sc = 0.85 + Math.random() * 0.7;
+      const leanZ = 0.08 + Math.random() * 0.08;
+      _dummy.position.set(px, py - 0.3, pz);
+      _dummy.rotation.set(0, Math.random() * Math.PI * 2, -leanZ);
+      _dummy.scale.set(sc, sc, sc);
+      _dummy.updateMatrix();
+      trunkInst.setMatrixAt(i, _dummy.matrix);
+
+      // Two layered umbrella canopy crowns per maritime pine
+      _dummy.position.set(px + 0.35 * sc, py + 5.7 * sc, pz);
+      _dummy.rotation.set(0.06, Math.random() * Math.PI, -0.05);
+      _dummy.scale.set(sc * 1.15, sc * 0.92, sc * 1.1);
+      _dummy.updateMatrix();
+      canopyInst.setMatrixAt(i * 2, _dummy.matrix);
+
+      _dummy.position.set(px - 0.6 * sc, py + 4.5 * sc, pz + 0.5 * sc);
+      _dummy.scale.set(sc * 0.88, sc * 0.78, sc * 0.9);
+      _dummy.updateMatrix();
+      canopyInst.setMatrixAt(i * 2 + 1, _dummy.matrix);
+
+      _color.setHSL(0.32 + (Math.random() - 0.5) * 0.04, 0.28, 0.22 + Math.random() * 0.08);
+      canopyInst.setColorAt(i * 2, _color);
+      canopyInst.setColorAt(i * 2 + 1, _color);
+    }
+    trunkInst.instanceMatrix.needsUpdate = true;
+    canopyInst.instanceMatrix.needsUpdate = true;
+    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+    trunkInst.computeBoundingSphere();
+    canopyInst.computeBoundingSphere();
+    this.beachGroup.add(trunkInst, canopyInst);
+
+    // Custom GLSL Animated Atlantic Ocean Shader (swells + sun glitter + organic shoreline surf!)
+    const seaGeo = new THREE.PlaneGeometry(680, 2400, 48, 96);
+    seaGeo.rotateX(-Math.PI / 2);
+    this.oceanMat = new THREE.ShaderMaterial({
+      vertexShader: OCEAN_VERTEX_SHADER,
+      fragmentShader: OCEAN_FRAGMENT_SHADER,
+      uniforms: {
+        uTime: { value: 0 },
+        uDeepColor: { value: new THREE.Color('#0c4f78') },
+        uShallowColor: { value: new THREE.Color('#2894aa') },
+        uFoamColor: { value: new THREE.Color('#f7fcff') },
+        uSunDir: { value: new THREE.Vector3(-0.68, 0.52, -0.51).normalize() },
+        uFogColor: { value: new THREE.Color('#dceaf4') },
+        uFogDensity: { value: 0.00118 },
+      },
+    });
+    const seaMesh = new THREE.Mesh(seaGeo, this.oceanMat);
+    seaMesh.position.set(BEACH_BOUNDS.seaEdgeX - 340, 0.07, 0);
+    this.beachGroup.add(seaMesh);
+  }
+
+  private buildCoastalLandmarks(): void {
+    // Authentic Finistère / Baie de Douarnenez rocky headlands framing the bay (North & South capes!)
+    const buildHeadland = (centerX: number, centerZ: number, width: number, depth: number, peakH: number) => {
+      const geo = new THREE.PlaneGeometry(width, depth, 28, 20);
+      geo.rotateX(-Math.PI / 2);
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      const cols = new Float32Array(pos.count * 3);
+      const cRock = new THREE.Color('#5a5f63');
+      const cOchre = new THREE.Color('#7a6c57');
+      const cHeath = new THREE.Color('#4d6447');
+      const cTmp = new THREE.Color();
+
+      for (let i = 0; i < pos.count; i++) {
+        const lx = pos.getX(i);
+        const lz = pos.getZ(i);
+        const nx = lx / (width * 0.5);
+        const nz = lz / (depth * 0.5);
+        const dist = Math.hypot(nx * 0.9, nz);
+        const envelope = Math.max(0, 1 - dist * dist);
+        const ridge =
+          0.65 +
+          0.25 * Math.sin(lx * 0.018 + lz * 0.022) +
+          0.14 * Math.cos(lx * 0.041 - lz * 0.03);
+        const h = Math.pow(envelope, 1.25) * peakH * ridge;
+        pos.setY(i, h - 1.2);
+
+        if (h < peakH * 0.36) {
+          cTmp.copy(cRock).lerp(cOchre, THREE.MathUtils.clamp(h / (peakH * 0.36), 0, 1));
+        } else {
+          cTmp.copy(cOchre).lerp(cHeath, THREE.MathUtils.clamp((h - peakH * 0.36) / (peakH * 0.45), 0, 1));
+        }
+        cols[i * 3] = cTmp.r;
+        cols[i * 3 + 1] = cTmp.g;
+        cols[i * 3 + 2] = cTmp.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.92,
+        metalness: 0.02,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(centerX, 0, centerZ);
+      this.beachGroup.add(mesh);
+    };
+
+    // North rocky promontory (Pointe de Saint-Nic / Cap de la Chèvre silhouette)
+    buildHeadland(-140, -1040, 560, 280, 46);
+    // South bay headland closing the distant horizon naturally
+    buildHeadland(-120, 1080, 520, 260, 38);
+
+    // Distant headland lighthouse perched on the North rocky cape
+    const capeGroup = new THREE.Group();
+    capeGroup.position.set(-45, 22, -985);
+
+    const lh = new THREE.Group();
+    lh.position.set(0, 0, 0);
+    const towerWhite = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.55 });
+    const towerRed = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.45 });
+    const lanternMat = new THREE.MeshStandardMaterial({
+      color: '#fef08a',
+      emissive: '#fbbf24',
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
+    });
+
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 5.2, 26, 16), towerWhite);
+    base.position.y = 13;
+    lh.add(base);
+    const redBand = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 6.5, 16), towerRed);
+    redBand.position.y = 22.5;
+    lh.add(redBand);
+    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 3.8, 12), lanternMat);
+    lantern.position.y = 27.6;
+    lh.add(lantern);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(3.0, 3.2, 12), towerRed);
+    roof.position.y = 31.1;
+    lh.add(roof);
+
+    capeGroup.add(lh);
+    this.beachGroup.add(capeGroup);
+
+    // Live Windsock near the dune edge (instant real-world wind reference!)
+    const sockGroup = new THREE.Group();
+    sockGroup.position.set(78, 0, 55);
+    const sockPole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07, 0.1, 9.5, 10),
+      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.75, roughness: 0.28 }),
+    );
+    sockPole.position.y = 4.75;
+    sockGroup.add(sockPole);
+
+    this.windSockPivot = new THREE.Group();
+    this.windSockPivot.position.y = 9.2;
+    sockGroup.add(this.windSockPivot);
+
+    const sockGeo = new THREE.CylinderGeometry(0.15, 0.4, 2.6, 12, 1, true);
+    sockGeo.rotateX(Math.PI / 2);
+    sockGeo.translate(0, 0, 1.3);
+    const sockCanvas = document.createElement('canvas');
+    sockCanvas.width = 64;
+    sockCanvas.height = 128;
+    const sCtx = sockCanvas.getContext('2d')!;
+    ['#ef4444', '#ffffff', '#ef4444', '#ffffff', '#ef4444'].forEach((c, i) => {
+      sCtx.fillStyle = c;
+      sCtx.fillRect(0, (i * 128) / 5, 64, 128 / 5 + 1);
+    });
+    const sockTex = new THREE.CanvasTexture(sockCanvas);
+    sockTex.colorSpace = THREE.SRGBColorSpace;
+    this.windSockCone = new THREE.Mesh(
+      sockGeo,
+      new THREE.MeshStandardMaterial({ map: sockTex, roughness: 0.55, side: THREE.DoubleSide }),
+    );
+    this.windSockPivot.add(this.windSockCone);
+    this.scene.add(sockGroup);
+
+    // Clean weathered wooden dune fence posts (ganivelles)
+    const woodMat = new THREE.MeshStandardMaterial({ color: '#9c8365', roughness: 0.92 });
+    const postCount = 110;
+    const postGeo = new THREE.CylinderGeometry(0.07, 0.08, 1.25, 6);
+    postGeo.translate(0, 0.6, 0);
+    const postInst = new THREE.InstancedMesh(postGeo, woodMat, postCount);
+    for (let i = 0; i < postCount; i++) {
+      const pz = -820 + i * 15;
+      const px = BEACH_BOUNDS.duneEdgeX + 1.5 + Math.sin(i * 0.35) * 1.1;
+      _dummy.position.set(px, 0.02, pz);
+      _dummy.rotation.set(0, 0, (Math.random() - 0.5) * 0.08);
+      _dummy.scale.set(1, 0.9 + Math.random() * 0.18, 1);
+      _dummy.updateMatrix();
+      postInst.setMatrixAt(i, _dummy.matrix);
+    }
+    postInst.instanceMatrix.needsUpdate = true;
+    postInst.computeBoundingSphere();
+    this.beachGroup.add(postInst);
+  }
+
+  private buildStBrevinLandmark(): void {
+    const woodMat = new THREE.MeshStandardMaterial({ color: '#6b533b', roughness: 0.9 });
+    for (let g = 0; g < 3; g++) {
+      const gz = -240 + g * 240;
+      for (let p = 0; p < 12; p++) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 1.8, 8), woodMat);
+        post.position.set(-108 - p * 4.5, 0.85, gz);
+        this.stBrevinGroup.add(post);
+      }
+    }
+    const tower = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.4, 0.65, 9, 10),
+      new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.45 }),
+    );
+    tower.position.set(-138, 4.5, -40);
+    this.stBrevinGroup.add(tower);
+    this.stBrevinGroup.visible = false;
+  }
+
+  private buildKartingWorld(): void {
+    const grassGeo = new THREE.PlaneGeometry(900, 900);
+    grassGeo.rotateX(-Math.PI / 2);
+    const grassMat = new THREE.MeshStandardMaterial({
+      color: '#3c6731',
+      roughness: 0.94,
+      metalness: 0.01,
+    });
+    const grass = new THREE.Mesh(grassGeo, grassMat);
+    grass.receiveShadow = true;
+    this.kartingGroup.add(grass);
+
+    // Asphalt Oval Ring with procedural grain texture!
+    const shape = new THREE.Shape();
+    shape.absellipse(0, 0, KARTING_TRACK.rxOuter, KARTING_TRACK.rzOuter, 0, Math.PI * 2, false, 0);
+    const hole = new THREE.Path();
+    hole.absellipse(0, 0, KARTING_TRACK.rxInner, KARTING_TRACK.rzInner, 0, Math.PI * 2, true, 0);
+    shape.holes.push(hole);
+
+    const asphaltGeo = new THREE.ShapeGeometry(shape, 64);
+    asphaltGeo.rotateX(-Math.PI / 2);
+    const asphaltMat = new THREE.MeshStandardMaterial({
+      map: this.textures.asphaltMap,
+      roughness: 0.74,
+      metalness: 0.08,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const asphalt = new THREE.Mesh(asphaltGeo, asphaltMat);
+    asphalt.position.y = 0.02;
+    asphalt.receiveShadow = true;
+    this.kartingGroup.add(asphalt);
+
+    const pitGeo = new THREE.PlaneGeometry(22, 184);
+    pitGeo.rotateX(-Math.PI / 2);
+    const pit = new THREE.Mesh(pitGeo, asphaltMat);
+    pit.position.set(-47, 0.022, 0);
+    pit.receiveShadow = true;
+    this.kartingGroup.add(pit);
+
+    // Red/White racing kerbs
+    const kerbRed = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.55 });
+    const kerbWhite = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.55 });
+    const kerbGeo = new THREE.BoxGeometry(2.6, 0.1, 6.2);
+    for (let i = 0; i < 48; i++) {
+      const ang = (i / 48) * Math.PI * 2;
+      const mat = i % 2 === 0 ? kerbRed : kerbWhite;
+
+      const kxOut = Math.cos(ang) * (KARTING_TRACK.rxOuter + 1.2);
+      const kzOut = Math.sin(ang) * (KARTING_TRACK.rzOuter + 1.2);
+      const outMesh = new THREE.Mesh(kerbGeo, mat);
+      outMesh.position.set(kxOut, 0.05, kzOut);
+      outMesh.rotation.y = -ang;
+      this.kartingGroup.add(outMesh);
+
+      const kxIn = Math.cos(ang) * (KARTING_TRACK.rxInner - 1.2);
+      const kzIn = Math.sin(ang) * (KARTING_TRACK.rzInner - 1.2);
+      const inMesh = new THREE.Mesh(kerbGeo, mat);
+      inMesh.position.set(kxIn, 0.05, kzIn);
+      inMesh.rotation.y = -ang;
+      this.kartingGroup.add(inMesh);
+    }
+
+    const towerMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.45 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.4 });
+    const paddock = new THREE.Mesh(new THREE.BoxGeometry(10, 7.5, 22), towerMat);
+    paddock.position.set(-76, 3.75, 20);
+    paddock.castShadow = !this.isSoftwareGl;
+    this.kartingGroup.add(paddock);
+
+    const roofBanner = new THREE.Mesh(new THREE.BoxGeometry(10.6, 1.4, 22.6), accentMat);
+    roofBanner.position.set(-76, 8.0, 20);
+    this.kartingGroup.add(roofBanner);
+
+    this.kartingGroup.visible = false;
+  }
+
+  private buildSeagulls(): void {
+    const bodyMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 });
+    const wingGeo = new THREE.BoxGeometry(0.95, 0.05, 0.28);
+    wingGeo.translate(0.47, 0, 0);
+    const bodyGeo = new THREE.CapsuleGeometry(0.1, 0.35, 4, 6);
+    bodyGeo.rotateX(Math.PI / 2);
+
+    for (let i = 0; i < 7; i++) {
+      const group = new THREE.Group();
+      group.add(new THREE.Mesh(bodyGeo, bodyMat));
+
+      const rightWing = new THREE.Mesh(wingGeo, bodyMat);
+      const leftWing = new THREE.Mesh(wingGeo, bodyMat);
+      leftWing.scale.x = -1;
+      group.add(rightWing, leftWing);
+
+      this.beachGroup.add(group);
+      this.gulls.push({
+        group,
+        leftWing,
+        rightWing,
+        angle: Math.random() * Math.PI * 2,
+        radius: 38 + Math.random() * 55,
+        height: 18 + Math.random() * 18,
+        speed: 0.22 + Math.random() * 0.18,
+        centerX: -70 + Math.random() * 60,
+        centerZ: -160 + i * 55,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+  }
+
+  private buildWindStreaks(): void {
+    // Keep gustCorridorMesh unused/hidden so the natural beach sand stays photorealistic & clean
+    const gustGeo = new THREE.PlaneGeometry(1, 1);
+    this.gustCorridorMat = new THREE.ShaderMaterial({
+      vertexShader: GUST_CORRIDOR_VERTEX_SHADER,
+      fragmentShader: GUST_CORRIDOR_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uWindSpeedKts: { value: 14 },
+        uWindFromRad: { value: THREE.MathUtils.degToRad(265) },
+        uTurbulence: { value: 0.36 },
+        uCamPos: { value: new THREE.Vector3() },
+      },
+    });
+    this.gustCorridorMesh = new THREE.Mesh(gustGeo, this.gustCorridorMat);
+    this.gustCorridorMesh.visible = false;
+
+    // 1. Organic Flowing Streamlined 3D Wind Arrows (color-coded by wind force, matching side legend!)
+    const count = this.windFlowCount;
+    const arrowGeo = buildWindArrowGeometry();
+
+    const arrowMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.windArrowMesh = new THREE.InstancedMesh(arrowGeo, arrowMat, count);
+    this.windArrowMesh.frustumCulled = false;
+
+    this.windFlowArrows = [];
+    for (let i = 0; i < count; i++) {
+      const maxLife = 2.8 + Math.random() * 2.8;
+      const heightNorm = Math.random();
+      this.windFlowArrows.push({
+        x: -104 + Math.random() * 214,
+        y: 0.5 + heightNorm * 3.2,
+        z: this.sim.z + (Math.random() - 0.5) * 250,
+        age: Math.random() * maxLife,
+        maxLife,
+        heightNorm,
+        sizeJitter: 0.78 + Math.random() * 0.44,
+      });
+      _dummy.position.set(0, -10, 0);
+      _dummy.scale.set(0, 0, 0);
+      _dummy.updateMatrix();
+      this.windArrowMesh.setMatrixAt(i, _dummy.matrix);
+      this.windArrowMesh.setColorAt(i, _color.set('#38bdf8'));
+    }
+
+    this.windArrowMesh.instanceMatrix.needsUpdate = true;
+    if (this.windArrowMesh.instanceColor) this.windArrowMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.windArrowMesh);
+
+    // 2. Flowing Tapered 3D Wind Lines ("lignes de vent") sweeping across the beach alongside the arrows!
+    const lineCount = this.windLineCount;
+    const lineGeo = buildWindLineGeometry();
+    const lineMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.44,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.windLineMesh = new THREE.InstancedMesh(lineGeo, lineMat, lineCount);
+    this.windLineMesh.frustumCulled = false;
+
+    this.windFlowLines = [];
+    for (let i = 0; i < lineCount; i++) {
+      const maxLife = 2.4 + Math.random() * 2.4;
+      const heightNorm = Math.random();
+      this.windFlowLines.push({
+        x: -104 + Math.random() * 214,
+        y: 0.42 + heightNorm * 3.5,
+        z: this.sim.z + (Math.random() - 0.5) * 240,
+        age: Math.random() * maxLife,
+        maxLife,
+        heightNorm,
+        sizeJitter: 0.8 + Math.random() * 0.65,
+      });
+      _dummy.position.set(0, -10, 0);
+      _dummy.scale.set(0, 0, 0);
+      _dummy.updateMatrix();
+      this.windLineMesh.setMatrixAt(i, _dummy.matrix);
+      this.windLineMesh.setColorAt(i, _color.set('#38bdf8'));
+    }
+
+    this.windLineMesh.instanceMatrix.needsUpdate = true;
+    if (this.windLineMesh.instanceColor) this.windLineMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.windLineMesh);
+  }
+
+  private buildRainParticles(): void {
+    const count = 300;
+    const rainGeo = new THREE.BoxGeometry(0.025, 1.35, 0.025);
+    const rainMat = new THREE.MeshBasicMaterial({
+      color: '#cfe8ff',
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
+    this.rainMesh = new THREE.InstancedMesh(rainGeo, rainMat, count);
+    this.rainMesh.frustumCulled = false;
+    this.rainMesh.visible = false;
+
+    for (let i = 0; i < count; i++) {
+      this.rainData.push({
+        x: (Math.random() - 0.5) * 90,
+        y: Math.random() * 28,
+        z: (Math.random() - 0.5) * 90,
+        speed: 22 + Math.random() * 10,
+      });
+    }
+    this.scene.add(this.rainMesh);
+  }
+
+  private buildTireTracksAndSpray(): void {
+    const trackCount = 320;
+    const trackGeo = new THREE.PlaneGeometry(0.24, 1.15);
+    trackGeo.rotateX(-Math.PI / 2);
+    const trackMat = new THREE.MeshBasicMaterial({
+      color: '#8a7352',
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.trackMesh = new THREE.InstancedMesh(trackGeo, trackMat, trackCount);
+    this.trackMesh.frustumCulled = false;
+    _dummy.scale.set(0, 0, 0);
+    _dummy.updateMatrix();
+    for (let i = 0; i < trackCount; i++) {
+      this.trackMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.trackMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.trackMesh);
+
+    const sprayCount = 110;
+    const sprayGeo = new THREE.DodecahedronGeometry(0.14, 0);
+    const sprayMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      roughness: 0.85,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+    this.sprayMesh = new THREE.InstancedMesh(sprayGeo, sprayMat, sprayCount);
+    this.sprayMesh.frustumCulled = false;
+    for (let i = 0; i < sprayCount; i++) {
+      this.sprayParticles.push({
+        x: 0,
+        y: -10,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 0.5,
+        isWater: false,
+      });
+      this.sprayMesh.setMatrixAt(i, _dummy.matrix);
+      this.sprayMesh.setColorAt(i, _color.set('#e5d2b0'));
+    }
+    this.sprayMesh.instanceMatrix.needsUpdate = true;
+    if (this.sprayMesh.instanceColor) this.sprayMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.sprayMesh);
+  }
+
+  public syncTerrain(terrainId: TerrainId): void {
+    this.currentTerrain = terrainId;
+    const isKarting = terrainId === 'karting';
+    this.beachGroup.visible = !isKarting;
+    this.poolsGroup.visible = !isKarting;
+    this.stBrevinGroup.visible = terrainId === 'st_brevin';
+    this.kartingGroup.visible = isKarting;
+
+    while (this.poolsGroup.children.length > 0) {
+      const child = this.poolsGroup.children[0] as THREE.Mesh;
+      this.poolsGroup.remove(child);
+      child.geometry.dispose();
+    }
+
+    if (!isKarting) {
+      const poolMat = new THREE.MeshPhysicalMaterial({
+        color: '#227496',
+        roughness: 0.06,
+        metalness: 0.28,
+        clearcoat: 0.96,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const rimMat = new THREE.MeshStandardMaterial({
+        color: '#9a8462',
+        roughness: 0.35,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      for (const pool of WATER_POOLS_BY_TERRAIN[terrainId]) {
+        // Damp wet-sand rim around each bâche
+        const rimGeo = new THREE.CircleGeometry(1, 32);
+        rimGeo.rotateX(-Math.PI / 2);
+        const rim = new THREE.Mesh(rimGeo, rimMat);
+        rim.position.set(pool.x, 0.022, pool.z);
+        rim.scale.set(pool.rx * 1.18, 1, pool.rz * 1.12);
+        this.poolsGroup.add(rim);
+
+        const g = new THREE.CircleGeometry(1, 32);
+        g.rotateX(-Math.PI / 2);
+        const m = new THREE.Mesh(g, poolMat);
+        m.position.set(pool.x, 0.036, pool.z);
+        m.scale.set(pool.rx, 1, pool.rz);
+        this.poolsGroup.add(m);
+      }
+    }
+
+    _dummy.scale.set(0, 0, 0);
+    _dummy.updateMatrix();
+    for (let i = 0; i < this.trackMesh.count; i++) {
+      this.trackMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.trackMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public syncSandType(sandType: SandType): void {
+    this.currentSandType = sandType;
+    if (sandType === 'mouille') {
+      this.beachSandMat.map = this.textures.wetSandMap;
+      this.beachSandMat.normalMap = this.textures.wetSandNormalMap;
+      this.beachSandMat.normalScale.set(0.3, 0.3);
+      this.beachSandMat.color.set('#d7dce0');
+      this.beachSandMat.roughness = 0.14;
+      this.beachSandMat.metalness = 0.16;
+      this.beachSandMat.clearcoat = 0.94;
+      this.beachSandMat.clearcoatRoughness = 0.1;
+      this.wetStripMesh.visible = true;
+    } else if (sandType === 'ridins') {
+      this.beachSandMat.map = this.textures.ridinsSandMap;
+      this.beachSandMat.normalMap = this.textures.ridinsSandNormalMap;
+      this.beachSandMat.normalScale.set(1.15, 1.15);
+      this.beachSandMat.color.set('#ffffff');
+      this.beachSandMat.roughness = 0.78;
+      this.beachSandMat.metalness = 0.03;
+      this.beachSandMat.clearcoat = 0.04;
+      this.wetStripMesh.visible = true;
+    } else if (sandType === 'mou') {
+      this.beachSandMat.map = this.textures.softSandMap;
+      this.beachSandMat.normalMap = this.textures.softSandNormalMap;
+      this.beachSandMat.normalScale.set(0.85, 0.85);
+      this.beachSandMat.color.set('#fff9ec');
+      this.beachSandMat.roughness = 0.96;
+      this.beachSandMat.metalness = 0.0;
+      this.beachSandMat.clearcoat = 0.0;
+      this.wetStripMesh.visible = false;
+    } else {
+      this.beachSandMat.map = this.textures.hardSandMap;
+      this.beachSandMat.normalMap = this.textures.hardSandNormalMap;
+      this.beachSandMat.normalScale.set(0.55, 0.55);
+      this.beachSandMat.color.set('#ffffff');
+      this.beachSandMat.roughness = 0.62;
+      this.beachSandMat.metalness = 0.04;
+      this.beachSandMat.clearcoat = 0.08;
+      this.wetStripMesh.visible = true;
+    }
+    this.beachSandMat.needsUpdate = true;
+
+    // Refresh foreshore puddles according to sand wetness
+    while (this.poolsGroup.children.length > 0) {
+      const child = this.poolsGroup.children[0] as THREE.Mesh;
+      this.poolsGroup.remove(child);
+      child.geometry.dispose();
+    }
+    const pools =
+      sandType === 'mouille'
+        ? WATER_POOLS_BY_TERRAIN.beach_baches
+        : sandType === 'lisse'
+          ? WATER_POOLS_BY_TERRAIN.beach_smooth
+          : [];
+    if (pools.length > 0 && this.currentTerrain !== 'karting') {
+      const poolMat = new THREE.MeshPhysicalMaterial({
+        color: '#227496',
+        roughness: 0.06,
+        metalness: 0.28,
+        clearcoat: 0.96,
+        transparent: true,
+        opacity: sandType === 'mouille' ? 0.76 : 0.62,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const rimMat = new THREE.MeshStandardMaterial({
+        color: '#9a8462',
+        roughness: 0.35,
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      for (const pool of pools) {
+        const rimGeo = new THREE.CircleGeometry(1, 32);
+        rimGeo.rotateX(-Math.PI / 2);
+        const rim = new THREE.Mesh(rimGeo, rimMat);
+        rim.position.set(pool.x, 0.022, pool.z);
+        rim.scale.set(pool.rx * 1.18, 1, pool.rz * 1.12);
+        this.poolsGroup.add(rim);
+
+        const g = new THREE.CircleGeometry(1, 32);
+        g.rotateX(-Math.PI / 2);
+        const m = new THREE.Mesh(g, poolMat);
+        m.position.set(pool.x, 0.036, pool.z);
+        m.scale.set(pool.rx, 1, pool.rz);
+        this.poolsGroup.add(m);
+      }
+    }
+  }
+
+  public syncAtmosphere(atmo: AtmosphereKind): void {
+    this.currentAtmosphere = atmo;
+    if (atmo === 'squall_rain') {
+      this.targetBgColor.set('#64748b');
+      this.targetFogDensity = 0.0034;
+      this.targetSunIntensity = 1.1;
+      this.skyMat.color.set('#7a8b9e');
+      this.oceanMat.uniforms.uDeepColor.value.set('#1e3a4c');
+      this.oceanMat.uniforms.uShallowColor.value.set('#385f70');
+      this.rainMesh.visible = true;
+    } else if (atmo === 'hazy') {
+      this.targetBgColor.set('#c4d8e8');
+      this.targetFogDensity = 0.0021;
+      this.targetSunIntensity = 1.75;
+      this.skyMat.color.set('#eef4f9');
+      this.oceanMat.uniforms.uDeepColor.value.set('#125478');
+      this.oceanMat.uniforms.uShallowColor.value.set('#2b879e');
+      this.rainMesh.visible = false;
+    } else {
+      this.targetBgColor.set('#dceaf4');
+      this.targetFogDensity = 0.00118;
+      this.targetSunIntensity = 2.18;
+      this.skyMat.color.set('#ffffff');
+      this.oceanMat.uniforms.uDeepColor.value.set('#0c4f78');
+      this.oceanMat.uniforms.uShallowColor.value.set('#2894aa');
+      this.rainMesh.visible = false;
+    }
+  }
+
+  public syncWeather(weatherId: WeatherScenarioId): void {
+    this.syncAtmosphere(WEATHER_SCENARIOS[weatherId].config.atmosphere);
+  }
+
+  public adjustCameraZoom(deltaY: number): boolean {
+    if (this.cameraMode === 'atelier') {
+      this.orbitDist = THREE.MathUtils.clamp(this.orbitDist + deltaY * 0.007, 3.0, 15.0);
+      return true;
+    }
+    if (this.cameraMode === 'satellite') {
+      this.satDist = THREE.MathUtils.clamp(this.satDist + deltaY * 0.18, 70, 520);
+      return true;
+    }
+    if (this.cameraMode === 'dessus') {
+      this.topHeightM = THREE.MathUtils.clamp(this.topHeightM + deltaY * 0.08, 18, 175);
+      return true;
+    }
+    return false;
+  }
+
+  public syncCourseMarks(marks: CourseMark[], activeIndex: number): void {
+    while (this.marksGroup.children.length > 0) {
+      this.marksGroup.remove(this.marksGroup.children[0]);
+    }
+
+    const poleGeo = new THREE.CylinderGeometry(0.055, 0.07, 4.2, 10);
+    const baseGeo = new THREE.CylinderGeometry(0.55, 0.72, 0.38, 14);
+    const flagGeo = new THREE.PlaneGeometry(1.45, 0.78);
+    flagGeo.translate(0.72, 0, 0);
+
+    marks.forEach((mark, idx) => {
+      const isTarget = idx === activeIndex;
+      const g = new THREE.Group();
+      g.position.set(mark.x, 0, mark.z);
+
+      if (mark.kind === 'start') {
+        const gateMat = new THREE.MeshStandardMaterial({
+          color: isTarget ? '#10b981' : '#f8fafc',
+          roughness: 0.35,
+          metalness: 0.2,
+        });
+        const flagMat = new THREE.MeshStandardMaterial({
+          color: isTarget ? '#10b981' : '#0284c7',
+          roughness: 0.45,
+          side: THREE.DoubleSide,
+        });
+
+        for (const side of [-1, 1]) {
+          const post = new THREE.Mesh(poleGeo, gateMat);
+          post.position.set(side * 12, 2.1, 0);
+          post.castShadow = !this.isSoftwareGl;
+          g.add(post);
+
+          const flag = new THREE.Mesh(flagGeo, flagMat);
+          flag.position.set(side * 12, 3.65, 0);
+          g.add(flag);
+        }
+
+        const lineGeo = new THREE.PlaneGeometry(24, 0.55);
+        lineGeo.rotateX(-Math.PI / 2);
+        const lineMat = new THREE.MeshBasicMaterial({
+          color: isTarget ? '#10b981' : '#f8fafc',
+          transparent: true,
+          opacity: 0.65,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        const lineMesh = new THREE.Mesh(lineGeo, lineMat);
+        lineMesh.position.y = 0.04;
+        g.add(lineMesh);
+      } else {
+        const accentColor =
+          mark.kind === 'plot' ? '#f97316' : isTarget ? '#10b981' : '#f59e0b';
+
+        const base = new THREE.Mesh(
+          baseGeo,
+          new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.45 }),
+        );
+        base.position.y = 0.19;
+        base.castShadow = !this.isSoftwareGl;
+        g.add(base);
+
+        const pole = new THREE.Mesh(
+          poleGeo,
+          new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.3, metalness: 0.4 }),
+        );
+        pole.position.y = 2.1;
+        pole.castShadow = !this.isSoftwareGl;
+        g.add(pole);
+
+        const flag = new THREE.Mesh(
+          flagGeo,
+          new THREE.MeshStandardMaterial({
+            color: accentColor,
+            roughness: 0.4,
+            side: THREE.DoubleSide,
+          }),
+        );
+        flag.position.set(0, 3.65, 0);
+        g.add(flag);
+
+        if (isTarget) {
+          const ringGeo = new THREE.RingGeometry(mark.radiusM - 0.6, mark.radiusM, 36);
+          ringGeo.rotateX(-Math.PI / 2);
+          const ringMat = new THREE.MeshBasicMaterial({
+            color: '#10b981',
+            transparent: true,
+            opacity: 0.55,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          });
+          const ring = new THREE.Mesh(ringGeo, ringMat);
+          ring.position.y = 0.04;
+          g.add(ring);
+        }
+      }
+
+      this.marksGroup.add(g);
+    });
+  }
+
+  public syncStopZone(stopZone: StopZoneConfig | null): void {
+    while (this.stopZoneGroup.children.length > 0) {
+      this.stopZoneGroup.remove(this.stopZoneGroup.children[0]);
+    }
+    if (!stopZone) return;
+
+    const g = new THREE.Group();
+    g.position.set(stopZone.x, 0, stopZone.z);
+    g.rotation.y = -THREE.MathUtils.degToRad(stopZone.headingDeg);
+
+    const boxGeo = new THREE.PlaneGeometry(14, 18);
+    boxGeo.rotateX(-Math.PI / 2);
+    const box = new THREE.Mesh(
+      boxGeo,
+      new THREE.MeshBasicMaterial({
+        color: '#10b981',
+        transparent: true,
+        opacity: 0.2,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+    );
+    box.position.y = 0.038;
+    g.add(box);
+
+    const poleGeo = new THREE.CylinderGeometry(0.045, 0.055, 2.8, 8);
+    const flagGeo = new THREE.PlaneGeometry(0.95, 0.52);
+    flagGeo.translate(0.47, 0, 0);
+    const corners: Array<[number, number, string]> = [
+      [-7, -9, '#10b981'],
+      [7, -9, '#10b981'],
+      [-7, 9, '#ef4444'],
+      [7, 9, '#ef4444'],
+    ];
+
+    for (const [cx, cz, hex] of corners) {
+      const pole = new THREE.Mesh(
+        poleGeo,
+        new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.4 }),
+      );
+      pole.position.set(cx, 1.4, cz);
+      g.add(pole);
+
+      const flag = new THREE.Mesh(
+        flagGeo,
+        new THREE.MeshStandardMaterial({ color: hex, roughness: 0.4, side: THREE.DoubleSide }),
+      );
+      flag.position.set(cx, 2.5, cz);
+      g.add(flag);
+    }
+
+    const arrow = new THREE.ArrowHelper(
+      new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, 0.25, 5),
+      10,
+      0x10b981,
+      2.2,
+      1.6,
+    );
+    g.add(arrow);
+
+    this.stopZoneGroup.add(g);
+  }
+
+  public syncYachtModel(
+    yachtId: YachtClassId,
+    chassisId: ChassisId,
+    hullColor: string,
+    seatColor: string,
+    sailSizeId: SailSizeId,
+    sailPrimaryColor: string,
+    sailAccentColor: string,
+    sailNumber: string,
+  ): void {
+    const needsRebuild =
+      yachtId !== this.currentYachtClass ||
+      chassisId !== this.currentChassis ||
+      sailSizeId !== this.currentSailSize ||
+      sailPrimaryColor !== this.currentSailPrimary ||
+      sailAccentColor !== this.currentSailAccent ||
+      sailNumber !== this.currentSailNumber;
+
+    if (!needsRebuild) {
+      this.currentHullColor = hullColor;
+      this.yachtHandles.hullMat.color.set(hullColor);
+      this.yachtHandles.seatMat.color.set(seatColor);
+      return;
+    }
+
+    this.currentYachtClass = yachtId;
+    this.currentChassis = chassisId;
+    this.currentHullColor = hullColor;
+    this.currentSailSize = sailSizeId;
+    this.currentSailPrimary = sailPrimaryColor;
+    this.currentSailAccent = sailAccentColor;
+    this.currentSailNumber = sailNumber;
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const sailPreset = SAIL_SIZE_PRESETS[sailSizeId];
+
+    this.scene.remove(this.yachtHandles.root);
+    this.yachtHandles.dispose();
+    this.yachtHandles = buildLandYachtMesh(
+      YACHT_SPECS[yachtId],
+      chassisId,
+      seatColor,
+      sailPrimaryColor,
+      sailAccentColor,
+      sailNumber,
+      this.textures.tireTreadMap,
+      this.textures.contactShadowMap,
+      maxAniso,
+      false,
+      hullColor,
+      sailPreset.mastHeightM,
+      sailPreset.boomLengthM,
+      this.textures.tireTreadNormalMap,
+      this.textures.carbonWeaveMap,
+      this.textures.carbonNormalMap,
+    );
+    this.scene.add(this.yachtHandles.root);
+
+    this.scene.remove(this.ghostHandles.root);
+    this.ghostHandles.dispose();
+    this.ghostHandles = buildLandYachtMesh(
+      YACHT_SPECS[yachtId],
+      chassisId,
+      seatColor,
+      sailPrimaryColor,
+      sailAccentColor,
+      sailNumber,
+      this.textures.tireTreadMap,
+      this.textures.contactShadowMap,
+      maxAniso,
+      true,
+      hullColor,
+      sailPreset.mastHeightM,
+      sailPreset.boomLengthM,
+      this.textures.tireTreadNormalMap,
+      this.textures.carbonWeaveMap,
+      this.textures.carbonNormalMap,
+    );
+    this.ghostHandles.root.visible = false;
+    this.scene.add(this.ghostHandles.root);
+  }
+
+  public syncSeatColor(hex: string): void {
+    this.yachtHandles.seatMat.color.set(hex);
+  }
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    if (
+      this.cameraMode === 'pilote' ||
+      this.cameraMode === 'atelier' ||
+      this.cameraMode === 'satellite' ||
+      this.cameraMode === 'pieton'
+    ) {
+      e.preventDefault();
+    }
+  };
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    if (this.forceMapView && this.onBeachClick) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      _raycaster.setFromCamera(_ndc, this.camera);
+      if (_raycaster.ray.intersectPlane(_groundPlane, _hitPoint)) {
+        const clampedX = THREE.MathUtils.clamp(
+          _hitPoint.x,
+          BEACH_BOUNDS.seaEdgeX - 4,
+          BEACH_BOUNDS.duneEdgeX - 4,
+        );
+        const clampedZ = THREE.MathUtils.clamp(
+          _hitPoint.z,
+          BEACH_BOUNDS.minZ + 20,
+          BEACH_BOUNDS.maxZ - 20,
+        );
+        this.onBeachClick(clampedX, clampedZ);
+      }
+      return;
+    }
+
+    this.pointerDown = true;
+    this.pointerButton = e.button;
+    this.dragStartX = e.clientX;
+    this.dragStartY = e.clientY;
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (!this.pointerDown) return;
+    const dx = e.clientX - this.dragStartX;
+    const dy = e.clientY - this.dragStartY;
+
+    if (this.cameraMode === 'atelier') {
+      this.orbitYaw -= dx * 0.008;
+      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.006, 0.08, 1.25);
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+    } else if (this.cameraMode === 'satellite') {
+      this.satYaw -= dx * 0.0065;
+      this.satPitch = THREE.MathUtils.clamp(this.satPitch + dy * 0.0055, 0.22, 1.48);
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+    } else if (this.cameraMode === 'pieton') {
+      this.sim.pedestrian.yawRad -= dx * 0.006;
+      this.pedPitch = THREE.MathUtils.clamp(this.pedPitch - dy * 0.005, -0.45, 0.65);
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+    } else if (this.cameraMode === 'pilote' && this.pointerButton === 2) {
+      this.cockpitFreeYaw = THREE.MathUtils.clamp(this.cockpitFreeYaw - dx * 0.006, -1.75, 1.75);
+      this.cockpitFreePitch = THREE.MathUtils.clamp(
+        this.cockpitFreePitch - dy * 0.005,
+        -0.3,
+        1.15,
+      );
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+    } else if (!this.forceMapView && this.cameraMode !== 'dessus') {
+      const steerVal = THREE.MathUtils.clamp(dx / 110, -1, 1);
+      this.onDragSteer?.(steerVal);
+    }
+  };
+
+  private handlePointerUp = (): void => {
+    if (!this.pointerDown) return;
+    this.pointerDown = false;
+    if (
+      this.cameraMode !== 'atelier' &&
+      this.cameraMode !== 'satellite' &&
+      this.cameraMode !== 'pieton' &&
+      this.cameraMode !== 'dessus' &&
+      !this.forceMapView
+    ) {
+      this.onDragSteer?.(null);
+    }
+  };
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private handleResize(): void {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  private updateCamera(dt: number): void {
+    const fwdX = Math.sin(this.sim.headingRad);
+    const fwdZ = -Math.cos(this.sim.headingRad);
+    const rightX = Math.cos(this.sim.headingRad);
+    const rightZ = Math.sin(this.sim.headingRad);
+
+    const activeCam: CameraMode = this.forceMapView ? 'dessus' : this.cameraMode;
+    let targetFov = 56;
+
+    // Physical camera feel: tie cockpit/chase motion directly to chassis suspension, drift & gust surge!
+    const slipBlendHeading =
+      this.sim.headingRad + THREE.MathUtils.degToRad(this.sim.slipAngleDeg) * 0.42;
+    const travelFwdX = Math.sin(slipBlendHeading);
+    const travelFwdZ = -Math.cos(slipBlendHeading);
+    const travelRightX = Math.cos(slipBlendHeading);
+    const travelRightZ = Math.sin(slipBlendHeading);
+
+    const targetLatSway = THREE.MathUtils.clamp(this.sim.yawRateRadS * 0.82, -0.75, 0.75);
+    this.camSwayLat = THREE.MathUtils.damp(this.camSwayLat, targetLatSway, 4.2, dt);
+
+    const targetAccelLag = THREE.MathUtils.clamp(this.sim.lastAccelMs2 * 0.14, -0.55, 0.72);
+    this.camAccelLag = THREE.MathUtils.damp(this.camAccelLag, targetAccelLag, 3.8, dt);
+
+    // Predictive apex look-ahead: camera gently anticipates the curve while carving buoys!
+    const targetLookAhead = THREE.MathUtils.clamp(this.sim.yawRateRadS * 0.30, -0.28, 0.28);
+    this.camLookAheadYaw = THREE.MathUtils.damp(this.camLookAheadYaw, targetLookAhead, 5.2, dt);
+    const lookAheadHeading = this.sim.headingRad + this.camLookAheadYaw;
+    const aheadFwdX = Math.sin(lookAheadHeading);
+    const aheadFwdZ = -Math.cos(lookAheadHeading);
+
+    const suspCamY =
+      activeCam === 'pilote'
+        ? this.sim.suspensionY * 0.92
+        : activeCam === 'char'
+          ? this.sim.suspensionY * 0.45
+          : 0;
+
+    if (activeCam === 'haute') {
+      const speedRatio = THREE.MathUtils.clamp(this.sim.speedMs / 22, 0, 1);
+      targetFov = 54 + speedRatio * 7.5 + Math.max(0, this.camAccelLag) * 2.5;
+      const dist = 8.4 + speedRatio * 1.05 + this.camAccelLag;
+      _camTargetPos.set(
+        this.sim.x - travelFwdX * dist - travelRightX * this.camSwayLat,
+        3.82 + speedRatio * 0.34,
+        this.sim.z - travelFwdZ * dist - travelRightZ * this.camSwayLat,
+      );
+      _camLookTarget.set(
+        this.sim.x + aheadFwdX * 8.2,
+        1.42 + this.sim.pitchRad * 1.4,
+        this.sim.z + aheadFwdZ * 8.2,
+      );
+    } else if (activeCam === 'char') {
+      // Intimate windward-rear 3/4 view: clearly shows red sheet tackle, pulleys, palonnier, drift & wheel lift!
+      const speedRatio = THREE.MathUtils.clamp(this.sim.speedMs / 20, 0, 1);
+      targetFov = 56 + speedRatio * 9.5 + Math.max(0, this.camAccelLag) * 3.0;
+      const desiredSide = this.sim.boomAngleRad >= 0 ? -1.75 : 1.75;
+      this.camSideOffset = THREE.MathUtils.damp(this.camSideOffset, desiredSide, 2.4, dt);
+      const dist = 5.1 + speedRatio * 0.9 + this.camAccelLag * 0.7;
+      _camTargetPos.set(
+        this.sim.x - travelFwdX * dist + rightX * (this.camSideOffset - this.camSwayLat * 0.45),
+        2.04 + Math.abs(this.sim.heelRad) * 0.32 + suspCamY,
+        this.sim.z - travelFwdZ * dist + rightZ * (this.camSideOffset - this.camSwayLat * 0.45),
+      );
+      _camLookTarget.set(
+        this.sim.x + aheadFwdX * 4.8,
+        1.24 + this.sim.pitchRad * 1.6,
+        this.sim.z + aheadFwdZ * 4.8,
+      );
+    } else if (activeCam === 'pilote') {
+      // True seated pilot cockpit POV: feet on palonnier, tie-rods, red sheet rope in hand, pulley & bow telltale visible!
+      targetFov = 74 + Math.max(0, this.camAccelLag) * 2.2;
+      if (!this.pointerDown && !this.glanceAtSail) {
+        this.cockpitFreeYaw = THREE.MathUtils.damp(this.cockpitFreeYaw, 0, 4.5, dt);
+        this.cockpitFreePitch = THREE.MathUtils.damp(this.cockpitFreePitch, 0, 4.5, dt);
+      }
+      const glanceYaw = this.glanceAtSail
+        ? this.sim.boomAngleRad >= 0
+          ? -0.55
+          : 0.55
+        : this.cockpitFreeYaw;
+      // Natural slight downward angle so feet on palonnier & red sheet rope stay in frame + live chassis pitch feel!
+      const baseCockpitPitch = -0.13 + this.sim.pitchRad * 0.65;
+      const glancePitch = this.glanceAtSail ? 0.45 : baseCockpitPitch + this.cockpitFreePitch;
+
+      const lookHeading = this.sim.headingRad - glanceYaw;
+      const lx = Math.sin(lookHeading);
+      const lz = -Math.cos(lookHeading);
+
+      // Seated back in bucket seat (local z = +0.46 behind center, eye height 1.07 m)
+      const seatBackDist = 0.46;
+      const totalRoll = this.sim.heelRad + this.sim.surfaceRollRad;
+      const heelLatShift = Math.sin(totalRoll) * 0.48;
+      _camTargetPos.set(
+        this.sim.x - fwdX * seatBackDist - rightX * heelLatShift,
+        1.07 + Math.abs(Math.sin(this.sim.heelRad)) * 0.14 + suspCamY,
+        this.sim.z - fwdZ * seatBackDist - rightZ * heelLatShift,
+      );
+      _camLookTarget.set(
+        _camTargetPos.x + lx * 14,
+        _camTargetPos.y + Math.sin(glancePitch) * 14,
+        _camTargetPos.z + lz * 14,
+      );
+    } else if (activeCam === 'roue') {
+      targetFov = 50;
+      const windwardSide = this.sim.heelRad >= 0 ? -1 : 1;
+      _camTargetPos.set(
+        this.sim.x - fwdX * 4.2 + rightX * (windwardSide * 3.2),
+        1.12,
+        this.sim.z - fwdZ * 4.2 + rightZ * (windwardSide * 3.2),
+      );
+      _camLookTarget.set(this.sim.x, 1.32, this.sim.z);
+    } else if (activeCam === 'atelier') {
+      targetFov = 46;
+      if (this.welcomeOrbit && !this.pointerDown) {
+        this.orbitYaw += dt * 0.22;
+      }
+      const dist = this.welcomeOrbit ? 7.6 : this.orbitDist;
+      const pitch = this.welcomeOrbit ? 0.26 : this.orbitPitch;
+      const rHoriz = Math.cos(pitch) * dist;
+      const yOff = Math.sin(pitch) * dist;
+      const lookShiftX = this.welcomeOrbit ? -1.4 : 0;
+      _camTargetPos.set(
+        this.sim.x + Math.sin(this.orbitYaw) * rHoriz,
+        Math.max(1.1, yOff),
+        this.sim.z + Math.cos(this.orbitYaw) * rHoriz,
+      );
+      _camLookTarget.set(this.sim.x + lookShiftX, 1.85, this.sim.z);
+    } else if (activeCam === 'satellite') {
+      targetFov = 46;
+      const rHoriz = Math.cos(this.satPitch) * this.satDist;
+      const yOff = Math.sin(this.satPitch) * this.satDist;
+      _camTargetPos.set(
+        this.sim.x * 0.35 + Math.sin(this.satYaw) * rHoriz,
+        Math.max(35, yOff),
+        this.sim.z * 0.35 + Math.cos(this.satYaw) * rHoriz,
+      );
+      _camLookTarget.set(this.sim.x * 0.35, 0, this.sim.z * 0.35);
+    } else if (activeCam === 'pieton') {
+      targetFov = 64;
+      const px = this.sim.pedestrian.x;
+      const pz = this.sim.pedestrian.z;
+      const pyaw = this.sim.pedestrian.yawRad;
+      _camTargetPos.set(px, 1.72, pz);
+      _camLookTarget.set(
+        px + Math.sin(pyaw) * 16,
+        1.72 + Math.sin(this.pedPitch) * 12,
+        pz - Math.cos(pyaw) * 16,
+      );
+    } else {
+      targetFov = 46;
+      const h = this.forceMapView ? 175 : this.topHeightM;
+      const cx = this.forceMapView ? 6 : this.sim.x;
+      const cz = this.forceMapView ? this.sim.z * 0.25 : this.sim.z;
+      _camTargetPos.set(cx, h, cz + 0.01);
+      _camLookTarget.set(cx, 0, cz);
+    }
+
+    const posLambda =
+      activeCam === 'pilote' || activeCam === 'pieton'
+        ? 26
+        : activeCam === 'atelier' || activeCam === 'satellite'
+          ? 12
+          : 7.2;
+    const lookLambda = activeCam === 'pilote' || activeCam === 'pieton' ? 28 : 9.0;
+
+    this.camera.position.x = THREE.MathUtils.damp(
+      this.camera.position.x,
+      _camTargetPos.x,
+      posLambda,
+      dt,
+    );
+    this.camera.position.y = THREE.MathUtils.damp(
+      this.camera.position.y,
+      _camTargetPos.y,
+      posLambda,
+      dt,
+    );
+    this.camera.position.z = THREE.MathUtils.damp(
+      this.camera.position.z,
+      _camTargetPos.z,
+      posLambda,
+      dt,
+    );
+
+    _camCurLook.x = THREE.MathUtils.damp(_camCurLook.x, _camLookTarget.x, lookLambda, dt);
+    _camCurLook.y = THREE.MathUtils.damp(_camCurLook.y, _camLookTarget.y, lookLambda, dt);
+    _camCurLook.z = THREE.MathUtils.damp(_camCurLook.z, _camLookTarget.z, lookLambda, dt);
+
+    // Subtle cockpit horizon tilt following 36% of heel + sand micro-roll so wheel-lift & bumps feel visceral
+    const targetRoll =
+      activeCam === 'pilote'
+        ? -(this.sim.heelRad + this.sim.surfaceRollRad * 0.65) * 0.36
+        : activeCam === 'char'
+          ? -this.camSwayLat * 0.045
+          : 0;
+    this.camera.up.set(Math.sin(targetRoll), Math.cos(targetRoll), 0);
+    this.camera.lookAt(_camCurLook);
+
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.5, dt);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private updateEnvironmentEffects(dt: number): void {
+    const t = this.sim.timeSec;
+
+    // Smooth weather atmosphere transitions
+    (this.scene.background as THREE.Color).lerp(this.targetBgColor, 1 - Math.exp(-3 * dt));
+    this.sceneFog.color.copy(this.scene.background as THREE.Color);
+    this.sceneFog.density = THREE.MathUtils.damp(
+      this.sceneFog.density,
+      this.targetFogDensity,
+      3,
+      dt,
+    );
+    this.sunLight.intensity = THREE.MathUtils.damp(
+      this.sunLight.intensity,
+      this.targetSunIntensity,
+      3,
+      dt,
+    );
+
+    // Sync GLSL Ocean shader uniforms!
+    this.oceanMat.uniforms.uTime.value = t;
+    this.oceanMat.uniforms.uFogColor.value.copy(this.sceneFog.color);
+    this.oceanMat.uniforms.uFogDensity.value = this.sceneFog.density;
+
+    this.skyDome.position.copy(this.camera.position);
+
+    if (this.beachGroup.visible) {
+      for (const g of this.gulls) {
+        g.angle += g.speed * dt;
+        const gx = g.centerX + Math.cos(g.angle) * g.radius;
+        const gz = g.centerZ + Math.sin(g.angle) * g.radius;
+        g.group.position.set(gx, g.height + Math.sin(t * 1.3 + g.phase) * 1.4, gz);
+        g.group.rotation.y = -g.angle;
+        const flap = Math.sin(t * 5.5 + g.phase) * 0.36;
+        g.rightWing.rotation.z = flap;
+        g.leftWing.rotation.z = -flap;
+      }
+    }
+
+    // Live Windsock
+    const fromRad = THREE.MathUtils.degToRad(this.sim.currentWindFromDeg);
+    const dirX = -Math.sin(fromRad);
+    const dirZ = Math.cos(fromRad);
+    const streakYaw = Math.atan2(dirX, dirZ);
+    this.windSockPivot.rotation.y = streakYaw + Math.sin(t * 5.2) * 0.08;
+    const droop = THREE.MathUtils.clamp(0.65 - (this.sim.currentWindKts / 24) * 0.62, 0.03, 0.65);
+    this.windSockCone.rotation.x = droop;
+
+    // Rich Multi-Layer 3D Wind Field: 340 Streamlined Arrows + 260 Tapered Wind Flow Lines!
+    const showArrows = this.showWindField && !this.welcomeOrbit;
+    this.windArrowMesh.visible = showArrows;
+    this.windLineMesh.visible = showArrows;
+    this.gustCorridorMesh.visible = false;
+
+    if (showArrows) {
+      const windCfg = this.sim.wind;
+      const terrain = this.sim.terrainId;
+      const manualGust = this.sim.manualGustKts;
+
+      const camX = this.camera.position.x;
+      const camZ = this.camera.position.z;
+      const yachtFwdX = Math.sin(this.sim.headingRad);
+      const yachtFwdZ = -Math.cos(this.sim.headingRad);
+      const isTopView = this.cameraMode === 'dessus' || this.forceMapView;
+      const isCockpitView = this.cameraMode === 'pilote';
+      const viewSizeMul = isTopView ? 1.72 : isCockpitView ? 0.94 : 1.04;
+      const minX = terrain === 'karting' ? -95 : -106;
+      const maxX = terrain === 'karting' ? 95 : 108;
+      const spanX = maxX - minX;
+      const halfSpanZ = isTopView ? 175 : 138;
+
+      const respawnParticle = (p: WindArrowParticle, index: number, total: number, isLine: boolean) => {
+        p.age = 0;
+        p.maxLife = isLine ? 2.2 + Math.random() * 2.2 : 2.8 + Math.random() * 2.6;
+        // Concentrate ~60% of particles in the active visual corridor ahead/around the yacht, 40% wide beach
+        const nearBand = !isTopView && index < total * 0.6;
+        if (nearBand) {
+          const forwardBias = (Math.random() - 0.25) * 115;
+          const lateralSpread = (Math.random() - 0.5) * 105;
+          const rawX = this.sim.x + yachtFwdX * forwardBias - yachtFwdZ * lateralSpread;
+          const rawZ = this.sim.z + yachtFwdZ * forwardBias + yachtFwdX * lateralSpread;
+          p.x = THREE.MathUtils.clamp(rawX, minX, maxX);
+          p.z = rawZ;
+        } else {
+          p.x = minX + Math.random() * spanX;
+          p.z = this.sim.z + (Math.random() - 0.5) * (halfSpanZ * 1.95);
+        }
+        p.heightNorm = Math.random();
+        p.sizeJitter = isLine ? 0.78 + Math.random() * 0.62 : 0.78 + Math.random() * 0.44;
+      };
+
+      // Update 340 Streamlined Color-Coded Wind Arrows
+      const arrowTotal = this.windFlowArrows.length;
+      for (let i = 0; i < arrowTotal; i++) {
+        const p = this.windFlowArrows[i];
+        p.age += dt;
+
+        const outOfBounds =
+          p.age >= p.maxLife ||
+          p.x < minX - 18 ||
+          p.x > maxX + 18 ||
+          Math.abs(p.z - this.sim.z) > halfSpanZ + 22;
+        if (outOfBounds) {
+          respawnParticle(p, i, arrowTotal, false);
+        }
+
+        const local = sampleWindFieldAt(p.x, p.z, t, windCfg, terrain, manualGust);
+        const glideSpeedMs = THREE.MathUtils.clamp(local.speedKts * 0.64, 3.2, 18.0);
+        p.x += local.dirX * glideSpeedMs * dt;
+        p.z += local.dirZ * glideSpeedMs * dt;
+
+        const lifeFrac = THREE.MathUtils.clamp(p.age / p.maxLife, 0, 1);
+        const envelope = Math.sin(lifeFrac * Math.PI);
+        const smoothEnv = envelope * envelope * (3 - 2 * envelope);
+
+        const distToYacht = Math.hypot(p.x - this.sim.x, p.z - this.sim.z);
+        const distToCam = Math.hypot(p.x - camX, p.z - camZ);
+
+        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 4.0, 9.8);
+        const farFade =
+          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 165 : 102, isTopView ? 245 : 162);
+
+        const baseScale = viewSizeMul * p.sizeJitter * smoothEnv * clearOfYacht * farFade;
+        const lenScale = THREE.MathUtils.clamp(0.70 + local.speedKts * 0.036, 0.74, 1.68);
+
+        const yPos = isTopView
+          ? 0.55 + p.heightNorm * 0.65
+          : isCockpitView
+            ? 0.48 + p.heightNorm * 2.95
+            : 0.45 + p.heightNorm * 3.35;
+
+        const localYaw = Math.atan2(local.dirX, local.dirZ);
+        _dummy.position.set(p.x, yPos, p.z);
+        _dummy.rotation.set(0, localYaw, 0);
+        _dummy.scale.set(baseScale, baseScale, baseScale * lenScale);
+        _dummy.updateMatrix();
+        this.windArrowMesh.setMatrixAt(i, _dummy.matrix);
+
+        const rgb = getWindSpeedRgb(local.speedKts);
+        _color.setRGB(rgb.r, rgb.g, rgb.b);
+        this.windArrowMesh.setColorAt(i, _color);
+      }
+
+      this.windArrowMesh.instanceMatrix.needsUpdate = true;
+      if (this.windArrowMesh.instanceColor) this.windArrowMesh.instanceColor.needsUpdate = true;
+
+      // Update 260 Tapered Flowing Wind Lines ("lignes de vent")
+      const lineTotal = this.windFlowLines.length;
+      for (let i = 0; i < lineTotal; i++) {
+        const p = this.windFlowLines[i];
+        p.age += dt;
+
+        const outOfBounds =
+          p.age >= p.maxLife ||
+          p.x < minX - 20 ||
+          p.x > maxX + 20 ||
+          Math.abs(p.z - this.sim.z) > halfSpanZ + 24;
+        if (outOfBounds) {
+          respawnParticle(p, i, lineTotal, true);
+        }
+
+        const local = sampleWindFieldAt(p.x, p.z, t, windCfg, terrain, manualGust);
+        // Wind lines glide slightly faster than arrows for an airy, dynamic airflow sensation
+        const lineSpeedMs = THREE.MathUtils.clamp(local.speedKts * 0.88, 4.2, 23.0);
+        p.x += local.dirX * lineSpeedMs * dt;
+        p.z += local.dirZ * lineSpeedMs * dt;
+
+        const lifeFrac = THREE.MathUtils.clamp(p.age / p.maxLife, 0, 1);
+        const envelope = Math.sin(lifeFrac * Math.PI);
+        const smoothEnv = envelope * envelope * (3 - 2 * envelope);
+
+        const distToYacht = Math.hypot(p.x - this.sim.x, p.z - this.sim.z);
+        const distToCam = Math.hypot(p.x - camX, p.z - camZ);
+
+        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 3.6, 8.8);
+        const farFade =
+          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 170 : 108, isTopView ? 250 : 170);
+
+        const thicknessScale = (isTopView ? 1.55 : 0.95) * smoothEnv * clearOfYacht * farFade;
+        const lengthScale =
+          (isTopView ? 1.55 : 1.0) *
+          p.sizeJitter *
+          THREE.MathUtils.clamp(0.75 + local.speedKts * 0.055, 0.8, 2.2) *
+          smoothEnv *
+          clearOfYacht *
+          farFade;
+
+        const yPos = isTopView
+          ? 0.42 + p.heightNorm * 0.55
+          : isCockpitView
+            ? 0.38 + p.heightNorm * 3.1
+            : 0.36 + p.heightNorm * 3.6;
+
+        const localYaw = Math.atan2(local.dirX, local.dirZ);
+        _dummy.position.set(p.x, yPos, p.z);
+        _dummy.rotation.set(0, localYaw, 0);
+        _dummy.scale.set(thicknessScale, thicknessScale, lengthScale);
+        _dummy.updateMatrix();
+        this.windLineMesh.setMatrixAt(i, _dummy.matrix);
+
+        const rgb = getWindSpeedRgb(local.speedKts);
+        _color.setRGB(rgb.r, rgb.g, rgb.b);
+        this.windLineMesh.setColorAt(i, _color);
+      }
+
+      this.windLineMesh.instanceMatrix.needsUpdate = true;
+      if (this.windLineMesh.instanceColor) this.windLineMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 3D Slanted Rain Streaks
+    if (this.rainMesh.visible) {
+      const cx = this.camera.position.x;
+      const cz = this.camera.position.z;
+      const windSpeedMs = this.sim.currentWindKts * 0.514444;
+      for (let i = 0; i < this.rainData.length; i++) {
+        const r = this.rainData[i];
+        r.y -= r.speed * dt;
+        r.x += dirX * windSpeedMs * 0.45 * dt;
+        r.z += dirZ * windSpeedMs * 0.45 * dt;
+        if (r.y < 0) {
+          r.y = 26 + Math.random() * 6;
+          r.x = cx + (Math.random() - 0.5) * 76;
+          r.z = cz + (Math.random() - 0.5) * 76;
+        }
+        _dummy.position.set(r.x, r.y, r.z);
+        _dummy.rotation.set(dirZ * 0.28, 0, -dirX * 0.28);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        this.rainMesh.setMatrixAt(i, _dummy.matrix);
+      }
+      this.rainMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Stream flags downwind
+    this.marksGroup.traverse((obj) => {
+      if (
+        obj instanceof THREE.Mesh &&
+        obj.geometry instanceof THREE.PlaneGeometry &&
+        obj.position.y > 2
+      ) {
+        obj.rotation.y = streakYaw - Math.PI / 2 + Math.sin(t * 7 + obj.id) * 0.14;
+      }
+    });
+
+    // Tire Tracks & Wheel Spray Particles
+    const moved = Math.hypot(this.sim.x - this.lastTrackX, this.sim.z - this.lastTrackZ);
+    this.trackDistAccum += moved;
+    this.lastTrackX = this.sim.x;
+    this.lastTrackZ = this.sim.z;
+
+    const spec = YACHT_SPECS[this.sim.yachtId];
+    const halfAxle = spec.axleWidthM * 0.5;
+    const fwdX = Math.sin(this.sim.headingRad);
+    const fwdZ = -Math.cos(this.sim.headingRad);
+    const rightX = Math.cos(this.sim.headingRad);
+    const rightZ = Math.sin(this.sim.headingRad);
+
+    if (this.trackDistAccum >= 0.95 && !this.sim.capsized && this.currentTerrain !== 'karting') {
+      this.trackDistAccum = 0;
+      const rearX = this.sim.x - fwdX * 0.84;
+      const rearZ = this.sim.z - fwdZ * 0.84;
+      const absHeelDeg = Math.abs(this.sim.heelRad) * (180 / Math.PI);
+
+      if (!(this.sim.heelRad > 0 && absHeelDeg > 5)) {
+        _dummy.position.set(rearX - rightX * halfAxle, 0.02, rearZ - rightZ * halfAxle);
+        _dummy.rotation.set(0, -this.sim.headingRad, 0);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        this.trackMesh.setMatrixAt(this.trackCursor, _dummy.matrix);
+        this.trackCursor = (this.trackCursor + 1) % this.trackMesh.count;
+      }
+      if (!(this.sim.heelRad < 0 && absHeelDeg > 5)) {
+        _dummy.position.set(rearX + rightX * halfAxle, 0.02, rearZ + rightZ * halfAxle);
+        _dummy.rotation.set(0, -this.sim.headingRad, 0);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        this.trackMesh.setMatrixAt(this.trackCursor, _dummy.matrix);
+        this.trackCursor = (this.trackCursor + 1) % this.trackMesh.count;
+      }
+      this.trackMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    const inWater =
+      this.sim.lastSurface.surface === 'bache' ||
+      this.sim.lastSurface.surface === 'mer' ||
+      this.sim.sandType === 'mouille';
+    const isSoftSand = this.sim.sandType === 'mou' || this.sim.lastSurface.surface === 'sable_mou';
+    const isBitume = this.sim.lastSurface.surface === 'bitume';
+    const isDrifting = Math.abs(this.sim.slipAngleDeg) > 3.2;
+    this.spraySpawnTimer += dt;
+    if (
+      this.sim.speedMs > 2.8 &&
+      !this.sim.capsized &&
+      !isBitume &&
+      this.spraySpawnTimer > (isDrifting ? 0.018 : 0.028)
+    ) {
+      this.spraySpawnTimer = 0;
+      const spawnCount = inWater || isDrifting ? 3 : isSoftSand ? 2 : 1;
+      for (let s = 0; s < spawnCount; s++) {
+        const slot = this.sprayParticles.find((p) => p.life <= 0);
+        if (!slot) break;
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const wx = this.sim.x - fwdX * 0.84 + rightX * side * halfAxle;
+        const wz = this.sim.z - fwdZ * 0.84 + rightZ * side * halfAxle;
+        const driftKick = isDrifting ? Math.sign(this.sim.slipAngleDeg) * 1.4 : 0;
+        slot.x = wx + (Math.random() - 0.5) * 0.22;
+        slot.y = 0.16;
+        slot.z = wz + (Math.random() - 0.5) * 0.22;
+        slot.vx =
+          -fwdX * this.sim.speedMs * 0.28 + rightX * (side * (0.6 + Math.random() * 1.4) + driftKick);
+        slot.vy = inWater ? 1.8 + Math.random() * 1.9 : isDrifting ? 1.1 + Math.random() * 1.1 : 0.7 + Math.random() * 0.9;
+        slot.vz =
+          -fwdZ * this.sim.speedMs * 0.28 + rightZ * (side * (0.6 + Math.random() * 1.4) + driftKick);
+        slot.maxLife = inWater ? 0.58 : isDrifting ? 0.5 : 0.42;
+        slot.life = slot.maxLife;
+        slot.isWater = inWater;
+      }
+    }
+
+    let sprayDirty = false;
+    for (let i = 0; i < this.sprayParticles.length; i++) {
+      const p = this.sprayParticles[i];
+      if (p.life > 0) {
+        sprayDirty = true;
+        p.life -= dt;
+        p.vy -= 6.8 * dt;
+        p.x += p.vx * dt;
+        p.y = Math.max(0.05, p.y + p.vy * dt);
+        p.z += p.vz * dt;
+        const alpha = Math.max(0, p.life / p.maxLife);
+        const sc = (p.isWater ? 1.35 : 0.9) * alpha;
+        _dummy.position.set(p.x, p.y, p.z);
+        _dummy.rotation.set(p.life * 4, p.life * 3, 0);
+        _dummy.scale.set(sc, sc, sc);
+        _dummy.updateMatrix();
+        this.sprayMesh.setMatrixAt(i, _dummy.matrix);
+        this.sprayMesh.setColorAt(i, _color.set(p.isWater ? '#e0f4ff' : '#d8c39e'));
+      } else {
+        _dummy.scale.set(0, 0, 0);
+        _dummy.updateMatrix();
+        this.sprayMesh.setMatrixAt(i, _dummy.matrix);
+      }
+    }
+    if (sprayDirty) {
+      this.sprayMesh.instanceMatrix.needsUpdate = true;
+      if (this.sprayMesh.instanceColor) this.sprayMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+
+    const now = performance.now();
+    const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastPerfMs) / 1000));
+    this.lastPerfMs = now;
+
+    this.sim.step(rawDt);
+
+    if (
+      this.sim.yachtId !== this.currentYachtClass ||
+      this.sim.tuning.chassis !== this.currentChassis ||
+      this.sim.tuning.hullColor !== this.currentHullColor ||
+      this.sim.tuning.sailSizeId !== this.currentSailSize ||
+      this.sim.tuning.sailPrimaryColor !== this.currentSailPrimary ||
+      this.sim.tuning.sailAccentColor !== this.currentSailAccent ||
+      this.sim.tuning.pilotSailNumber !== this.currentSailNumber
+    ) {
+      this.syncYachtModel(
+        this.sim.yachtId,
+        this.sim.tuning.chassis,
+        this.sim.tuning.hullColor,
+        this.sim.tuning.seatColor,
+        this.sim.tuning.sailSizeId,
+        this.sim.tuning.sailPrimaryColor,
+        this.sim.tuning.sailAccentColor,
+        this.sim.tuning.pilotSailNumber,
+      );
+    }
+    if (this.sim.terrainId !== this.currentTerrain) {
+      this.syncTerrain(this.sim.terrainId);
+      this.syncSandType(this.sim.sandType);
+    }
+    if (this.sim.sandType !== this.currentSandType) {
+      this.syncSandType(this.sim.sandType);
+    }
+    if (this.sim.wind.atmosphere !== this.currentAtmosphere) {
+      this.syncAtmosphere(this.sim.wind.atmosphere);
+    }
+
+    const spec = YACHT_SPECS[this.sim.yachtId];
+    const activeSail = SAIL_SIZE_PRESETS[this.sim.tuning.sailSizeId];
+    const fromTwRelRad = THREE.MathUtils.degToRad(
+      this.sim.currentWindFromDeg - (this.sim.headingRad * 180) / Math.PI,
+    );
+
+    updateYachtRigAnimation(this.yachtHandles, spec, {
+      x: this.sim.x,
+      z: this.sim.z,
+      headingRad: this.sim.headingRad,
+      heelRad: this.sim.heelRad,
+      pitchRad: this.sim.pitchRad,
+      suspensionY: this.sim.suspensionY,
+      surfaceRollRad: this.sim.surfaceRollRad,
+      axleFlexDeg: this.sim.axleFlexDeg,
+      mastBendRatio: this.sim.mastBendRatio,
+      effectiveSheetTrim: this.sim.autoRelease.released ? 0 : this.sim.input.sheetTrim,
+      steerRad: this.sim.steerRad,
+      wheelSpinRad: this.sim.wheelSpinRad,
+      boomAngleRad: this.sim.boomAngleRad,
+      mastRakeDeg: this.sim.tuning.mastRakeDeg,
+      sailCamber: this.sim.sailCamber,
+      luffing: this.sim.lastLuffing,
+      trueWindRelRad: fromTwRelRad,
+      trueWindKts: this.sim.currentWindKts,
+      apparentWindRelRad: THREE.MathUtils.degToRad(this.sim.lastApparentWindRelDeg),
+      apparentWindKts: this.sim.lastApparentWindKts,
+      driveForceN: this.sim.lastDriveForceN,
+      lateralForceN: this.sim.lastLateralForceN,
+      autoRelease: this.sim.autoRelease,
+      autoReleaseEnabled: this.sim.autoReleaseConfig.enabled,
+      timeSec: this.sim.timeSec,
+      showVectors: this.showVectors,
+      hidePilotHead: this.cameraMode === 'pilote' && !this.forceMapView,
+      mastHeightOverrideM: activeSail.mastHeightM,
+    });
+
+    const ghostSample = this.sim.getGhostSampleAt(this.sim.race.elapsedSec);
+    if (ghostSample) {
+      this.ghostHandles.root.visible = true;
+      updateYachtRigAnimation(this.ghostHandles, spec, {
+        x: ghostSample.x,
+        z: ghostSample.z,
+        headingRad: ghostSample.headingRad,
+        heelRad: ghostSample.heelRad,
+        axleFlexDeg: 0,
+        mastBendRatio: 0.2,
+        effectiveSheetTrim: 0.6,
+        steerRad: 0,
+        wheelSpinRad: this.sim.wheelSpinRad,
+        boomAngleRad: ghostSample.boomAngleRad,
+        mastRakeDeg: 11,
+        sailCamber: 0.45,
+        luffing: false,
+        trueWindRelRad: 0,
+        trueWindKts: 0,
+        apparentWindRelRad: 0,
+        apparentWindKts: 0,
+        driveForceN: 0,
+        lateralForceN: 0,
+        autoRelease: this.sim.autoRelease,
+        autoReleaseEnabled: false,
+        timeSec: this.sim.timeSec,
+        showVectors: false,
+        hidePilotHead: false,
+      });
+    } else {
+      this.ghostHandles.root.visible = false;
+    }
+
+    this.sunLight.position.set(this.sim.x - 75, 58, this.sim.z - 55);
+    this.sunLight.target.position.set(this.sim.x, 0, this.sim.z);
+
+    this.updateEnvironmentEffects(rawDt);
+    this.updateCamera(rawDt);
+
+    this.renderer.render(this.scene, this.camera);
+
+    const telemetry = this.sim.getTelemetry();
+    this.onAudioStep?.(telemetry, rawDt);
+
+    if (now - this.uiThrottleMs >= 75) {
+      this.uiThrottleMs = now;
+      this.onTelemetry(telemetry);
+    }
+
+    this.afterDraw();
+  };
+
+  private afterDraw(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(this.tick, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+    this.resizeObserver.disconnect();
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.handlePointerDown);
+    dom.removeEventListener('contextmenu', this.handleContextMenu);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    dom.removeEventListener('webglcontextlost', this.handleContextLost);
+
+    this.yachtHandles.dispose();
+    this.ghostHandles.dispose();
+    this.textures.dispose();
+    this.envRT.dispose();
+
+    this.scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+        obj.geometry?.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => m?.dispose?.());
+      } else if (obj instanceof THREE.Sprite) {
+        obj.material?.dispose?.();
+      }
+    });
+
+    this.renderer.dispose();
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}

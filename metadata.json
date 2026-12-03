@@ -1,0 +1,6 @@
+{
+  "name": "VentLibre — Simulateur 3D de Char à Voile",
+  "description": "Simulateur 3D pédagogique et sportif de char à voile avec physique du vent apparent, système anti-chavirage auto-largueur, mode course chrono avec ghost et atelier moniteur FFCV.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
