@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BeachMinimap } from './components/BeachMinimap';
 import { GaragePanel } from './components/GaragePanel';
+import { MobileHud } from './components/MobileHud';
 import { PalonnierWidget } from './components/PalonnierWidget';
 import { RaceChronoOverlay } from './components/RaceChronoOverlay';
 import { SailProfileWidget } from './components/SailProfileWidget';
@@ -19,6 +20,13 @@ import {
   SPOT_BY_ID,
 } from './sim/catalog';
 import { BeachSceneController } from './sim/beachScene';
+import {
+  type AppUiMode,
+  detectDefaultUiMode,
+  type GyroStatus,
+  type MobileControlMode,
+  MobileGyroController,
+} from './sim/mobileMotion';
 import { LandYachtSimulation } from './sim/physics';
 import {
   buildInitialWeatherMap,
@@ -28,6 +36,7 @@ import {
 import type {
   CameraMode,
   CourseMark,
+  CustomPanoramaSettings,
   RaceRecord,
   SailSizeId,
   SandType,
@@ -38,10 +47,34 @@ import type {
   YachtCustomization,
 } from './sim/types';
 
-const PROFILE_STORAGE_KEY = 'ventlibre_vr_profile_v2';
+const PROFILE_STORAGE_KEY = 'ventlibre_vr_profile_v3';
 const CHRONO_STORAGE_KEY = 'cvbm_chrono_records_v1';
+const PANORAMA_STORAGE_KEY = 'cvbm_spot_panoramas_v1';
+const UI_MODE_STORAGE_KEY = 'cvbm_ui_mode_v1';
+
+function loadSavedUiMode(): AppUiMode {
+  try {
+    const raw = window.localStorage.getItem(UI_MODE_STORAGE_KEY);
+    if (raw === 'pc' || raw === 'mobile') return raw;
+  } catch {
+    // ignore storage access errors
+  }
+  return detectDefaultUiMode();
+}
 
 type ChronoRecordsMap = Record<string, RaceRecord>;
+type PanoramasBySpotMap = Partial<Record<SpotId, CustomPanoramaSettings>>;
+
+function loadSavedPanoramas(): PanoramasBySpotMap {
+  try {
+    const raw = window.localStorage.getItem(PANORAMA_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as PanoramasBySpotMap;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 function loadSavedChronoRecords(): ChronoRecordsMap {
   try {
@@ -57,7 +90,7 @@ function loadSavedChronoRecords(): ChronoRecordsMap {
 const DEFAULT_CUSTOMIZATION: YachtCustomization = {
   yachtClassId: 'cvbm_ecole',
   sailSizeId: '4.5',
-  hullColor: '#0284c7',
+  hullColor: '#1162c7',
   sailThemeId: SAIL_COLOR_THEMES[0].id,
   sailPrimaryColor: SAIL_COLOR_THEMES[0].primaryHex,
   sailAccentColor: SAIL_COLOR_THEMES[0].accentHex,
@@ -156,6 +189,62 @@ export function App(): React.ReactElement {
   const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>('kmh');
   const [telemetry, setTelemetry] = useState<SimTelemetry | null>(null);
+  const [panoramasBySpot, setPanoramasBySpot] = useState<PanoramasBySpotMap>(() =>
+    loadSavedPanoramas(),
+  );
+  const [panoramaStorageNotice, setPanoramaStorageNotice] = useState<string | null>(null);
+
+  const [uiMode, setUiMode] = useState<AppUiMode>(() => loadSavedUiMode());
+  const [mobileControlMode, setMobileControlMode] = useState<MobileControlMode>('gyro_full');
+  const [mobileAssistSheet, setMobileAssistSheet] = useState<boolean>(false);
+  const [gyroStatus, setGyroStatus] = useState<GyroStatus>('idle');
+  const [gyroSteerDisplay, setGyroSteerDisplay] = useState<number>(0);
+
+  const gyroRef = useRef<MobileGyroController | null>(null);
+  const uiModeRef = useRef<AppUiMode>(uiMode);
+  const mobileControlModeRef = useRef<MobileControlMode>(mobileControlMode);
+
+  useEffect(() => {
+    uiModeRef.current = uiMode;
+    try {
+      window.localStorage.setItem(UI_MODE_STORAGE_KEY, uiMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [uiMode]);
+
+  useEffect(() => {
+    mobileControlModeRef.current = mobileControlMode;
+  }, [mobileControlMode]);
+
+  const handleActivateGyro = useCallback(() => {
+    if (!gyroRef.current) {
+      gyroRef.current = new MobileGyroController({
+        onStatusChange: (status) => setGyroStatus(status),
+        onReading: (r) => setGyroSteerDisplay(r.steer),
+      });
+    }
+    void gyroRef.current.start();
+  }, []);
+
+  const handleCalibrateGyro = useCallback(() => {
+    gyroRef.current?.calibrateNeutral();
+  }, []);
+
+  // Automatically stop gyro sensor when switching back to PC or Touch-only mode
+  useEffect(() => {
+    if (uiMode !== 'mobile' || mobileControlMode === 'touch') {
+      gyroRef.current?.stop();
+      setGyroStatus('idle');
+      setGyroSteerDisplay(0);
+    }
+  }, [uiMode, mobileControlMode]);
+
+  useEffect(() => {
+    return () => {
+      gyroRef.current?.stop();
+    };
+  }, []);
 
   useEffect(() => {
     showWelcomeRef.current = showWelcome;
@@ -181,6 +270,58 @@ export function App(): React.ReactElement {
       // ignore storage quota errors
     }
   }, [customization]);
+
+  // Persist user-imported per-spot 360° panoramas safely
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PANORAMA_STORAGE_KEY, JSON.stringify(panoramasBySpot));
+      setPanoramaStorageNotice(null);
+    } catch {
+      setPanoramaStorageNotice(
+        'Panorama actif pour cette session (mémoire locale du navigateur pleine pour la sauvegarde permanente).',
+      );
+    }
+  }, [panoramasBySpot]);
+
+  // Sync per-spot 3D coastal landscape whenever the selected spot changes
+  useEffect(() => {
+    sceneRef.current?.syncSpotLandscape(activeSpotId);
+  }, [activeSpotId]);
+
+  const activeSpotPanorama = panoramasBySpot[activeSpotId] ?? null;
+  const activePanoramaDataUrl = activeSpotPanorama?.dataUrl ?? null;
+
+  // Load/clear custom 360° panorama texture only when spot or image URL changes
+  useEffect(() => {
+    const ctrl = sceneRef.current;
+    if (!ctrl) return;
+    if (activePanoramaDataUrl && activeSpotPanorama) {
+      ctrl.setCustomPanorama(activePanoramaDataUrl, {
+        rotationDeg: activeSpotPanorama.rotationDeg,
+        horizonOffsetDeg: activeSpotPanorama.horizonOffsetDeg,
+        hide3dReliefs: activeSpotPanorama.hide3dReliefs,
+      });
+    } else {
+      ctrl.setCustomPanorama(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSpotId, activePanoramaDataUrl]);
+
+  // Smooth real-time alignment updates without re-decoding the image texture
+  useEffect(() => {
+    const ctrl = sceneRef.current;
+    if (!ctrl || !activeSpotPanorama) return;
+    ctrl.updateCustomPanoramaTransform({
+      rotationDeg: activeSpotPanorama.rotationDeg,
+      horizonOffsetDeg: activeSpotPanorama.horizonOffsetDeg,
+      hide3dReliefs: activeSpotPanorama.hide3dReliefs,
+    });
+  }, [
+    activeSpotPanorama?.rotationDeg,
+    activeSpotPanorama?.horizonOffsetDeg,
+    activeSpotPanorama?.hide3dReliefs,
+    activeSpotPanorama,
+  ]);
 
   // Apply active spot wind + sand to simulation
   const syncSpotConditionsToSim = useCallback(
@@ -295,6 +436,15 @@ export function App(): React.ReactElement {
     controller.welcomeOrbit = true;
     controller.showWindField = true;
     controller.showVectors = false;
+    controller.syncSpotLandscape(activeSpotId);
+    const initialPano = panoramasBySpot[activeSpotId];
+    if (initialPano) {
+      controller.setCustomPanorama(initialPano.dataUrl, {
+        rotationDeg: initialPano.rotationDeg,
+        horizonOffsetDeg: initialPano.horizonOffsetDeg,
+        hide3dReliefs: initialPano.hide3dReliefs,
+      });
+    }
     controller.syncCourseMarks(getMarksForCourseMode(courseModeRef.current), activeMarkIdxRef.current);
     sceneRef.current = controller;
 
@@ -334,12 +484,28 @@ export function App(): React.ReactElement {
           keySteerRef.current = Math.abs(keySteerRef.current) < 0.008 ? 0 : keySteerRef.current * decay;
         }
 
+        const gyroReading =
+          uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch'
+            ? gyroRef.current?.getReading()
+            : undefined;
+
         if (directSteerRef.current !== null) {
           s.input.steer = directSteerRef.current;
         } else if (dragSteerRef.current !== null) {
           s.input.steer = dragSteerRef.current;
+        } else if (gyroReading?.hasSignal) {
+          s.input.steer = gyroReading.steer;
         } else if (!s.brakingToWind) {
           s.input.steer = keySteerRef.current;
+        }
+
+        if (
+          gyroReading?.hasSignal &&
+          mobileControlModeRef.current === 'gyro_full' &&
+          !s.assistSheet
+        ) {
+          s.brakingToWind = false;
+          s.input.sheetTrim = gyroReading.sheetTrim;
         }
 
         if (easeOut || sheetIn) {
@@ -544,17 +710,24 @@ export function App(): React.ReactElement {
     const sim = simRef.current;
     if (sim) {
       sim.paused = false;
-      if (courseModeRef.current !== 'free') {
+      if (uiModeRef.current === 'mobile') {
+        sim.assistSheet = mobileAssistSheet;
+        sim.stopRace();
+        sim.resetForCurrentWind(true);
+      } else if (courseModeRef.current !== 'free') {
         handleStartChrono(courseModeRef.current, chronoLaps);
       } else {
         sim.stopRace();
         sim.resetForCurrentWind(true);
       }
     }
+    if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
+      handleActivateGyro();
+    }
     setShowWelcome(false);
     setActivePanel('play');
-    setCameraMode('pilote');
-  }, [chronoLaps, handleStartChrono]);
+    setCameraMode(uiModeRef.current === 'mobile' ? 'haute' : 'pilote');
+  }, [chronoLaps, handleActivateGyro, handleStartChrono, mobileAssistSheet]);
 
   const handleOpenWelcome = useCallback(() => {
     const sim = simRef.current;
@@ -622,6 +795,50 @@ export function App(): React.ReactElement {
     });
   }, [activeSpotId, autoSandBySpot, sandType, syncSpotConditionsToSim, weatherMap]);
 
+  const handleSetSpotPanorama = useCallback(
+    (spotId: SpotId, dataUrl: string, fileName: string) => {
+      const now = new Date();
+      const addedAtLabel = `${String(now.getHours()).padStart(2, '0')}h${String(now.getMinutes()).padStart(2, '0')}`;
+      setPanoramasBySpot((prev) => ({
+        ...prev,
+        [spotId]: {
+          dataUrl,
+          fileName,
+          rotationDeg: prev[spotId]?.rotationDeg ?? 0,
+          horizonOffsetDeg: prev[spotId]?.horizonOffsetDeg ?? 0,
+          hide3dReliefs: prev[spotId]?.hide3dReliefs ?? true,
+          addedAtLabel,
+        },
+      }));
+    },
+    [],
+  );
+
+  const handleUpdateSpotPanorama = useCallback(
+    (
+      spotId: SpotId,
+      patch: Partial<Pick<CustomPanoramaSettings, 'rotationDeg' | 'horizonOffsetDeg' | 'hide3dReliefs'>>,
+    ) => {
+      setPanoramasBySpot((prev) => {
+        const cur = prev[spotId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [spotId]: { ...cur, ...patch },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleClearSpotPanorama = useCallback((spotId: SpotId) => {
+    setPanoramasBySpot((prev) => {
+      const next = { ...prev };
+      delete next[spotId];
+      return next;
+    });
+  }, []);
+
   const handleJumpToWindiestSpot = useCallback(() => {
     let bestSpot = FRENCH_SPOTS[0].id;
     let maxWind = -1;
@@ -671,6 +888,9 @@ export function App(): React.ReactElement {
       {/* Virtual Regatta-Style Welcome Launch Screen over Live Orbiting 3D Yacht */}
       {showWelcome && (
         <WelcomeOverlay
+          uiMode={uiMode}
+          mobileControlMode={mobileControlMode}
+          mobileAssistSheet={mobileAssistSheet}
           activeSpotId={activeSpotId}
           weatherMap={weatherMap}
           loadingWeather={loadingWeather}
@@ -678,6 +898,9 @@ export function App(): React.ReactElement {
           sandType={sandType}
           autoSandBySpot={autoSandBySpot}
           courseMode={courseMode}
+          onChangeUiMode={setUiMode}
+          onChangeMobileControlMode={setMobileControlMode}
+          onToggleMobileAssistSheet={() => setMobileAssistSheet((v) => !v)}
           onSelectSpot={handleSelectSpot}
           onRefreshWeather={() => void loadLiveWeather(false)}
           onChangeSailSize={(id) =>
@@ -707,34 +930,86 @@ export function App(): React.ReactElement {
       {/* Active Driving Navigation & HUD (hidden cleanly during Welcome Screen) */}
       {!showWelcome && (
         <>
-          <TopBar
-            activePanel={activePanel}
-            cameraMode={cameraMode}
-            showWindField={showWindField}
-            soundEnabled={soundEnabled}
-            spotName={activeSpot.name}
-            spotWindKts={telemetry ? telemetry.trueWindKts : activeWeather.windKts}
-            onSelectPanel={handleSelectPanel}
-            onOpenWelcome={handleOpenWelcome}
-            onSelectCamera={(cam) => setCameraMode(cam)}
-            onToggleWindField={() => setShowWindField((v) => !v)}
-            onResetPosition={handleResetPosition}
-            onToggleSound={handleToggleSound}
-          />
+          {uiMode === 'mobile' && activePanel === 'play' && telemetry ? (
+            <MobileHud
+              telemetry={telemetry}
+              speedUnit={speedUnit}
+              spotName={activeSpot.name}
+              cameraMode={cameraMode}
+              soundEnabled={soundEnabled}
+              showWindField={showWindField}
+              controlMode={mobileControlMode}
+              gyroStatus={gyroStatus}
+              gyroSteer={gyroSteerDisplay}
+              onChangeControlMode={setMobileControlMode}
+              onActivateGyro={handleActivateGyro}
+              onCalibrateGyro={handleCalibrateGyro}
+              onTouchSteer={(val) => {
+                directSteerRef.current = val;
+              }}
+              onSheetChange={(val) => {
+                if (simRef.current) {
+                  simRef.current.assistSheet = false;
+                  simRef.current.brakingToWind = false;
+                  simRef.current.input.sheetTrim = val;
+                }
+              }}
+              onToggleAssistSheet={() => {
+                if (simRef.current) {
+                  simRef.current.assistSheet = !simRef.current.assistSheet;
+                }
+              }}
+              onCycleCamera={() => {
+                setCameraMode((prev) =>
+                  prev === 'haute' ? 'pilote' : prev === 'pilote' ? 'dessus' : 'haute',
+                );
+              }}
+              onResetPosition={handleResetPosition}
+              onToggleSound={handleToggleSound}
+              onToggleWindField={() => setShowWindField((v) => !v)}
+              onOpenSpots={() => handleSelectPanel('spots')}
+              onOpenGarage={() => handleSelectPanel('garage')}
+              onOpenWelcome={handleOpenWelcome}
+              onSwitchToPc={() => setUiMode('pc')}
+            />
+          ) : null}
 
-          {telemetry && (
+          {uiMode === 'pc' && (
             <>
-              <TelemetryHud
-                telemetry={telemetry}
-                speedUnit={speedUnit}
-                activeSpot={activeSpot}
-                spotWeather={activeWeather}
-                usingTestBreeze={usingTestBreeze}
-                onToggleUnit={() => setSpeedUnit((u) => (u === 'kmh' ? 'kts' : 'kmh'))}
-                onOpenSpots={() => handleSelectPanel('spots')}
-                onEnableTestBreeze={() => {
-                  setUsingTestBreeze(true);
-                  syncSpotConditionsToSim(
+              <TopBar
+                activePanel={activePanel}
+                cameraMode={cameraMode}
+                showWindField={showWindField}
+                soundEnabled={soundEnabled}
+                spotName={activeSpot.name}
+                spotWindKts={telemetry ? telemetry.trueWindKts : activeWeather.windKts}
+                onSelectPanel={handleSelectPanel}
+                onOpenWelcome={handleOpenWelcome}
+                onSelectCamera={(cam) => setCameraMode(cam)}
+                onToggleWindField={() => setShowWindField((v) => !v)}
+                onResetPosition={handleResetPosition}
+                onToggleSound={handleToggleSound}
+                onSwitchToMobile={() => {
+                  setUiMode('mobile');
+                  if (mobileControlModeRef.current !== 'touch') {
+                    handleActivateGyro();
+                  }
+                }}
+              />
+
+              {telemetry && (
+                <>
+                  <TelemetryHud
+                    telemetry={telemetry}
+                    speedUnit={speedUnit}
+                    activeSpot={activeSpot}
+                    spotWeather={activeWeather}
+                    usingTestBreeze={usingTestBreeze}
+                    onToggleUnit={() => setSpeedUnit((u) => (u === 'kmh' ? 'kts' : 'kmh'))}
+                    onOpenSpots={() => handleSelectPanel('spots')}
+                    onEnableTestBreeze={() => {
+                      setUsingTestBreeze(true);
+                      syncSpotConditionsToSim(
                     activeSpotId,
                     weatherMap,
                     true,
@@ -851,10 +1126,12 @@ export function App(): React.ReactElement {
                   />
                 </>
               )}
+                </>
+              )}
             </>
           )}
 
-          {/* Spots & Live Wind + Sand Selector Modal */}
+          {/* Spots & Live Wind + Sand + Real 360° Panorama Selector Modal */}
           {activePanel === 'spots' && (
             <SpotsModal
               activeSpotId={activeSpotId}
@@ -863,11 +1140,16 @@ export function App(): React.ReactElement {
               sandType={sandType}
               autoSandBySpot={autoSandBySpot}
               usingTestBreeze={usingTestBreeze}
+              panoramasBySpot={panoramasBySpot}
+              panoramaStorageNotice={panoramaStorageNotice}
               onSelectSpot={handleSelectSpot}
               onRefreshWeather={() => void loadLiveWeather(false)}
               onSelectSand={handleSelectSand}
               onToggleAutoSand={handleToggleAutoSand}
               onToggleTestBreeze={handleToggleTestBreeze}
+              onImportPanorama={handleSetSpotPanorama}
+              onUpdatePanorama={handleUpdateSpotPanorama}
+              onClearPanorama={handleClearSpotPanorama}
               onClose={() => handleSelectPanel('play')}
             />
           )}

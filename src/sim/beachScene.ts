@@ -13,6 +13,10 @@ import {
   createProceduralTextures,
   type ProceduralTextureSet,
 } from './textures';
+import {
+  buildSpotLandscape,
+  type SpotLandscapeHandle,
+} from './spotScenery';
 import type {
   AppMode,
   AtmosphereKind,
@@ -22,6 +26,7 @@ import type {
   SailSizeId,
   SandType,
   SimTelemetry,
+  SpotId,
   StopZoneConfig,
   TerrainId,
   WeatherScenarioId,
@@ -414,6 +419,13 @@ export class BeachSceneController {
   private sceneFog: THREE.FogExp2;
   private skyDome!: THREE.Mesh;
   private skyMat!: THREE.MeshBasicMaterial;
+  private defaultSkyTex!: THREE.CanvasTexture;
+  private customSkyTex: THREE.Texture | null = null;
+  private panoramaYOffset = 0;
+  private hide3dReliefs = false;
+  private panoramaLoadToken = 0;
+  private currentSpotId: SpotId = 'lestrevet';
+  private spotLandscapeHandle: SpotLandscapeHandle | null = null;
   private beachSandMat!: THREE.MeshPhysicalMaterial;
   private wetStripMesh!: THREE.Mesh;
 
@@ -587,6 +599,7 @@ export class BeachSceneController {
     this.syncTerrain(this.currentTerrain);
     this.syncSandType(this.currentSandType);
     this.syncAtmosphere(this.currentAtmosphere);
+    this.syncSpotLandscape(this.currentSpotId);
 
     this.currentYachtClass = this.sim.yachtId;
     this.currentChassis = this.sim.tuning.chassis;
@@ -662,38 +675,52 @@ export class BeachSceneController {
     canvas.height = 512;
     const ctx = canvas.getContext('2d')!;
 
-    // Crisp sunlit Atlantic coastal sky gradient
+    // Deep Finistère Atlantic blue sky fading cleanly to crisp silver-blue horizon (matching Lestrevet photo)
     const skyGrad = ctx.createLinearGradient(0, 0, 0, 512);
-    skyGrad.addColorStop(0.0, '#16528e');
-    skyGrad.addColorStop(0.24, '#4189c6');
-    skyGrad.addColorStop(0.43, '#a9d0ec');
-    skyGrad.addColorStop(0.495, '#eef1ea');
-    skyGrad.addColorStop(0.525, '#dceaf4');
-    skyGrad.addColorStop(1.0, '#8fb4cd');
+    skyGrad.addColorStop(0.0, '#2a5692');
+    skyGrad.addColorStop(0.22, '#4b7ab3');
+    skyGrad.addColorStop(0.41, '#9bb6d2');
+    skyGrad.addColorStop(0.485, '#cfdce8');
+    skyGrad.addColorStop(0.52, '#d9e4ee');
+    skyGrad.addColorStop(1.0, '#9a9486');
     ctx.fillStyle = skyGrad;
     ctx.fillRect(0, 0, 1024, 512);
+
+    // Subtle wispy diagonal high-altitude cirrus streaks like the real Breton sky
+    ctx.save();
+    ctx.strokeStyle = 'rgba(248, 251, 255, 0.22)';
+    for (let i = 0; i < 16; i++) {
+      const sx = (i * 83) % 1024;
+      const sy = 58 + (i % 5) * 26;
+      ctx.lineWidth = 6 + (i % 4) * 5;
+      ctx.beginPath();
+      ctx.moveTo(sx - 90, sy - 26);
+      ctx.quadraticCurveTo(sx + 20, sy + 4, sx + 140, sy + 28);
+      ctx.stroke();
+    }
+    ctx.restore();
 
     // Warm sunlit coastal glow
     const sunX = 275;
     const sunY = 198;
     const sunGlow = ctx.createRadialGradient(sunX, sunY, 5, sunX, sunY, 175);
-    sunGlow.addColorStop(0.0, 'rgba(255, 254, 244, 1.0)');
-    sunGlow.addColorStop(0.11, 'rgba(255, 243, 212, 0.90)');
-    sunGlow.addColorStop(0.36, 'rgba(255, 232, 190, 0.28)');
-    sunGlow.addColorStop(1.0, 'rgba(255, 232, 190, 0.0)');
+    sunGlow.addColorStop(0.0, 'rgba(255, 254, 246, 0.96)');
+    sunGlow.addColorStop(0.12, 'rgba(255, 245, 220, 0.78)');
+    sunGlow.addColorStop(0.36, 'rgba(255, 236, 200, 0.24)');
+    sunGlow.addColorStop(1.0, 'rgba(255, 236, 200, 0.0)');
     ctx.fillStyle = sunGlow;
     ctx.fillRect(sunX - 180, sunY - 180, 360, 360);
 
-    // Layered soft horizontal maritime cumulus bands
-    for (let i = 0; i < 32; i++) {
+    // Soft low coastal horizon cumulus layer
+    for (let i = 0; i < 34; i++) {
       const cx = (i * 97 + Math.random() * 64) % 1024;
-      const cy = 128 + Math.random() * 98;
-      const rw = 70 + Math.random() * 140;
-      const rh = 9 + Math.random() * 16;
+      const cy = 176 + Math.random() * 64;
+      const rw = 65 + Math.random() * 135;
+      const rh = 7 + Math.random() * 14;
       const cg = ctx.createRadialGradient(cx, cy, rh * 0.15, cx, cy, rw);
-      cg.addColorStop(0, 'rgba(255, 255, 255, 0.42)');
-      cg.addColorStop(0.55, 'rgba(244, 249, 254, 0.18)');
-      cg.addColorStop(1, 'rgba(244, 249, 254, 0)');
+      cg.addColorStop(0, 'rgba(248, 251, 255, 0.48)');
+      cg.addColorStop(0.55, 'rgba(232, 240, 248, 0.22)');
+      cg.addColorStop(1, 'rgba(232, 240, 248, 0)');
       ctx.fillStyle = cg;
       ctx.save();
       ctx.translate(cx, cy);
@@ -706,7 +733,8 @@ export class BeachSceneController {
 
     const skyTex = new THREE.CanvasTexture(canvas);
     skyTex.colorSpace = THREE.SRGBColorSpace;
-    const skyGeo = new THREE.SphereGeometry(1400, 32, 20);
+    this.defaultSkyTex = skyTex;
+    const skyGeo = new THREE.SphereGeometry(1400, 48, 28);
     this.skyMat = new THREE.MeshBasicMaterial({
       map: skyTex,
       color: '#ffffff',
@@ -726,10 +754,10 @@ export class BeachSceneController {
 
     const pos = terrainGeo.attributes.position as THREE.BufferAttribute;
     const colors = new Float32Array(pos.count * 3);
-    const cWet = new THREE.Color('#9e8e74');
-    const cHard = new THREE.Color('#e5d6bb');
-    const cDry = new THREE.Color('#f4e7cb');
-    const cDune = new THREE.Color('#ead7b2');
+    const cWet = new THREE.Color('#8e785a');
+    const cHard = new THREE.Color('#c2aa86');
+    const cDry = new THREE.Color('#d6c09c');
+    const cDune = new THREE.Color('#cbb38a');
     const cTmp = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -898,59 +926,6 @@ export class BeachSceneController {
     rockInst.computeBoundingSphere();
     this.beachGroup.add(rockInst);
 
-    // Sculpted Maritime Pines along the upper dune ridge (trunk + organic canopy crowns)
-    const pineCount = 42;
-    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 6.2, 7);
-    trunkGeo.translate(0, 3.1, 0);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c4636', roughness: 0.94 });
-    const canopyGeo = new THREE.IcosahedronGeometry(2.8, 1);
-    canopyGeo.scale(1.35, 0.56, 1.25);
-    const canopyMat = new THREE.MeshStandardMaterial({
-      color: '#345236',
-      roughness: 0.88,
-      metalness: 0.0,
-    });
-    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, pineCount);
-    const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, pineCount * 2);
-    for (let i = 0; i < pineCount; i++) {
-      const px = BEACH_BOUNDS.duneEdgeX + 78 + Math.random() * 88;
-      const pz = -860 + (i / pineCount) * 1720 + (Math.random() - 0.5) * 30;
-      const dt = THREE.MathUtils.clamp((px - BEACH_BOUNDS.duneEdgeX) / 170, 0, 1);
-      const py =
-        Math.pow(dt, 1.38) * 14.5 +
-        Math.sin(pz * 0.011 + px * 0.028) * 2.1 * dt +
-        Math.cos(pz * 0.029) * 0.9 * dt;
-      const sc = 0.85 + Math.random() * 0.7;
-      const leanZ = 0.08 + Math.random() * 0.08;
-      _dummy.position.set(px, py - 0.3, pz);
-      _dummy.rotation.set(0, Math.random() * Math.PI * 2, -leanZ);
-      _dummy.scale.set(sc, sc, sc);
-      _dummy.updateMatrix();
-      trunkInst.setMatrixAt(i, _dummy.matrix);
-
-      // Two layered umbrella canopy crowns per maritime pine
-      _dummy.position.set(px + 0.35 * sc, py + 5.7 * sc, pz);
-      _dummy.rotation.set(0.06, Math.random() * Math.PI, -0.05);
-      _dummy.scale.set(sc * 1.15, sc * 0.92, sc * 1.1);
-      _dummy.updateMatrix();
-      canopyInst.setMatrixAt(i * 2, _dummy.matrix);
-
-      _dummy.position.set(px - 0.6 * sc, py + 4.5 * sc, pz + 0.5 * sc);
-      _dummy.scale.set(sc * 0.88, sc * 0.78, sc * 0.9);
-      _dummy.updateMatrix();
-      canopyInst.setMatrixAt(i * 2 + 1, _dummy.matrix);
-
-      _color.setHSL(0.32 + (Math.random() - 0.5) * 0.04, 0.28, 0.22 + Math.random() * 0.08);
-      canopyInst.setColorAt(i * 2, _color);
-      canopyInst.setColorAt(i * 2 + 1, _color);
-    }
-    trunkInst.instanceMatrix.needsUpdate = true;
-    canopyInst.instanceMatrix.needsUpdate = true;
-    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
-    trunkInst.computeBoundingSphere();
-    canopyInst.computeBoundingSphere();
-    this.beachGroup.add(trunkInst, canopyInst);
-
     // Custom GLSL Animated Atlantic Ocean Shader (swells + sun glitter + organic shoreline surf!)
     const seaGeo = new THREE.PlaneGeometry(680, 2400, 48, 96);
     seaGeo.rotateX(-Math.PI / 2);
@@ -973,88 +948,7 @@ export class BeachSceneController {
   }
 
   private buildCoastalLandmarks(): void {
-    // Authentic Finistère / Baie de Douarnenez rocky headlands framing the bay (North & South capes!)
-    const buildHeadland = (centerX: number, centerZ: number, width: number, depth: number, peakH: number) => {
-      const geo = new THREE.PlaneGeometry(width, depth, 28, 20);
-      geo.rotateX(-Math.PI / 2);
-      const pos = geo.attributes.position as THREE.BufferAttribute;
-      const cols = new Float32Array(pos.count * 3);
-      const cRock = new THREE.Color('#5a5f63');
-      const cOchre = new THREE.Color('#7a6c57');
-      const cHeath = new THREE.Color('#4d6447');
-      const cTmp = new THREE.Color();
-
-      for (let i = 0; i < pos.count; i++) {
-        const lx = pos.getX(i);
-        const lz = pos.getZ(i);
-        const nx = lx / (width * 0.5);
-        const nz = lz / (depth * 0.5);
-        const dist = Math.hypot(nx * 0.9, nz);
-        const envelope = Math.max(0, 1 - dist * dist);
-        const ridge =
-          0.65 +
-          0.25 * Math.sin(lx * 0.018 + lz * 0.022) +
-          0.14 * Math.cos(lx * 0.041 - lz * 0.03);
-        const h = Math.pow(envelope, 1.25) * peakH * ridge;
-        pos.setY(i, h - 1.2);
-
-        if (h < peakH * 0.36) {
-          cTmp.copy(cRock).lerp(cOchre, THREE.MathUtils.clamp(h / (peakH * 0.36), 0, 1));
-        } else {
-          cTmp.copy(cOchre).lerp(cHeath, THREE.MathUtils.clamp((h - peakH * 0.36) / (peakH * 0.45), 0, 1));
-        }
-        cols[i * 3] = cTmp.r;
-        cols[i * 3 + 1] = cTmp.g;
-        cols[i * 3 + 2] = cTmp.b;
-      }
-      geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-      geo.computeVertexNormals();
-      const mat = new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.92,
-        metalness: 0.02,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(centerX, 0, centerZ);
-      this.beachGroup.add(mesh);
-    };
-
-    // North rocky promontory (Pointe de Saint-Nic / Cap de la Chèvre silhouette)
-    buildHeadland(-140, -1040, 560, 280, 46);
-    // South bay headland closing the distant horizon naturally
-    buildHeadland(-120, 1080, 520, 260, 38);
-
-    // Distant headland lighthouse perched on the North rocky cape
-    const capeGroup = new THREE.Group();
-    capeGroup.position.set(-45, 22, -985);
-
-    const lh = new THREE.Group();
-    lh.position.set(0, 0, 0);
-    const towerWhite = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.55 });
-    const towerRed = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.45 });
-    const lanternMat = new THREE.MeshStandardMaterial({
-      color: '#fef08a',
-      emissive: '#fbbf24',
-      emissiveIntensity: 1.4,
-      roughness: 0.2,
-    });
-
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 5.2, 26, 16), towerWhite);
-    base.position.y = 13;
-    lh.add(base);
-    const redBand = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 6.5, 16), towerRed);
-    redBand.position.y = 22.5;
-    lh.add(redBand);
-    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 3.8, 12), lanternMat);
-    lantern.position.y = 27.6;
-    lh.add(lantern);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(3.0, 3.2, 12), towerRed);
-    roof.position.y = 31.1;
-    lh.add(roof);
-
-    capeGroup.add(lh);
-    this.beachGroup.add(capeGroup);
-
+    // Per-spot coastal mountains, headlands, piers, lighthouses & pines are dynamically built via syncSpotLandscape().
     // Live Windsock near the dune edge (instant real-world wind reference!)
     const sockGroup = new THREE.Group();
     sockGroup.position.set(78, 0, 55);
@@ -1571,11 +1465,12 @@ export class BeachSceneController {
 
   public syncAtmosphere(atmo: AtmosphereKind): void {
     this.currentAtmosphere = atmo;
+    const hasCustomPano = this.customSkyTex !== null;
     if (atmo === 'squall_rain') {
       this.targetBgColor.set('#64748b');
       this.targetFogDensity = 0.0034;
       this.targetSunIntensity = 1.1;
-      this.skyMat.color.set('#7a8b9e');
+      this.skyMat.color.set(hasCustomPano ? '#c4ced9' : '#7a8b9e');
       this.oceanMat.uniforms.uDeepColor.value.set('#1e3a4c');
       this.oceanMat.uniforms.uShallowColor.value.set('#385f70');
       this.rainMesh.visible = true;
@@ -1583,7 +1478,7 @@ export class BeachSceneController {
       this.targetBgColor.set('#c4d8e8');
       this.targetFogDensity = 0.0021;
       this.targetSunIntensity = 1.75;
-      this.skyMat.color.set('#eef4f9');
+      this.skyMat.color.set(hasCustomPano ? '#ffffff' : '#eef4f9');
       this.oceanMat.uniforms.uDeepColor.value.set('#125478');
       this.oceanMat.uniforms.uShallowColor.value.set('#2b879e');
       this.rainMesh.visible = false;
@@ -1600,6 +1495,173 @@ export class BeachSceneController {
 
   public syncWeather(weatherId: WeatherScenarioId): void {
     this.syncAtmosphere(WEATHER_SCENARIOS[weatherId].config.atmosphere);
+  }
+
+  public syncSpotLandscape(spotId: SpotId): void {
+    if (this.spotLandscapeHandle) {
+      this.beachGroup.remove(this.spotLandscapeHandle.group);
+      this.spotLandscapeHandle.dispose();
+      this.spotLandscapeHandle = null;
+    }
+    this.currentSpotId = spotId;
+    const handle = buildSpotLandscape(spotId);
+    handle.group.visible = !this.hide3dReliefs;
+    this.spotLandscapeHandle = handle;
+    this.beachGroup.add(handle.group);
+  }
+
+  public updateCustomPanoramaTransform(opts: {
+    rotationDeg: number;
+    horizonOffsetDeg: number;
+    hide3dReliefs: boolean;
+  }): void {
+    this.skyDome.rotation.y = THREE.MathUtils.degToRad(opts.rotationDeg);
+    this.panoramaYOffset = Math.sin(THREE.MathUtils.degToRad(opts.horizonOffsetDeg)) * 1400;
+    this.hide3dReliefs = this.customSkyTex !== null && opts.hide3dReliefs;
+    if (this.spotLandscapeHandle) {
+      this.spotLandscapeHandle.group.visible = !this.hide3dReliefs;
+    }
+  }
+
+  public setCustomPanorama(
+    dataUrl: string | null,
+    opts?: {
+      rotationDeg?: number;
+      horizonOffsetDeg?: number;
+      hide3dReliefs?: boolean;
+    },
+  ): void {
+    const token = ++this.panoramaLoadToken;
+
+    if (!dataUrl) {
+      if (this.customSkyTex) {
+        this.customSkyTex.dispose();
+        this.customSkyTex = null;
+      }
+      this.skyMat.map = this.defaultSkyTex;
+      this.skyMat.needsUpdate = true;
+      this.skyDome.rotation.y = 0;
+      this.panoramaYOffset = 0;
+      this.hide3dReliefs = false;
+      if (this.spotLandscapeHandle) {
+        this.spotLandscapeHandle.group.visible = true;
+      }
+      this.syncAtmosphere(this.currentAtmosphere);
+      return;
+    }
+
+    const img = new Image();
+    img.onload = () => {
+      if (this.disposed || token !== this.panoramaLoadToken) return;
+
+      // Project onto a clean 2048x1024 equirectangular canvas so both true 2:1 360° photos
+      // and wider smartphone panoramas wrap smoothly around the horizon with zero pole artifacts.
+      const outW = 2048;
+      const outH = 1024;
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d')!;
+
+      // Coastal sky & lower earth base fill (visible above/below wide smartphone panos)
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, outH);
+      bgGrad.addColorStop(0.0, '#2a6cb0');
+      bgGrad.addColorStop(0.24, '#6aa9db');
+      bgGrad.addColorStop(0.46, '#cfe3f3');
+      bgGrad.addColorStop(0.54, '#c7bda8');
+      bgGrad.addColorStop(1.0, '#7c8d94');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, outW, outH);
+
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      const aspect = srcW / Math.max(1, srcH);
+
+      if (aspect >= 1.75 && aspect <= 2.25) {
+        // Full 360° equirectangular sphere (Insta360 / Photo Sphere / Street View)
+        ctx.drawImage(img, 0, 0, outW, outH);
+      } else {
+        // Smartphone horizontal panorama or wide coastal photo: place centered on the horizon band
+        // and softly feather top & bottom edges into sky/ground tones
+        const bandH = Math.round(
+          THREE.MathUtils.clamp(outW / Math.max(1.2, aspect), outH * 0.24, outH * 0.78),
+        );
+        const topY = Math.round((outH - bandH) * 0.5);
+
+        // Sample average top & bottom sky/ground colors from the uploaded photo for natural blending
+        const sampleCanvas = document.createElement('canvas');
+        sampleCanvas.width = 16;
+        sampleCanvas.height = 16;
+        const sCtx = sampleCanvas.getContext('2d');
+        if (sCtx) {
+          sCtx.drawImage(img, 0, 0, 16, 16);
+          const topData = sCtx.getImageData(0, 1, 16, 1).data;
+          const botData = sCtx.getImageData(0, 14, 16, 1).data;
+          let tr = 0, tg = 0, tb = 0, br = 0, bg = 0, bb = 0;
+          for (let i = 0; i < 16; i++) {
+            tr += topData[i * 4];
+            tg += topData[i * 4 + 1];
+            tb += topData[i * 4 + 2];
+            br += botData[i * 4];
+            bg += botData[i * 4 + 1];
+            bb += botData[i * 4 + 2];
+          }
+          const topRgb = `rgb(${Math.round(tr / 16)}, ${Math.round(tg / 16)}, ${Math.round(tb / 16)})`;
+          const botRgb = `rgb(${Math.round(br / 16)}, ${Math.round(bg / 16)}, ${Math.round(bb / 16)})`;
+
+          const topFill = ctx.createLinearGradient(0, 0, 0, topY + 20);
+          topFill.addColorStop(0, '#225e9e');
+          topFill.addColorStop(1, topRgb);
+          ctx.fillStyle = topFill;
+          ctx.fillRect(0, 0, outW, topY + 20);
+
+          const botFill = ctx.createLinearGradient(0, topY + bandH - 20, 0, outH);
+          botFill.addColorStop(0, botRgb);
+          botFill.addColorStop(1, '#7a8a90');
+          ctx.fillStyle = botFill;
+          ctx.fillRect(0, topY + bandH - 20, outW, outH - (topY + bandH - 20));
+
+          ctx.drawImage(img, 0, topY, outW, bandH);
+
+          // Soft vertical edge feather so the sky transition is invisible
+          const featherH = Math.min(64, Math.round(bandH * 0.16));
+          const topFeather = ctx.createLinearGradient(0, topY, 0, topY + featherH);
+          topFeather.addColorStop(0, topRgb);
+          topFeather.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.fillStyle = topFeather;
+          ctx.fillRect(0, topY, outW, featherH);
+
+          const botFeather = ctx.createLinearGradient(0, topY + bandH - featherH, 0, topY + bandH);
+          botFeather.addColorStop(0, 'rgba(255,255,255,0)');
+          botFeather.addColorStop(1, botRgb);
+          ctx.fillStyle = botFeather;
+          ctx.fillRect(0, topY + bandH - featherH, outW, featherH);
+        } else {
+          ctx.drawImage(img, 0, topY, outW, bandH);
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+
+      if (this.customSkyTex) {
+        this.customSkyTex.dispose();
+      }
+      this.customSkyTex = tex;
+      this.skyMat.map = tex;
+      this.skyMat.needsUpdate = true;
+
+      this.updateCustomPanoramaTransform({
+        rotationDeg: opts?.rotationDeg ?? 0,
+        horizonOffsetDeg: opts?.horizonOffsetDeg ?? 0,
+        hide3dReliefs: opts?.hide3dReliefs ?? true,
+      });
+      this.syncAtmosphere(this.currentAtmosphere);
+    };
+    img.src = dataUrl;
   }
 
   public adjustCameraZoom(deltaY: number): boolean {
@@ -2065,13 +2127,13 @@ export class BeachSceneController {
       const lx = Math.sin(lookHeading);
       const lz = -Math.cos(lookHeading);
 
-      // Seated back in bucket seat (local z = +0.46 behind center, eye height 1.07 m)
-      const seatBackDist = 0.46;
+      // Semi-reclined back in bucket seat (local z = +0.54 behind center, eye height 0.96 m)
+      const seatBackDist = 0.54;
       const totalRoll = this.sim.heelRad + this.sim.surfaceRollRad;
-      const heelLatShift = Math.sin(totalRoll) * 0.48;
+      const heelLatShift = Math.sin(totalRoll) * 0.44;
       _camTargetPos.set(
         this.sim.x - fwdX * seatBackDist - rightX * heelLatShift,
-        1.07 + Math.abs(Math.sin(this.sim.heelRad)) * 0.14 + suspCamY,
+        0.96 + Math.abs(Math.sin(this.sim.heelRad)) * 0.14 + suspCamY,
         this.sim.z - fwdZ * seatBackDist - rightZ * heelLatShift,
       );
       _camLookTarget.set(
@@ -2205,7 +2267,11 @@ export class BeachSceneController {
     this.oceanMat.uniforms.uFogColor.value.copy(this.sceneFog.color);
     this.oceanMat.uniforms.uFogDensity.value = this.sceneFog.density;
 
-    this.skyDome.position.copy(this.camera.position);
+    this.skyDome.position.set(
+      this.camera.position.x,
+      this.camera.position.y + this.panoramaYOffset,
+      this.camera.position.z,
+    );
 
     if (this.beachGroup.visible) {
       for (const g of this.gulls) {
@@ -2700,6 +2766,9 @@ export class BeachSceneController {
     this.ghostHandles.dispose();
     this.textures.dispose();
     this.envRT.dispose();
+    this.spotLandscapeHandle?.dispose();
+    this.customSkyTex?.dispose();
+    this.defaultSkyTex?.dispose();
 
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {

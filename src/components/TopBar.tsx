@@ -5,6 +5,7 @@ import {
   MapPin,
   Palette,
   RotateCcw,
+  Smartphone,
   Volume2,
   VolumeX,
   Wind,
@@ -27,6 +28,7 @@ interface TopBarProps {
   onToggleWindField: () => void;
   onResetPosition: () => void;
   onToggleSound: () => void;
+  onSwitchToMobile: () => void;
 }
 
 const CAMERA_VIEWS: Array<{ id: CameraMode; label: string }> = [
@@ -50,6 +52,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleWindField,
   onResetPosition,
   onToggleSound,
+  onSwitchToMobile,
 }) => {
   return (
     <header className="fixed top-0 left-0 right-0 z-20 pointer-events-none">
@@ -200,6 +203,18 @@ export const TopBar: React.FC<TopBarProps> = ({
             ) : (
               <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
             )}
+          </button>
+
+          <div className="w-px h-4 bg-white/12 mx-1 shrink-0" />
+
+          <button
+            type="button"
+            onClick={onSwitchToMobile}
+            title="Basculer vers l'interface épurée Version Mobile (tactile & gyroscope)"
+            className="px-2 py-1 rounded-lg text-[11px] font-semibold text-sky-300 hover:text-white hover:bg-sky-500/20 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Smartphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            Version Mobile
           </button>
         </div>
       </div>

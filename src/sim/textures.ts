@@ -97,42 +97,48 @@ function buildNormalDataTexture(
 }
 
 export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
-  // 1a. Realistic Breton compacted hard beach sand ('lisse') — Lestrevet golden-beige mineral grain
+  // 1a. Authentic Lestrevet Finistère compacted foreshore sand ('lisse') — warm golden-ochre/taupe with fine shell flecks
   const [hardCanvas, hCtx] = makeCanvas(512, 512);
-  hCtx.fillStyle = '#cbb38a';
+  hCtx.fillStyle = '#aa916d';
   hCtx.fillRect(0, 0, 512, 512);
 
-  // Subtle tide-smoothed mineral streaks & moisture bands
+  // Subtle tide-smoothed mineral streaks & damp ochre moisture bands
   for (let y = 0; y < 512; y += 2) {
     const wave =
-      Math.sin((y / 512) * Math.PI * 12) * 0.55 + Math.cos((y / 512) * Math.PI * 6) * 0.45;
-    const alpha = 0.028 + Math.abs(wave) * 0.022;
+      Math.sin((y / 512) * Math.PI * 10) * 0.55 + Math.cos((y / 512) * Math.PI * 5) * 0.45;
+    const alpha = 0.032 + Math.abs(wave) * 0.024;
     hCtx.fillStyle =
-      wave > 0 ? `rgba(248, 236, 208, ${alpha})` : `rgba(124, 98, 66, ${alpha})`;
+      wave > 0 ? `rgba(218, 194, 156, ${alpha})` : `rgba(104, 82, 54, ${alpha})`;
     hCtx.fillRect(0, y, 512, 2);
   }
-  for (let i = 0; i < 42; i++) {
+  for (let i = 0; i < 46; i++) {
     const sx = hash2(i, 1.3) * 512;
     const sy = hash2(i, 7.1) * 512;
-    const rad = 36 + hash2(i, 3.7) * 58;
+    const rad = 34 + hash2(i, 3.7) * 62;
     const g = hCtx.createRadialGradient(sx, sy, 4, sx, sy, rad);
-    g.addColorStop(0, i % 2 === 0 ? 'rgba(130, 104, 70, 0.13)' : 'rgba(246, 235, 206, 0.11)');
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(96, 76, 50, 0.14)' : 'rgba(208, 184, 146, 0.11)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     hCtx.fillStyle = g;
     hCtx.fillRect(sx - rad, sy - rad, rad * 2, rad * 2);
   }
-  // Fine quartz, mica & shell-fragment grains
-  for (let i = 0; i < 24000; i++) {
+  // Fine mineral grain, tiny pale broken Breton seashells & subtle dark seaweed specks
+  for (let i = 0; i < 26000; i++) {
     const x = hash2(i * 0.71, 2.1) * 512;
     const y = hash2(i * 0.37, 5.9) * 512;
     const r = hash2(i, 9.4);
-    hCtx.fillStyle =
-      r > 0.88
-        ? 'rgba(255,253,245,0.28)' // tiny shell / quartz fleck
-        : r > 0.48
-          ? 'rgba(248,238,214,0.16)'
-          : 'rgba(92,72,46,0.15)';
-    hCtx.fillRect(x, y, 1.4, 1.4);
+    if (r > 0.965) {
+      // Tiny white/cream crushed shell fragment (authentic Finistère foreshore detail!)
+      hCtx.fillStyle = 'rgba(245, 240, 228, 0.52)';
+      hCtx.fillRect(x, y, 2.0, 1.5);
+    } else if (r < 0.03) {
+      // Occasional tiny dark mineral/seaweed speck
+      hCtx.fillStyle = 'rgba(54, 42, 28, 0.34)';
+      hCtx.fillRect(x, y, 2.0, 1.4);
+    } else {
+      hCtx.fillStyle =
+        r > 0.52 ? 'rgba(224, 202, 166, 0.16)' : 'rgba(84, 65, 42, 0.17)';
+      hCtx.fillRect(x, y, 1.4, 1.4);
+    }
   }
 
   const hardSandMap = new THREE.CanvasTexture(hardCanvas);
@@ -482,184 +488,197 @@ export function createSailTexture(
   const [canvas, ctx] = makeCanvas(768, 1536);
   ctx.scale(1.5, 1.5); // Crisp high-DPI 1.5x detail using the same 512×1024 logical layout
 
-  // Base Dacron / X-Ply sail cloth with subtle woven luminosity gradient
+  // Base crisp woven white/light Dacron sail cloth (authentic Seagull Ludic club sail!)
   const baseGrad = ctx.createLinearGradient(0, 0, 512, 1024);
   baseGrad.addColorStop(0, primaryColor);
+  baseGrad.addColorStop(0.55, primaryColor);
   baseGrad.addColorStop(1, primaryColor);
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, 512, 1024);
 
-  // Subtle horizontal cloth panels + radial X-ply laminate scrim threads
+  // Subtle Dacron woven ripstop micro-grid & stitched horizontal panel seams
   const darkBase = isDarkHex(primaryColor);
-  ctx.strokeStyle = darkBase ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.09)';
+  ctx.strokeStyle = darkBase ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.075)';
   ctx.lineWidth = 1;
-  for (let x = 0; x < 512; x += 28) {
+  for (let x = 0; x < 512; x += 26) {
     ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, 1024);
     ctx.stroke();
   }
-  for (let y = 0; y < 1024; y += 28) {
+  for (let y = 0; y < 1024; y += 26) {
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(512, y);
     ctx.stroke();
   }
-  // Subtle diagonal X-ply fibers
-  ctx.strokeStyle = darkBase ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.045)';
-  for (let k = -512; k < 1024; k += 44) {
+
+  // Subtle diagonal white panel seam & zig-zag stitch lines (matching real Ludic Dacron sail)
+  ctx.strokeStyle = darkBase ? 'rgba(255,255,255,0.16)' : 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = 3;
+  for (const seamY of [210, 440, 680, 865]) {
     ctx.beginPath();
-    ctx.moveTo(0, k);
-    ctx.lineTo(512, k + 512);
+    ctx.moveTo(42, seamY + 26);
+    ctx.lineTo(512, seamY - 18);
     ctx.stroke();
   }
 
-  // Upper racing chevron & lower dynamic stripe
-  ctx.fillStyle = accentColor;
-  ctx.beginPath();
-  ctx.moveTo(0, 235);
-  ctx.lineTo(512, 140);
-  ctx.lineTo(512, 226);
-  ctx.lineTo(0, 320);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = accentColor;
-  ctx.globalAlpha = 0.24;
-  ctx.beginPath();
-  ctx.moveTo(0, 790);
-  ctx.lineTo(512, 720);
-  ctx.lineTo(512, 815);
-  ctx.lineTo(0, 885);
-  ctx.closePath();
-  ctx.fill();
-  ctx.globalAlpha = 1;
-
-  // Authentic ALPHA-TRANSPARENT Monofilm viewing window (see beach/sky through the sail!)
-  const winX = 48;
-  const winY = 545;
-  const winW = 420;
-  const winH = 148;
+  // Clear lightweight Monofilm vision window strip (subtle & clean, no heavy black box)
+  const winX = 64;
+  const winY = 678;
+  const winW = 372;
+  const winH = 112;
   ctx.clearRect(winX, winY, winW, winH);
   const filmGrad = ctx.createLinearGradient(winX, winY, winX + winW, winY + winH);
-  filmGrad.addColorStop(0, 'rgba(224, 244, 255, 0.22)');
-  filmGrad.addColorStop(0.42, 'rgba(255, 255, 255, 0.36)');
-  filmGrad.addColorStop(0.55, 'rgba(210, 236, 250, 0.14)');
-  filmGrad.addColorStop(1, 'rgba(220, 240, 252, 0.22)');
+  filmGrad.addColorStop(0, 'rgba(232, 246, 255, 0.22)');
+  filmGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.34)');
+  filmGrad.addColorStop(1, 'rgba(220, 238, 250, 0.2)');
   ctx.fillStyle = filmGrad;
   ctx.fillRect(winX, winY, winW, winH);
-
-  // Dark stitched reinforcement frame around Monofilm window
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 8;
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 5;
   ctx.strokeRect(winX, winY, winW, winH);
-  ctx.strokeStyle = 'rgba(255,255,255,0.42)';
-  ctx.lineWidth = 1.6;
-  ctx.setLineDash([6, 4]);
-  ctx.strokeRect(winX + 6, winY + 6, winW - 12, winH - 12);
-  ctx.setLineDash([]);
 
-  // 5 Horizontal carbon batten pockets (lattes) with subtle shading & end tensioners
-  const battenYs = [148, 326, 514, 718, 882];
-  for (const by of battenYs) {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, by, 512, 12);
-    ctx.fillStyle = 'rgba(255,255,255,0.22)';
-    ctx.fillRect(0, by + 2, 512, 2);
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(486, by - 1, 26, 14);
+  // Colored Dacron batten pockets ("goussets de lattes" in accentColor, matching real blue battens!)
+  const battenAngles: Array<{ yLuff: number; yLeech: number }> = [
+    { yLuff: 185, yLeech: 138 },
+    { yLuff: 382, yLeech: 332 },
+    { yLuff: 582, yLeech: 525 },
+    { yLuff: 816, yLeech: 760 },
+  ];
+  for (const b of battenAngles) {
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 14;
+    ctx.lineCap = 'butt';
+    ctx.beginPath();
+    ctx.moveTo(24, b.yLuff);
+    ctx.lineTo(512, b.yLeech);
+    ctx.stroke();
+
+    // Crisp bright stitching highlight along batten pocket
+    ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(32, b.yLuff - 4);
+    ctx.lineTo(506, b.yLeech - 4);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
-  // Reinforced black Dacron mast sleeve along luff (u = 0) with stitching
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, 40, 1024);
-  ctx.strokeStyle = 'rgba(255,255,255,0.24)';
-  ctx.lineWidth = 1.5;
-  ctx.setLineDash([5, 5]);
-  ctx.beginPath();
-  ctx.moveTo(35, 0);
-  ctx.lineTo(35, 1024);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  // Colored Dacron Luff Mast Sleeve ("fourreau de mât" in rich accentColor — Blue on CVBM Ludic!)
+  // Thick sleeve along upper 72% of luff, tapering cleanly to narrow luff tape near the boom cut-out
+  ctx.fillStyle = accentColor;
+  ctx.fillRect(0, 0, 56, 742);
+  ctx.fillRect(0, 742, 20, 282);
 
-  // Clew, tack & head radial Kevlar reinforcement patches
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  // Subtle folded fabric sheen on mast luff sleeve
+  const sleeveGrad = ctx.createLinearGradient(0, 0, 56, 0);
+  sleeveGrad.addColorStop(0, 'rgba(0,0,0,0.22)');
+  sleeveGrad.addColorStop(0.35, 'rgba(255,255,255,0.22)');
+  sleeveGrad.addColorStop(0.75, 'rgba(0,0,0,0.08)');
+  sleeveGrad.addColorStop(1, 'rgba(0,0,0,0.24)');
+  ctx.fillStyle = sleeveGrad;
+  ctx.fillRect(0, 0, 56, 742);
+
+  // Black reinforced boom-collar cutout patch at bottom of luff sleeve (exact detail from photo!)
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(34, 718, 30, 52);
+
+  // Colored Dacron triangular tack & clew corner reinforcements (just like the blue bottom corner in photo!)
+  ctx.fillStyle = accentColor;
   ctx.beginPath();
-  ctx.arc(38, 990, 52, 0, Math.PI * 2);
+  ctx.moveTo(0, 1024);
+  ctx.lineTo(0, 882);
+  ctx.lineTo(138, 1024);
+  ctx.closePath();
   ctx.fill();
+
   ctx.beginPath();
-  ctx.arc(496, 986, 56, 0, Math.PI * 2);
+  ctx.moveTo(512, 1024);
+  ctx.lineTo(512, 905);
+  ctx.lineTo(392, 1024);
+  ctx.closePath();
   ctx.fill();
-  // Stainless clew grommet ring
+
+  // Foot tape trim in accentColor
+  ctx.fillStyle = accentColor;
+  ctx.fillRect(0, 1006, 512, 18);
+
+  // Black reinforcement webbing straps at tack corner + stainless grommet
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 7;
   ctx.beginPath();
-  ctx.arc(478, 976, 10, 0, Math.PI * 2);
+  ctx.moveTo(14, 996);
+  ctx.lineTo(66, 946);
+  ctx.moveTo(22, 1004);
+  ctx.lineTo(84, 964);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(478, 982, 10, 0, Math.PI * 2);
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 4;
   ctx.stroke();
 
-  // Crisp customizable Pilot Sail Number (high contrast!)
-  const textDark = !darkBase;
-  const label = (sailNumber || 'CVBM 29').trim().slice(0, 9).toUpperCase();
-  ctx.save();
-  ctx.font = '800 84px "Oxanium", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.lineWidth = 7;
-  ctx.strokeStyle = textDark ? 'rgba(255,255,255,0.68)' : 'rgba(15,23,42,0.85)';
-  ctx.strokeText(label, 258, 430);
-  ctx.fillStyle = textDark ? '#0f172a' : '#f8fafc';
-  ctx.fillText(label, 258, 430);
-
-  // Crisp LUDIC model signature between window and club logo
-  ctx.save();
-  ctx.font = '800 32px "Oxanium", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = accentColor;
-  ctx.fillText('L U D I C', 258, 742);
-  ctx.restore();
-
-  // Official "Char à Voile du Bout du Monde" logo patch on the lower sail panel
-  const drawOfficialLogoPatch = (img: HTMLImageElement | null) => {
+  // Stitched white club banner strip right across the upper-middle sail (EXACT match to real CVBM photo!)
+  const drawClubBanner = (img: HTMLImageElement | null) => {
     ctx.save();
-    // Clean rounded white sail-cloth badge with subtle golden-amber accent border
-    const patchX = 112;
-    const patchY = 774;
-    const patchW = 292;
-    const patchH = 104;
-    const r = 14;
-    ctx.beginPath();
-    ctx.moveTo(patchX + r, patchY);
-    ctx.lineTo(patchX + patchW - r, patchY);
-    ctx.quadraticCurveTo(patchX + patchW, patchY, patchX + patchW, patchY + r);
-    ctx.lineTo(patchX + patchW, patchY + patchH - r);
-    ctx.quadraticCurveTo(patchX + patchW, patchY + patchH, patchX + patchW - r, patchY + patchH);
-    ctx.lineTo(patchX + r, patchY + patchH);
-    ctx.quadraticCurveTo(patchX, patchY + patchH, patchX, patchY + patchH - r);
-    ctx.lineTo(patchX, patchY + r);
-    ctx.quadraticCurveTo(patchX, patchY, patchX + r, patchY);
-    ctx.closePath();
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(234, 179, 8, 0.85)';
-    ctx.stroke();
+    ctx.translate(278, 466);
+    ctx.rotate(-0.11);
 
+    // Subtle off-white stitched Dacron banner strip
+    ctx.fillStyle = 'rgba(252, 252, 250, 0.96)';
+    ctx.fillRect(-208, -38, 416, 76);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-208, -38, 416, 76);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#1e293b';
+    ctx.font = '800 28px "Oxanium", "Plus Jakarta Sans", sans-serif';
+    ctx.fillText('CHAR A VOILE DU BOUT DU MONDE', 0, -6);
+
+    ctx.fillStyle = '#475569';
+    ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText('École de Char à Voile · Plage de Lestrevet', 0, 18);
+
+    // Optional miniature official club badge on the left edge of the banner
     if (img && img.naturalWidth > 0) {
-      // Crop the official left graphic lockup (Crozon + orange land yacht + hand-lettered club name)
-      // Source 656×116 -> sx:12, sy:12, sw:224, sh:86
-      ctx.drawImage(img, 12, 12, 224, 86, patchX + 14, patchY + 8, patchW - 28, patchH - 16);
-    } else {
-      ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#0f172a';
-      ctx.fillText('CHAR À VOILE DU BOUT DU MONDE', patchX + patchW * 0.5, patchY + patchH * 0.5);
+      ctx.drawImage(img, 12, 12, 92, 86, -200, -28, 52, 48);
     }
+    ctx.restore();
+
+    // Small blue telltale dot & yarn mark painted just below the banner (authentic detail from photo!)
+    ctx.save();
+    ctx.fillStyle = accentColor;
+    ctx.beginPath();
+    ctx.arc(154, 526, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(154, 526);
+    ctx.quadraticCurveTo(138, 548, 152, 574);
+    ctx.stroke();
     ctx.restore();
   };
 
-  drawOfficialLogoPatch(null);
+  drawClubBanner(null);
+
+  // Pilot Sail Number cleanly positioned in the upper panel above the banner
+  const textDark = !darkBase;
+  const label = (sailNumber || 'CVBM 29').trim().slice(0, 9).toUpperCase();
+  ctx.save();
+  ctx.font = '800 68px "Oxanium", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = textDark ? 'rgba(255,255,255,0.72)' : 'rgba(15,23,42,0.85)';
+  ctx.strokeText(label, 256, 276);
+  ctx.fillStyle = textDark ? '#0f172a' : '#f8fafc';
+  ctx.fillText(label, 256, 276);
   ctx.restore();
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -668,7 +687,7 @@ export function createSailTexture(
 
   const logoImg = new Image();
   logoImg.onload = () => {
-    drawOfficialLogoPatch(logoImg);
+    drawClubBanner(logoImg);
     tex.needsUpdate = true;
   };
   logoImg.src = `${import.meta.env.BASE_URL}assets/aistudio/image_fdaadd04.png`;

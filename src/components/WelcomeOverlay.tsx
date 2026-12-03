@@ -4,11 +4,15 @@ import {
   Compass,
   Flag,
   MapPin,
+  Monitor,
   Play,
   RefreshCw,
+  Smartphone,
+  Sparkles,
   Waves,
   Wind,
 } from 'lucide-react';
+import type { AppUiMode, MobileControlMode } from '../sim/mobileMotion';
 import {
   FRENCH_SPOTS,
   HULL_COLOR_PALETTE,
@@ -31,6 +35,9 @@ import { ClubLogo } from './ClubLogo';
 export type QuickCourseMode = 'free' | 'banane' | 'triangle';
 
 interface WelcomeOverlayProps {
+  uiMode: AppUiMode;
+  mobileControlMode: MobileControlMode;
+  mobileAssistSheet: boolean;
   activeSpotId: SpotId;
   weatherMap: Record<SpotId, SpotLiveWeather>;
   loadingWeather: boolean;
@@ -38,6 +45,9 @@ interface WelcomeOverlayProps {
   sandType: SandType;
   autoSandBySpot: boolean;
   courseMode: QuickCourseMode;
+  onChangeUiMode: (mode: AppUiMode) => void;
+  onChangeMobileControlMode: (mode: MobileControlMode) => void;
+  onToggleMobileAssistSheet: () => void;
   onSelectSpot: (spotId: SpotId) => void;
   onRefreshWeather: () => void;
   onChangeSailSize: (id: SailSizeId) => void;
@@ -57,6 +67,9 @@ const COURSE_OPTIONS: Array<{ id: QuickCourseMode; label: string; hint: string }
 ];
 
 export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
+  uiMode,
+  mobileControlMode,
+  mobileAssistSheet,
   activeSpotId,
   weatherMap,
   loadingWeather,
@@ -64,6 +77,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   sandType,
   autoSandBySpot,
   courseMode,
+  onChangeUiMode,
+  onChangeMobileControlMode,
+  onToggleMobileAssistSheet,
   onSelectSpot,
   onRefreshWeather,
   onChangeSailSize,
@@ -88,6 +104,36 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
         {/* Official Brand Banner — Char à Voile du Bout du Monde */}
         <div className="shrink-0 bg-white border-b border-amber-400/40">
           <ClubLogo variant="banner" />
+        </div>
+
+        {/* Version PC / Version Mobile Switcher */}
+        <div className="shrink-0 px-4 pt-3 pb-2.5 border-b border-white/10 bg-slate-950/60">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-900 border border-white/10">
+            <button
+              type="button"
+              onClick={() => onChangeUiMode('pc')}
+              className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                uiMode === 'pc'
+                  ? 'bg-sky-400 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Version PC
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeUiMode('mobile')}
+              className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                uiMode === 'mobile'
+                  ? 'bg-sky-400 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Version Mobile
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Setup Sections */}
@@ -155,8 +201,78 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
             </div>
           </div>
 
-          {/* 2. Sail Size (4 tailles : 2.5 / 3.5 / 4.5 / 6 m²) */}
-          <div className="pt-3 border-t border-white/8">
+          {uiMode === 'mobile' ? (
+            /* Streamlined Smartphone Setup — Zero Jargon, Gyroscope Ready */
+            <div className="pt-3 border-t border-white/8 space-y-4">
+              <div>
+                <h2 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5 mb-2">
+                  <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                  2. Pilotage avec le téléphone
+                </h2>
+                <div className="space-y-2">
+                  {(
+                    [
+                      {
+                        id: 'gyro_full',
+                        title: 'Gyroscope complet (Interactif)',
+                        desc: 'Tournez le téléphone pour diriger · Levez / penchez pour border la voile.',
+                      },
+                      {
+                        id: 'gyro_steer',
+                        title: 'Gyroscope + Pouce droit',
+                        desc: 'Tournez le téléphone pour diriger · Glissez le pouce droit pour la voile.',
+                      },
+                      {
+                        id: 'touch',
+                        title: 'Tactile simple (2 pouces)',
+                        desc: 'Pouce gauche pour tourner · Pouce droit pour border ou choquer.',
+                      },
+                    ] as Array<{ id: MobileControlMode; title: string; desc: string }>
+                  ).map((opt) => {
+                    const active = mobileControlMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeMobileControlMode(opt.id)}
+                        className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-sky-500/18 border-sky-400 text-white'
+                            : 'bg-slate-900/80 border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{opt.title}</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onToggleMobileAssistSheet}
+                className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  mobileAssistSheet
+                    ? 'bg-emerald-500/18 border-emerald-400/50 text-emerald-100'
+                    : 'bg-slate-900/80 border-white/10 text-slate-300'
+                }`}
+              >
+                <span className="flex items-center gap-2 text-xs font-semibold">
+                  <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                  Voile assistée (idéal 1re sortie)
+                </span>
+                <span className="text-xs font-bold">
+                  {mobileAssistSheet ? 'Activée' : 'Désactivée'}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* 2. Sail Size (4 tailles : 2.5 / 3.5 / 4.5 / 6 m²) */}
+              <div className="pt-3 border-t border-white/8">
             <div className="flex items-center justify-between gap-2 mb-2">
               <h2 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                 <Wind className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
@@ -371,6 +487,8 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
               </div>
             </div>
           </div>
+            </>
+          )}
         </div>
 
         {/* Sticky Primary Action */}
@@ -378,10 +496,10 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
           <button
             type="button"
             onClick={onStartSailing}
-            className="w-full py-3 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-bold text-sm tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-bold text-sm tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <Play className="w-4 h-4 fill-slate-950" aria-hidden="true" />
-            Prendre le départ
+            {uiMode === 'mobile' ? 'Jouer en Version Mobile' : 'Prendre le départ (Version PC)'}
           </button>
         </div>
       </section>

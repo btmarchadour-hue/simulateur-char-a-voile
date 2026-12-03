@@ -127,6 +127,15 @@ export interface SpotLiveWeather {
   updatedAtLabel: string;
 }
 
+export interface CustomPanoramaSettings {
+  dataUrl: string;
+  fileName: string;
+  rotationDeg: number;
+  horizonOffsetDeg: number;
+  hide3dReliefs: boolean;
+  addedAtLabel: string;
+}
+
 export interface SailColorTheme {
   id: string;
   label: string;

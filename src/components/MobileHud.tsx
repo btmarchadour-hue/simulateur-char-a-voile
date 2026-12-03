@@ -1,0 +1,554 @@
+import React, { useRef, useState } from 'react';
+import {
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Crosshair,
+  Home,
+  MapPin,
+  Menu,
+  Monitor,
+  Palette,
+  RotateCcw,
+  Sliders,
+  Smartphone,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Wind,
+  X,
+} from 'lucide-react';
+import type {
+  GyroStatus,
+  MobileControlMode,
+} from '../sim/mobileMotion';
+import type {
+  CameraMode,
+  SimTelemetry,
+  SpeedUnit,
+} from '../sim/types';
+
+interface MobileHudProps {
+  telemetry: SimTelemetry;
+  speedUnit: SpeedUnit;
+  spotName: string;
+  cameraMode: CameraMode;
+  soundEnabled: boolean;
+  showWindField: boolean;
+  controlMode: MobileControlMode;
+  gyroStatus: GyroStatus;
+  gyroSteer: number;
+  onChangeControlMode: (mode: MobileControlMode) => void;
+  onActivateGyro: () => void;
+  onCalibrateGyro: () => void;
+  onTouchSteer: (steer: number | null) => void;
+  onSheetChange: (trim: number) => void;
+  onToggleAssistSheet: () => void;
+  onCycleCamera: () => void;
+  onResetPosition: () => void;
+  onToggleSound: () => void;
+  onToggleWindField: () => void;
+  onOpenSpots: () => void;
+  onOpenGarage: () => void;
+  onOpenWelcome: () => void;
+  onSwitchToPc: () => void;
+}
+
+const CONTROL_LABELS: Record<MobileControlMode, string> = {
+  gyro_full: 'Gyro complet',
+  gyro_steer: 'Gyro + Pouce',
+  touch: 'Tactile',
+};
+
+export const MobileHud: React.FC<MobileHudProps> = ({
+  telemetry,
+  speedUnit,
+  spotName,
+  cameraMode,
+  soundEnabled,
+  showWindField,
+  controlMode,
+  gyroStatus,
+  gyroSteer,
+  onChangeControlMode,
+  onActivateGyro,
+  onCalibrateGyro,
+  onTouchSteer,
+  onSheetChange,
+  onToggleAssistSheet,
+  onCycleCamera,
+  onResetPosition,
+  onToggleSound,
+  onToggleWindField,
+  onOpenSpots,
+  onOpenGarage,
+  onOpenWelcome,
+  onSwitchToPc,
+}) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [touchSteerVal, setTouchSteerVal] = useState<number | null>(null);
+  const steerTrackRef = useRef<HTMLDivElement | null>(null);
+  const sheetTrackRef = useRef<HTMLDivElement | null>(null);
+
+  const speedVal = speedUnit === 'kmh' ? telemetry.speedKmh : telemetry.speedKts;
+  const speedLabel = speedUnit === 'kmh' ? 'km/h' : 'kts';
+
+  // Relative true wind arrow pointing where the wind pushes the yacht
+  const windArrowDeg = telemetry.trueWindRelDeg + 180;
+  const usesGyroSteer = controlMode === 'gyro_full' || controlMode === 'gyro_steer';
+  const usesGyroSheet = controlMode === 'gyro_full';
+  const displaySteer = touchSteerVal !== null ? touchSteerVal : usesGyroSteer ? gyroSteer : telemetry.steer;
+
+  const flowLabel =
+    telemetry.sailFlow === 'optimal'
+      ? 'Optimal'
+      : telemetry.sailFlow === 'faseye'
+        ? 'Border +'
+        : 'Choquer -';
+
+  const flowColor =
+    telemetry.sailFlow === 'optimal'
+      ? 'text-emerald-300'
+      : telemetry.sailFlow === 'faseye'
+        ? 'text-sky-300'
+        : 'text-amber-300';
+
+  const updateSteerFromPointer = (clientX: number) => {
+    const el = steerTrackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const norm = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const clamped = Math.max(-1, Math.min(1, norm));
+    setTouchSteerVal(clamped);
+    onTouchSteer(clamped);
+  };
+
+  const releaseSteer = () => {
+    setTouchSteerVal(null);
+    onTouchSteer(null);
+  };
+
+  const updateSheetFromPointer = (clientY: number) => {
+    const el = sheetTrackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    // Bottom = Border (1), Top = Choquer (0) — natural pulling motion toward pilot!
+    const norm = (clientY - rect.top) / Math.max(1, rect.height);
+    const clamped = Math.max(0, Math.min(1, norm));
+    onSheetChange(clamped);
+  };
+
+  return (
+    <>
+      {/* Ultra-slim Mobile Top Bar (strictly < 12% viewport height, daylight high-contrast, zero blur over WebGL) */}
+      <header className="fixed top-2 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2 pointer-events-none">
+        {/* Left: Essential Glanceable Speed + Wind Arrow */}
+        <div className="pointer-events-auto flex items-center gap-3 bg-[#0b121e]/88 border border-white/15 rounded-2xl px-3.5 py-2 text-white">
+          <div className="flex items-baseline gap-1">
+            <span className="font-display text-2xl font-bold tabular-nums leading-none">
+              {Math.round(speedVal)}
+            </span>
+            <span className="text-[11px] font-semibold text-slate-300">{speedLabel}</span>
+          </div>
+
+          <div className="w-px h-6 bg-white/15" aria-hidden="true" />
+
+          <div className="flex items-center gap-1.5">
+            <span
+              className="w-6 h-6 rounded-full bg-sky-500/20 border border-sky-400/40 flex items-center justify-center shrink-0"
+              title="Direction du vent"
+            >
+              <Compass
+                className="w-3.5 h-3.5 text-sky-300 transition-transform duration-150"
+                style={{ transform: `rotate(${windArrowDeg}deg)` }}
+                aria-hidden="true"
+              />
+            </span>
+            <div className="leading-tight">
+              <div className="font-mono-tabular text-xs font-bold text-sky-200">
+                {Math.round(telemetry.trueWindKts)} kts
+              </div>
+              <div className={`text-[10px] font-semibold ${flowColor}`}>{flowLabel}</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: 3 Essential 44px+ Thumb Actions (Gyro/Zero, Camera, Menu) */}
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          {usesGyroSteer && (
+            <button
+              type="button"
+              onClick={gyroStatus === 'active' ? onCalibrateGyro : onActivateGyro}
+              className={`min-h-[44px] px-3 rounded-2xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                gyroStatus === 'active'
+                  ? 'bg-emerald-500/22 border-emerald-400/50 text-emerald-200'
+                  : 'bg-amber-400 text-slate-950 border-amber-300'
+              }`}
+              title={
+                gyroStatus === 'active'
+                  ? 'Calibrer la position neutre du téléphone'
+                  : 'Activer le gyroscope du téléphone'
+              }
+            >
+              <Crosshair className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{gyroStatus === 'active' ? 'Zéro' : 'Activer Gyro'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onCycleCamera}
+            aria-label={`Changer la vue (${cameraMode})`}
+            className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#0b121e]/88 border border-white/15 text-slate-100 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+          >
+            <Camera className="w-4 h-4" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            aria-label="Ouvrir le menu mobile"
+            className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#0b121e]/88 border border-white/15 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+          >
+            <Menu className="w-5 h-5" aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      {/* Instant Capsize Recovery CTA */}
+      {telemetry.capsized && (
+        <div className="fixed inset-x-0 top-20 z-20 flex justify-center px-4 pointer-events-none">
+          <button
+            type="button"
+            onClick={onResetPosition}
+            className="pointer-events-auto min-h-[48px] px-5 rounded-2xl bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
+          >
+            <RotateCcw className="w-4 h-4" aria-hidden="true" />
+            Redresser le char
+          </button>
+        </div>
+      )}
+
+      {/* Subtle Sensor Prompt if user chose Gyro on a device without sensor or before iOS tap */}
+      {usesGyroSteer && gyroStatus === 'no_sensor' && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3 w-full max-w-xs">
+          <div className="bg-[#0b121e]/92 border border-amber-400/40 rounded-xl px-3 py-1.5 text-[11px] text-amber-200 text-center">
+            Capteur gyroscope absent sur cet appareil — pilotez librement au toucher ci-dessous.
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-Left Thumb Zone: Steering Pad (always touch-usable + shows live Gyro tilt!) */}
+      <div className="fixed bottom-4 left-3 z-20 pointer-events-auto select-none touch-none">
+        <div
+          ref={steerTrackRef}
+          role="slider"
+          aria-label="Direction gauche droite"
+          aria-valuemin={-100}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(displaySteer * 100)}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            updateSteerFromPointer(e.clientX);
+          }}
+          onPointerMove={(e) => {
+            if (e.buttons > 0 || touchSteerVal !== null) {
+              updateSteerFromPointer(e.clientX);
+            }
+          }}
+          onPointerUp={releaseSteer}
+          onPointerCancel={releaseSteer}
+          className="relative w-[176px] sm:w-[210px] h-[62px] rounded-2xl bg-[#0b121e]/82 border border-white/18 flex items-center justify-between px-3 cursor-ew-resize"
+        >
+          <ChevronLeft className="w-5 h-5 text-slate-300 shrink-0" aria-hidden="true" />
+
+          <div className="text-center pointer-events-none">
+            <div className="text-[10px] font-semibold text-slate-300">
+              {usesGyroSteer && gyroStatus === 'active' ? 'Incliner le tél.' : 'Glisser direction'}
+            </div>
+          </div>
+
+          <ChevronRight className="w-5 h-5 text-slate-300 shrink-0" aria-hidden="true" />
+
+          {/* Center tick */}
+          <div
+            className="absolute left-1/2 top-2 bottom-2 w-px bg-white/15 pointer-events-none"
+            aria-hidden="true"
+          />
+
+          {/* Live Steering Puck */}
+          <div
+            className="absolute top-1/2 w-10 h-10 -mt-5 -ml-5 rounded-xl bg-sky-400 border-2 border-white shadow-lg pointer-events-none transition-transform duration-75"
+            style={{
+              left: `${50 + Math.max(-1, Math.min(1, displaySteer)) * 38}%`,
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Bottom-Right Thumb Zone: Sail Sheet Control (Vertical Thumb Pull OR Live Gyro Pitch Gauge) */}
+      <div className="fixed bottom-4 right-3 z-20 flex flex-col items-end gap-2 pointer-events-auto select-none">
+        <button
+          type="button"
+          onClick={onToggleAssistSheet}
+          className={`min-h-[36px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+            telemetry.assistSheet
+              ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+              : 'bg-[#0b121e]/84 border-white/15 text-slate-300'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+          {telemetry.assistSheet ? 'Voile auto' : 'Voile man.'}
+        </button>
+
+        <div
+          ref={sheetTrackRef}
+          role="slider"
+          aria-label="Réglage de l'écoute de voile"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(telemetry.effectiveSheetTrim * 100)}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            updateSheetFromPointer(e.clientY);
+          }}
+          onPointerMove={(e) => {
+            if (e.buttons > 0) {
+              updateSheetFromPointer(e.clientY);
+            }
+          }}
+          className="relative w-[64px] h-[176px] rounded-2xl bg-[#0b121e]/82 border border-white/18 flex flex-col items-center justify-between py-2.5 touch-none cursor-ns-resize"
+        >
+          <span className="text-[9px] font-bold text-sky-300 pointer-events-none">Choquer</span>
+
+          {/* Vertical Sail Fill Bar */}
+          <div className="relative w-2.5 flex-1 my-1.5 rounded-full bg-slate-800 overflow-hidden pointer-events-none">
+            <div
+              className={`absolute top-0 left-0 right-0 rounded-full transition-all duration-75 ${
+                telemetry.sailFlow === 'optimal'
+                  ? 'bg-emerald-400'
+                  : telemetry.sailFlow === 'decroche'
+                    ? 'bg-amber-400'
+                    : 'bg-sky-400'
+              }`}
+              style={{ height: `${Math.round(telemetry.effectiveSheetTrim * 100)}%` }}
+            />
+          </div>
+
+          <span className="text-[9px] font-bold text-orange-300 pointer-events-none">Border</span>
+
+          {/* Tactile Sheet Handle */}
+          <div
+            className="absolute left-1/2 -ml-6 w-12 h-8 -mt-4 rounded-xl bg-orange-500 border-2 border-white shadow-lg flex items-center justify-center pointer-events-none transition-all duration-75"
+            style={{
+              top: `${16 + telemetry.effectiveSheetTrim * 68}%`,
+            }}
+          >
+            <span className="font-mono-tabular text-[10px] font-extrabold text-white">
+              {Math.round(telemetry.effectiveSheetTrim * 100)}%
+            </span>
+          </div>
+        </div>
+
+        {usesGyroSheet && gyroStatus === 'active' && !telemetry.assistSheet && (
+          <span className="text-[10px] font-semibold text-slate-200 bg-[#0b121e]/85 px-2 py-0.5 rounded-lg border border-white/10">
+            Lever tél. = border
+          </span>
+        )}
+      </div>
+
+      {/* Clean Mobile Quick Settings Bottom Sheet (NO backdrop-blur over WebGL) */}
+      {menuOpen && (
+        <div className="fixed inset-0 z-30 bg-slate-950/65 flex items-end sm:items-center justify-center p-0 sm:p-4 pointer-events-auto">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu Version Mobile"
+            className="w-full max-w-md bg-[#0b121e] border-t sm:border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 text-slate-100 max-h-[85vh] overflow-y-auto"
+          >
+            <div className="w-10 h-1.5 bg-slate-700 rounded-full mx-auto mb-4 sm:hidden" />
+
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
+              <div>
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-sky-400" aria-hidden="true" />
+                  Version Mobile · {spotName}
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Mode actif : {CONTROL_LABELS[controlMode]}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMenuOpen(false)}
+                aria-label="Fermer le menu"
+                className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-800 text-slate-200 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* 1. Pilotage Mode Selector */}
+            <div className="mt-4">
+              <div className="text-xs font-semibold text-slate-300 mb-2 flex items-center gap-1.5">
+                <Sliders className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+                Pilotage smartphone
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'gyro_full', label: 'Gyro complet', hint: 'Tourner + lever' },
+                    { id: 'gyro_steer', label: 'Gyro + Pouce', hint: 'Tourner + écoute' },
+                    { id: 'touch', label: 'Tactile', hint: '2 pouces' },
+                  ] as Array<{ id: MobileControlMode; label: string; hint: string }>
+                ).map((opt) => {
+                  const active = controlMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeControlMode(opt.id);
+                        if (opt.id !== 'touch') {
+                          onActivateGyro();
+                        }
+                      }}
+                      className={`min-h-[54px] px-2 py-2 rounded-xl border text-center cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-sky-400 text-slate-950 border-sky-300'
+                          : 'bg-slate-900 border-white/10 text-slate-200'
+                      }`}
+                    >
+                      <div className="text-xs font-bold leading-tight">{opt.label}</div>
+                      <div
+                        className={`text-[10px] mt-0.5 ${
+                          active ? 'text-slate-900' : 'text-slate-400'
+                        }`}
+                      >
+                        {opt.hint}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {usesGyroSteer && (
+                <div className="mt-2.5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (gyroStatus === 'active') {
+                        onCalibrateGyro();
+                      } else {
+                        onActivateGyro();
+                      }
+                    }}
+                    className="flex-1 min-h-[44px] px-3 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Crosshair className="w-4 h-4" aria-hidden="true" />
+                    {gyroStatus === 'active'
+                      ? 'Calibrer la position neutre (Zéro)'
+                      : 'Autoriser / Activer le gyroscope'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 2. Quick Actions Grid */}
+            <div className="mt-4 pt-4 border-t border-white/10 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenSpots();
+                }}
+                className="min-h-[46px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer"
+              >
+                <MapPin className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                Spots &amp; Photo 360°
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenGarage();
+                }}
+                className="min-h-[46px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer"
+              >
+                <Palette className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                Mon Ludic
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onResetPosition();
+                  setMenuOpen(false);
+                }}
+                className="min-h-[46px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                Replacer le char
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleWindField}
+                className={`min-h-[46px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 cursor-pointer ${
+                  showWindField
+                    ? 'bg-emerald-500/18 border-emerald-400/35 text-emerald-200'
+                    : 'bg-slate-900 border-white/10 text-slate-300'
+                }`}
+              >
+                <Wind className="w-4 h-4 shrink-0" aria-hidden="true" />
+                Flèches de vent 3D
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleSound}
+                className="min-h-[46px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer"
+              >
+                {soundEnabled ? (
+                  <Volume2 className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                )}
+                {soundEnabled ? 'Son activé' : 'Activer le son'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenWelcome();
+                }}
+                className="min-h-[46px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer"
+              >
+                <Home className="w-4 h-4 text-slate-300 shrink-0" aria-hidden="true" />
+                Écran d&apos;accueil
+              </button>
+            </div>
+
+            {/* 3. One-Tap Switch to Full PC Version */}
+            <div className="mt-4 pt-4 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onSwitchToPc();
+                }}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Monitor className="w-4 h-4 text-sky-300" aria-hidden="true" />
+                Passer en Version PC (complète)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
