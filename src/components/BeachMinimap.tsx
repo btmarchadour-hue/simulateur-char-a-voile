@@ -21,6 +21,7 @@ interface BeachMinimapProps {
   onChangeChronoLaps: (laps: number) => void;
   onStartChrono: () => void;
   onStopChrono: () => void;
+  remoteRacers?: Array<{ id: string; x: number; z: number; hullColor: string }>;
 }
 
 const MAP_W = 204;
@@ -52,6 +53,7 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
   onChangeChronoLaps,
   onStartChrono,
   onStopChrono,
+  remoteRacers,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const trailRef = useRef<Array<{ x: number; z: number }>>([]);
@@ -216,6 +218,22 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
       ctx.stroke();
     }
 
+    // 4b. Remote Multiplayer Rival Yachts
+    if (remoteRacers && remoteRacers.length > 0) {
+      for (const r of remoteRacers) {
+        const rxC = Math.max(WORLD_X_MIN + 8, Math.min(WORLD_X_MAX - 8, r.x));
+        const rzC = Math.max(WORLD_Z_MIN + 14, Math.min(WORLD_Z_MAX - 14, r.z));
+        const [rx, ry] = worldToMap(rxC, rzC);
+        ctx.beginPath();
+        ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = r.hullColor || '#10b981';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      }
+    }
+
     // 5. Player Yacht Directional Chevron (clamped inside map frame so never lost!)
     const clampedX = Math.max(WORLD_X_MIN + 8, Math.min(WORLD_X_MAX - 8, telemetry.x));
     const clampedZ = Math.max(WORLD_Z_MIN + 14, Math.min(WORLD_Z_MAX - 14, telemetry.z));
@@ -244,7 +262,7 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
     ctx.fillText('MER', 4, 11);
     ctx.fillStyle = 'rgba(241, 245, 249, 0.75)';
     ctx.fillText('DUNES', Math.min(MAP_W - 30, duneEdgePx + 3), 11);
-  }, [telemetry, windConfig, timeSec, hullColor, courseMode, courseMarks, nextMarkIndex]);
+  }, [telemetry, windConfig, timeSec, hullColor, courseMode, courseMarks, nextMarkIndex, remoteRacers]);
 
   const windDelta = telemetry.trueWindKts - windConfig.speedKts;
   const inGust = windDelta >= 1.2;
@@ -290,8 +308,10 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
         {(
           [
             { id: 'free', label: 'Libre' },
-            { id: 'banane', label: 'Banane' },
-            { id: 'triangle', label: 'Triangle' },
+            { id: 'test_2', label: '2B' },
+            { id: 'test_3', label: '3B' },
+            { id: 'banane', label: 'Ban.' },
+            { id: 'triangle', label: 'Tri.' },
           ] as Array<{ id: QuickCourseMode; label: string }>
         ).map((item) => (
           <button

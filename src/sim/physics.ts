@@ -626,15 +626,19 @@ export class LandYachtSimulation {
     examMode = false,
     procedure: StartProcedure = this.race.procedure,
     lapsOverride?: number,
+    countdownOverrideSec?: number,
+    startPoseOverride?: { x: number; z: number; headingRad: number },
   ): void {
     const preset = COURSE_PRESETS.find((c) => c.id === courseId) ?? COURSE_PRESETS[0];
     const isRolling = procedure === 'training_10_15' && !examMode;
-    this.resetPosition(
-      preset.spawn.x,
-      preset.spawn.z + (isRolling ? 28 : 0),
-      preset.spawn.headingRad,
-      isRolling,
-    );
+    const spawnX = startPoseOverride ? startPoseOverride.x : preset.spawn.x;
+    const spawnZ = startPoseOverride
+      ? startPoseOverride.z
+      : preset.spawn.z + (isRolling ? 28 : 0);
+    const spawnHeading = startPoseOverride
+      ? startPoseOverride.headingRad
+      : preset.spawn.headingRad;
+    this.resetPosition(spawnX, spawnZ, spawnHeading, isRolling && !startPoseOverride);
     if (examMode) {
       this.assistSheet = false;
     }
@@ -644,7 +648,7 @@ export class LandYachtSimulation {
       phase: 'countdown',
       courseId: preset.id,
       procedure,
-      countdownSec: isRolling ? 12.0 : 3.0,
+      countdownSec: countdownOverrideSec ?? (isRolling ? 12.0 : 3.0),
       elapsedSec: 0,
       currentLap: 1,
       totalLaps: targetLaps,

@@ -1,0 +1,184 @@
+import type { QuickCourseMode } from '../components/WelcomeOverlay';
+import type { SailSizeId, SandType } from './types';
+
+export type RaceRoomPhase = 'lobby' | 'countdown' | 'running' | 'finished';
+
+export type MultiplayerTransportKind = 'ws' | 'p2p' | 'offline';
+
+export interface MultiplayerProfile {
+  name: string;
+  hullColor: string;
+  sailPrimaryColor: string;
+  sailAccentColor: string;
+  sailNumber: string;
+  sailSizeId: SailSizeId;
+}
+
+export interface MultiplayerRoomSettings {
+  spotId: string;
+  courseMode: Exclude<QuickCourseMode, 'free'>;
+  laps: number;
+  windKts: number;
+  windDirDeg: number;
+  sandType: SandType;
+}
+
+export interface RaceKinematicsPayload {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  headingRad: number;
+  heelRad: number;
+  boomAngleRad: number;
+  steerRad: number;
+  speedKmh: number;
+  sheetTrim: number;
+  luffing: boolean;
+  currentLap: number;
+  nextMarkIndex: number;
+  progressScore: number;
+}
+
+export interface RacePlayerState extends MultiplayerProfile, RaceKinematicsPayload {
+  id: string;
+  isHost: boolean;
+  gridSlot: number;
+  finished: boolean;
+  finishTimeSec: number | null;
+  lastUpdatedMs: number;
+}
+
+export interface RaceRoomSnapshot {
+  code: string;
+  phase: RaceRoomPhase;
+  hostId: string;
+  settings: MultiplayerRoomSettings;
+  countdownEndsAtMs: number | null;
+  raceStartedAtMs: number | null;
+  players: RacePlayerState[];
+  serverTimeMs: number;
+}
+
+export type ClientToServerMessage =
+  | {
+      type: 'room:create';
+      requestedCode?: string;
+      profile: MultiplayerProfile;
+      settings: MultiplayerRoomSettings;
+    }
+  | {
+      type: 'room:join';
+      code: string;
+      profile: MultiplayerProfile;
+    }
+  | {
+      type: 'room:update_settings';
+      settings: Partial<MultiplayerRoomSettings>;
+    }
+  | {
+      type: 'room:start_race';
+      countdownSec?: number;
+    }
+  | {
+      type: 'room:return_lobby';
+    }
+  | {
+      type: 'player:profile';
+      profile: MultiplayerProfile;
+    }
+  | {
+      type: 'player:state';
+      state: RaceKinematicsPayload;
+    }
+  | {
+      type: 'player:finish';
+      finishTimeSec: number;
+    }
+  | {
+      type: 'room:leave';
+    };
+
+export type ServerToClientMessage =
+  | {
+      type: 'room:joined';
+      playerId: string;
+      snapshot: RaceRoomSnapshot;
+    }
+  | {
+      type: 'room:snapshot';
+      snapshot: RaceRoomSnapshot;
+    }
+  | {
+      type: 'player:delta';
+      playerId: string;
+      state: RaceKinematicsPayload;
+      sentAtMs: number;
+    }
+  | {
+      type: 'room:error';
+      message: string;
+    };
+
+const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateRoomCode(length = 4): string {
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)];
+  }
+  return out;
+}
+
+export function sanitizeRoomCode(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6);
+}
+
+export function sanitizePilotName(raw: string): string {
+  const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, 18);
+  return cleaned || 'Pilote CVBM';
+}
+
+export function sortRaceStandings(players: RacePlayerState[]): RacePlayerState[] {
+  return [...players].sort((a, b) => {
+    if (a.finished && b.finished) {
+      return (a.finishTimeSec ?? 99999) - (b.finishTimeSec ?? 99999);
+    }
+    if (a.finished !== b.finished) return a.finished ? -1 : 1;
+    if (b.progressScore !== a.progressScore) return b.progressScore - a.progressScore;
+    return a.gridSlot - b.gridSlot;
+  });
+}
+
+export function computeGridStartPose(
+  startX: number,
+  startZ: number,
+  nextX: number,
+  nextZ: number,
+  gridSlot: number,
+): { x: number; z: number; headingRad: number } {
+  const dx = nextX - startX;
+  const dz = nextZ - startZ;
+  const len = Math.hypot(dx, dz) || 1;
+  const fwdX = dx / len;
+  const fwdZ = dz / len;
+  // Right vector perpendicular to forward (fwd = (sin(h), -cos(h)), right = (cos(h), sin(h)))
+  const rightX = -fwdZ;
+  const rightZ = fwdX;
+  const headingRad = Math.atan2(fwdX, -fwdZ);
+
+  // Alternate slots around center (0, +1, -1, +2, -2...) spaced 3.8m laterally
+  const signedIndex =
+    gridSlot === 0 ? 0 : gridSlot % 2 === 1 ? Math.ceil(gridSlot / 2) : -(gridSlot / 2);
+  const lateralOffset = signedIndex * 3.8;
+  const rowBack = Math.floor(gridSlot / 6) * 5.2 + 4.5;
+
+  return {
+    x: startX - fwdX * rowBack + rightX * lateralOffset,
+    z: startZ - fwdZ * rowBack + rightZ * lateralOffset,
+    headingRad,
+  };
+}

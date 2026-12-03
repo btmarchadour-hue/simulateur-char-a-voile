@@ -1,0 +1,436 @@
+import express from 'express';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocketServer, WebSocket } from 'ws';
+import type {
+  ClientToServerMessage,
+  MultiplayerProfile,
+  MultiplayerRoomSettings,
+  RacePlayerState,
+  RaceRoomPhase,
+  RaceRoomSnapshot,
+  ServerToClientMessage,
+} from './src/sim/multiplayerTypes.ts';
+import {
+  generateRoomCode,
+  sanitizePilotName,
+  sanitizeRoomCode,
+} from './src/sim/multiplayerTypes.ts';
+
+interface ServerPlayer extends RacePlayerState {
+  ws: WebSocket;
+}
+
+interface ServerRoom {
+  code: string;
+  phase: RaceRoomPhase;
+  hostId: string;
+  settings: MultiplayerRoomSettings;
+  countdownEndsAtMs: number | null;
+  raceStartedAtMs: number | null;
+  countdownTimer: ReturnType<typeof setTimeout> | null;
+  players: Map<string, ServerPlayer>;
+}
+
+const PORT = Number(process.env.PORT) || 3000;
+const MAX_PLAYERS_PER_ROOM = 12;
+const rooms = new Map<string, ServerRoom>();
+
+function createPlayerId(): string {
+  return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function sendJson(ws: WebSocket, msg: ServerToClientMessage): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+function buildSnapshot(room: ServerRoom): RaceRoomSnapshot {
+  const players: RacePlayerState[] = [];
+  for (const p of room.players.values()) {
+    const { ws: _ws, ...publicState } = p;
+    players.push(publicState);
+  }
+  players.sort((a, b) => a.gridSlot - b.gridSlot);
+  return {
+    code: room.code,
+    phase: room.phase,
+    hostId: room.hostId,
+    settings: { ...room.settings },
+    countdownEndsAtMs: room.countdownEndsAtMs,
+    raceStartedAtMs: room.raceStartedAtMs,
+    players,
+    serverTimeMs: Date.now(),
+  };
+}
+
+function broadcastSnapshot(room: ServerRoom): void {
+  const payload = JSON.stringify({
+    type: 'room:snapshot',
+    snapshot: buildSnapshot(room),
+  } satisfies ServerToClientMessage);
+  for (const p of room.players.values()) {
+    if (p.ws.readyState === WebSocket.OPEN) {
+      p.ws.send(payload);
+    }
+  }
+}
+
+function assignGridSlots(room: ServerRoom): void {
+  let slot = 0;
+  for (const p of room.players.values()) {
+    p.gridSlot = slot++;
+  }
+}
+
+function makeDefaultPlayer(
+  id: string,
+  ws: WebSocket,
+  profile: MultiplayerProfile,
+  isHost: boolean,
+  gridSlot: number,
+): ServerPlayer {
+  return {
+    id,
+    ws,
+    name: sanitizePilotName(profile.name),
+    hullColor: profile.hullColor || '#1162c7',
+    sailPrimaryColor: profile.sailPrimaryColor || '#1162c7',
+    sailAccentColor: profile.sailAccentColor || '#f8fafc',
+    sailNumber: (profile.sailNumber || '29').slice(0, 6),
+    sailSizeId: profile.sailSizeId || '4.5',
+    isHost,
+    gridSlot,
+    x: 0,
+    z: 0,
+    vx: 0,
+    vz: 0,
+    headingRad: 0,
+    heelRad: 0,
+    boomAngleRad: 0,
+    steerRad: 0,
+    speedKmh: 0,
+    sheetTrim: 0.5,
+    luffing: false,
+    currentLap: 1,
+    nextMarkIndex: 1,
+    progressScore: 0,
+    finished: false,
+    finishTimeSec: null,
+    lastUpdatedMs: Date.now(),
+  };
+}
+
+function removePlayerFromRoom(room: ServerRoom, playerId: string): void {
+  const existed = room.players.delete(playerId);
+  if (!existed) return;
+
+  if (room.players.size === 0) {
+    if (room.countdownTimer) clearTimeout(room.countdownTimer);
+    rooms.delete(room.code);
+    return;
+  }
+
+  if (room.hostId === playerId) {
+    const nextHost = room.players.values().next().value;
+    if (nextHost) {
+      room.hostId = nextHost.id;
+      nextHost.isHost = true;
+    }
+  }
+  assignGridSlots(room);
+  broadcastSnapshot(room);
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  const server = http.createServer(app);
+
+  // Health endpoint for diagnostics & transport detection
+  app.get('/api/race-health', (_req, res) => {
+    res.json({ ok: true, activeRooms: rooms.size });
+  });
+
+  // Authoritative WebSocket Server for Multiplayer Land-Yacht Racing
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    const reqUrl = request.url || '';
+    if (reqUrl.startsWith('/ws/race')) {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    }
+  });
+
+  wss.on('connection', (ws) => {
+    const playerId = createPlayerId();
+    let currentRoom: ServerRoom | null = null;
+
+    ws.on('message', (raw) => {
+      let msg: ClientToServerMessage;
+      try {
+        msg = JSON.parse(String(raw)) as ClientToServerMessage;
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'room:create') {
+        if (currentRoom) removePlayerFromRoom(currentRoom, playerId);
+
+        let code = msg.requestedCode ? sanitizeRoomCode(msg.requestedCode) : '';
+        if (code.length < 3 || rooms.has(code)) {
+          do {
+            code = generateRoomCode(4);
+          } while (rooms.has(code));
+        }
+
+        const room: ServerRoom = {
+          code,
+          phase: 'lobby',
+          hostId: playerId,
+          settings: {
+            spotId: msg.settings.spotId || 'lestrevet',
+            courseMode:
+              msg.settings.courseMode === 'triangle' ||
+              msg.settings.courseMode === 'test_2' ||
+              msg.settings.courseMode === 'test_3'
+                ? msg.settings.courseMode
+                : 'banane',
+            laps: Math.max(1, Math.min(5, Math.round(msg.settings.laps || 2))),
+            windKts: Math.max(4, Math.min(40, Number(msg.settings.windKts) || 14)),
+            windDirDeg: ((Number(msg.settings.windDirDeg) || 295) % 360 + 360) % 360,
+            sandType: msg.settings.sandType || 'lisse',
+          },
+          countdownEndsAtMs: null,
+          raceStartedAtMs: null,
+          countdownTimer: null,
+          players: new Map(),
+        };
+
+        const player = makeDefaultPlayer(playerId, ws, msg.profile, true, 0);
+        room.players.set(playerId, player);
+        rooms.set(code, room);
+        currentRoom = room;
+
+        sendJson(ws, {
+          type: 'room:joined',
+          playerId,
+          snapshot: buildSnapshot(room),
+        });
+        return;
+      }
+
+      if (msg.type === 'room:join') {
+        if (currentRoom) removePlayerFromRoom(currentRoom, playerId);
+
+        const code = sanitizeRoomCode(msg.code || '');
+        const room = rooms.get(code);
+        if (!room) {
+          sendJson(ws, {
+            type: 'room:error',
+            message: `Salon "${code || '?'}" introuvable. Vérifie le code auprès de l'organisateur.`,
+          });
+          return;
+        }
+        if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
+          sendJson(ws, {
+            type: 'room:error',
+            message: 'Ce salon de course est complet (12 chars maximum).',
+          });
+          return;
+        }
+
+        const player = makeDefaultPlayer(playerId, ws, msg.profile, false, room.players.size);
+        room.players.set(playerId, player);
+        assignGridSlots(room);
+        currentRoom = room;
+
+        sendJson(ws, {
+          type: 'room:joined',
+          playerId,
+          snapshot: buildSnapshot(room),
+        });
+        broadcastSnapshot(room);
+        return;
+      }
+
+      if (!currentRoom) return;
+      const room = currentRoom;
+      const player = room.players.get(playerId);
+      if (!player) return;
+
+      if (msg.type === 'room:update_settings') {
+        if (room.hostId !== playerId) return;
+        const s = msg.settings;
+        if (s.spotId) room.settings.spotId = s.spotId;
+        if (
+          s.courseMode === 'banane' ||
+          s.courseMode === 'triangle' ||
+          s.courseMode === 'test_2' ||
+          s.courseMode === 'test_3'
+        ) {
+          room.settings.courseMode = s.courseMode;
+        }
+        if (typeof s.laps === 'number') {
+          room.settings.laps = Math.max(1, Math.min(5, Math.round(s.laps)));
+        }
+        if (typeof s.windKts === 'number') {
+          room.settings.windKts = Math.max(4, Math.min(40, s.windKts));
+        }
+        if (typeof s.windDirDeg === 'number') {
+          room.settings.windDirDeg = ((s.windDirDeg % 360) + 360) % 360;
+        }
+        if (s.sandType) room.settings.sandType = s.sandType;
+        broadcastSnapshot(room);
+        return;
+      }
+
+      if (msg.type === 'room:start_race') {
+        if (room.hostId !== playerId) return;
+        if (room.countdownTimer) clearTimeout(room.countdownTimer);
+
+        const countdownSec = Math.max(3, Math.min(8, Math.round(msg.countdownSec ?? 5)));
+        const now = Date.now();
+        room.phase = 'countdown';
+        room.countdownEndsAtMs = now + countdownSec * 1000;
+        room.raceStartedAtMs = null;
+
+        for (const p of room.players.values()) {
+          p.finished = false;
+          p.finishTimeSec = null;
+          p.currentLap = 1;
+          p.nextMarkIndex = 1;
+          p.progressScore = 0;
+        }
+        broadcastSnapshot(room);
+
+        room.countdownTimer = setTimeout(() => {
+          room.countdownTimer = null;
+          if (!rooms.has(room.code)) return;
+          room.phase = 'running';
+          room.raceStartedAtMs = Date.now();
+          broadcastSnapshot(room);
+        }, countdownSec * 1000);
+        return;
+      }
+
+      if (msg.type === 'room:return_lobby') {
+        if (room.hostId !== playerId) return;
+        if (room.countdownTimer) {
+          clearTimeout(room.countdownTimer);
+          room.countdownTimer = null;
+        }
+        room.phase = 'lobby';
+        room.countdownEndsAtMs = null;
+        room.raceStartedAtMs = null;
+        for (const p of room.players.values()) {
+          p.finished = false;
+          p.finishTimeSec = null;
+          p.progressScore = 0;
+        }
+        broadcastSnapshot(room);
+        return;
+      }
+
+      if (msg.type === 'player:profile') {
+        player.name = sanitizePilotName(msg.profile.name);
+        player.hullColor = msg.profile.hullColor || player.hullColor;
+        player.sailPrimaryColor = msg.profile.sailPrimaryColor || player.sailPrimaryColor;
+        player.sailAccentColor = msg.profile.sailAccentColor || player.sailAccentColor;
+        player.sailNumber = (msg.profile.sailNumber || player.sailNumber).slice(0, 6);
+        player.sailSizeId = msg.profile.sailSizeId || player.sailSizeId;
+        broadcastSnapshot(room);
+        return;
+      }
+
+      if (msg.type === 'player:state') {
+        const st = msg.state;
+        player.x = Number.isFinite(st.x) ? st.x : player.x;
+        player.z = Number.isFinite(st.z) ? st.z : player.z;
+        player.vx = Number.isFinite(st.vx) ? st.vx : 0;
+        player.vz = Number.isFinite(st.vz) ? st.vz : 0;
+        player.headingRad = Number.isFinite(st.headingRad) ? st.headingRad : 0;
+        player.heelRad = Number.isFinite(st.heelRad) ? st.heelRad : 0;
+        player.boomAngleRad = Number.isFinite(st.boomAngleRad) ? st.boomAngleRad : 0;
+        player.steerRad = Number.isFinite(st.steerRad) ? st.steerRad : 0;
+        player.speedKmh = Number.isFinite(st.speedKmh) ? st.speedKmh : 0;
+        player.sheetTrim = Number.isFinite(st.sheetTrim) ? st.sheetTrim : 0.5;
+        player.luffing = Boolean(st.luffing);
+        player.currentLap = st.currentLap || 1;
+        player.nextMarkIndex = st.nextMarkIndex || 1;
+        player.progressScore = Number.isFinite(st.progressScore) ? st.progressScore : 0;
+        player.lastUpdatedMs = Date.now();
+
+        const deltaPayload = JSON.stringify({
+          type: 'player:delta',
+          playerId,
+          state: st,
+          sentAtMs: player.lastUpdatedMs,
+        } satisfies ServerToClientMessage);
+
+        for (const other of room.players.values()) {
+          if (other.id !== playerId && other.ws.readyState === WebSocket.OPEN) {
+            other.ws.send(deltaPayload);
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'player:finish') {
+        if (room.phase !== 'running' || player.finished) return;
+        player.finished = true;
+        const authoritativeElapsed = room.raceStartedAtMs
+          ? Math.max(1, (Date.now() - room.raceStartedAtMs) / 1000)
+          : msg.finishTimeSec;
+        player.finishTimeSec =
+          Number.isFinite(msg.finishTimeSec) && Math.abs(msg.finishTimeSec - authoritativeElapsed) < 8
+            ? msg.finishTimeSec
+            : authoritativeElapsed;
+
+        const allFinished = Array.from(room.players.values()).every((p) => p.finished);
+        if (allFinished) {
+          room.phase = 'finished';
+        }
+        broadcastSnapshot(room);
+        return;
+      }
+
+      if (msg.type === 'room:leave') {
+        removePlayerFromRoom(room, playerId);
+        currentRoom = null;
+      }
+    });
+
+    ws.on('close', () => {
+      if (currentRoom) {
+        removePlayerFromRoom(currentRoom, playerId);
+        currentRoom = null;
+      }
+    });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`CVBM Simulator + Multiplayer Race Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+void startServer();

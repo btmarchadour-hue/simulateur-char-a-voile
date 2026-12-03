@@ -747,6 +747,31 @@ export function getSurfaceAt(
 
 export const COURSE_PRESETS: CoursePreset[] = [
   {
+    id: 'test_2',
+    name: 'Test 2 bouées',
+    description: 'Prise en main : petit aller-retour court (130 m) pour travailler les virages',
+    recommendedTerrain: 'beach_smooth',
+    laps: 2,
+    spawn: { x: 6, z: 54, headingRad: 0 },
+    marks: [
+      { id: 'start', label: 'Bouée 1 · Départ', x: 6, z: 65, radiusM: 18, kind: 'start' },
+      { id: 'm1', label: 'Bouée 2 · Nord', x: 10, z: -65, radiusM: 18, kind: 'bouee' },
+    ],
+  },
+  {
+    id: 'test_3',
+    name: 'Test 3 bouées',
+    description: 'Prise en main : mini-triangle école pour tester toutes les allures',
+    recommendedTerrain: 'beach_smooth',
+    laps: 2,
+    spawn: { x: 10, z: 52, headingRad: 0 },
+    marks: [
+      { id: 'start', label: 'Bouée 1 · Départ', x: 10, z: 62, radiusM: 18, kind: 'start' },
+      { id: 'm1', label: 'Bouée 2 · Nord-Est', x: 34, z: -58, radiusM: 18, kind: 'bouee' },
+      { id: 'm2', label: 'Bouée 3 · Bas de Plage', x: -24, z: -12, radiusM: 18, kind: 'bouee' },
+    ],
+  },
+  {
     id: 'banane',
     name: 'Banane Côtière',
     description: 'Aller-retour rapide parallèle au trait de côte (3 tours)',

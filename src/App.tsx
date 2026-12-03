@@ -2,14 +2,26 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BeachMinimap } from './components/BeachMinimap';
 import { GaragePanel } from './components/GaragePanel';
 import { MobileHud } from './components/MobileHud';
+import { MultiplayerHud } from './components/MultiplayerHud';
 import { PalonnierWidget } from './components/PalonnierWidget';
-import { RaceChronoOverlay } from './components/RaceChronoOverlay';
+import {
+  type FreeLapFinishSummary,
+  RaceChronoOverlay,
+  type RaceMilestoneFlash,
+} from './components/RaceChronoOverlay';
+import { RaceLobbyModal } from './components/RaceLobbyModal';
 import { SailProfileWidget } from './components/SailProfileWidget';
 import { SheetRail } from './components/SheetRail';
 import { SpotsModal } from './components/SpotsModal';
 import { TelemetryHud } from './components/TelemetryHud';
 import { type ActivePanel, TopBar } from './components/TopBar';
-import { type QuickCourseMode, WelcomeOverlay } from './components/WelcomeOverlay';
+import {
+  type QuickCourseMode,
+  type RideStylePreset,
+  type StartCameraChoice,
+  WelcomeOverlay,
+  type WindChoicePreset,
+} from './components/WelcomeOverlay';
 import { WindScaleLegend } from './components/WindScaleLegend';
 import { SimAudioEngine } from './sim/audio';
 import {
@@ -27,7 +39,19 @@ import {
   type MobileControlMode,
   MobileGyroController,
 } from './sim/mobileMotion';
+import { MultiplayerRaceClient } from './sim/multiplayerClient';
+import {
+  computeGridStartPose,
+  type MultiplayerProfile,
+  type MultiplayerRoomSettings,
+  type MultiplayerTransportKind,
+  type RaceRoomSnapshot,
+  sanitizePilotName,
+  sanitizeRoomCode,
+  sortRaceStandings,
+} from './sim/multiplayerTypes';
 import { LandYachtSimulation } from './sim/physics';
+import { ScreenWakeLockManager } from './sim/wakeLock';
 import {
   buildInitialWeatherMap,
   fetchAllSpotsLiveWeather,
@@ -51,6 +75,26 @@ const PROFILE_STORAGE_KEY = 'ventlibre_vr_profile_v3';
 const CHRONO_STORAGE_KEY = 'cvbm_chrono_records_v1';
 const PANORAMA_STORAGE_KEY = 'cvbm_spot_panoramas_v1';
 const UI_MODE_STORAGE_KEY = 'cvbm_ui_mode_v1';
+const PILOT_NAME_STORAGE_KEY = 'cvbm_pilot_name_v1';
+
+function loadSavedPilotName(): string {
+  try {
+    const raw = window.localStorage.getItem(PILOT_NAME_STORAGE_KEY);
+    if (raw && raw.trim()) return sanitizePilotName(raw);
+  } catch {
+    // ignore
+  }
+  return 'Pilote CVBM';
+}
+
+function getInviteCodeFromUrl(): string {
+  try {
+    const code = new URLSearchParams(window.location.search).get('course');
+    return code ? sanitizeRoomCode(code) : '';
+  } catch {
+    return '';
+  }
+}
 
 function loadSavedUiMode(): AppUiMode {
   try {
@@ -157,10 +201,16 @@ export function App(): React.ReactElement {
   const prevDriveCamRef = useRef<CameraMode>('haute');
   const showWelcomeRef = useRef<boolean>(true);
   const activePanelRef = useRef<ActivePanel>('play');
-  const courseModeRef = useRef<QuickCourseMode>('banane');
+  const courseModeRef = useRef<QuickCourseMode>('test_2');
   const activeMarkIdxRef = useRef<number>(1);
   const chronoRecordsRef = useRef<ChronoRecordsMap>(loadSavedChronoRecords());
   const peakRaceSpeedRef = useRef<number>(0);
+  const prevSoloRacePhaseRef = useRef<string>('idle');
+  const freeLapStartMsRef = useRef<number>(0);
+  const freeLapPeakKmhRef = useRef<number>(0);
+  const freeLapCountRef = useRef<number>(0);
+  const flashTimerRef = useRef<number | null>(null);
+  const flashSeqRef = useRef<number>(0);
 
   const [showWelcome, setShowWelcome] = useState<boolean>(true);
   const [customization, setCustomization] = useState<YachtCustomization>(() =>
@@ -174,7 +224,8 @@ export function App(): React.ReactElement {
   const [sandType, setSandType] = useState<SandType>('lisse');
   const [autoSandBySpot, setAutoSandBySpot] = useState<boolean>(true);
   const [usingTestBreeze, setUsingTestBreeze] = useState<boolean>(false);
-  const [courseMode, setCourseMode] = useState<QuickCourseMode>('banane');
+  const [courseMode, setCourseMode] = useState<QuickCourseMode>('test_2');
+  const [chronoEnabled, setChronoEnabled] = useState<boolean>(false);
   const [chronoLaps, setChronoLaps] = useState<number>(2);
   const [chronoRecords, setChronoRecords] = useState<ChronoRecordsMap>(
     () => chronoRecordsRef.current,
@@ -182,6 +233,23 @@ export function App(): React.ReactElement {
   const [peakRaceSpeedKmh, setPeakRaceSpeedKmh] = useState<number>(0);
   const [isNewBestChrono, setIsNewBestChrono] = useState<boolean>(false);
   const [activeMarkIdx, setActiveMarkIdx] = useState<number>(1);
+  const [milestoneFlash, setMilestoneFlash] = useState<RaceMilestoneFlash | null>(null);
+  const [freeLapFinish, setFreeLapFinish] = useState<FreeLapFinishSummary | null>(null);
+
+  const triggerMilestoneFlash = useCallback(
+    (title: string, subtitle?: string, tone: RaceMilestoneFlash['tone'] = 'emerald', ms = 1650) => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+      flashSeqRef.current += 1;
+      setMilestoneFlash({ id: flashSeqRef.current, title, subtitle, tone });
+      flashTimerRef.current = window.setTimeout(() => {
+        setMilestoneFlash(null);
+        flashTimerRef.current = null;
+      }, ms);
+    },
+    [],
+  );
 
   const [activePanel, setActivePanel] = useState<ActivePanel>('play');
   const [cameraMode, setCameraMode] = useState<CameraMode>('atelier');
@@ -196,9 +264,33 @@ export function App(): React.ReactElement {
 
   const [uiMode, setUiMode] = useState<AppUiMode>(() => loadSavedUiMode());
   const [mobileControlMode, setMobileControlMode] = useState<MobileControlMode>('gyro_full');
-  const [mobileAssistSheet, setMobileAssistSheet] = useState<boolean>(false);
+  const [assistSheet, setAssistSheet] = useState<boolean>(false);
+  const [windChoice, setWindChoice] = useState<WindChoicePreset>('live');
+  const [rideStyle, setRideStyle] = useState<RideStylePreset>('normal');
+  const [startCamera, setStartCamera] = useState<StartCameraChoice>(() =>
+    loadSavedUiMode() === 'mobile' ? 'haute' : 'pilote',
+  );
   const [gyroStatus, setGyroStatus] = useState<GyroStatus>('idle');
   const [gyroSteerDisplay, setGyroSteerDisplay] = useState<number>(0);
+  const wakeLockRef = useRef<ScreenWakeLockManager | null>(null);
+
+  // Multiplayer Race Mode state
+  const [pilotName, setPilotName] = useState<string>(() => loadSavedPilotName());
+  const [initialInviteCode] = useState<string>(() => getInviteCodeFromUrl());
+  const [raceLobbyOpen, setRaceLobbyOpen] = useState<boolean>(() => getInviteCodeFromUrl().length >= 3);
+  const [mpRoom, setMpRoom] = useState<RaceRoomSnapshot | null>(null);
+  const [mpLocalId, setMpLocalId] = useState<string | null>(null);
+  const [mpConnecting, setMpConnecting] = useState<boolean>(false);
+  const [mpTransport, setMpTransport] = useState<MultiplayerTransportKind>('offline');
+  const [mpError, setMpError] = useState<string | null>(null);
+
+  const mpClientRef = useRef<MultiplayerRaceClient | null>(null);
+  const mpRoomRef = useRef<RaceRoomSnapshot | null>(null);
+  const mpLocalIdRef = useRef<string | null>(null);
+  const lastMpPhaseRef = useRef<string>('idle');
+  const lastMpCountdownEndRef = useRef<number | null>(null);
+  const lastMpSettingsSigRef = useRef<string>('');
+  const lastStandingsRefreshRef = useRef<number>(0);
 
   const gyroRef = useRef<MobileGyroController | null>(null);
   const uiModeRef = useRef<AppUiMode>(uiMode);
@@ -225,11 +317,69 @@ export function App(): React.ReactElement {
       });
     }
     void gyroRef.current.start();
+    void wakeLockRef.current?.acquire();
   }, []);
 
   const handleCalibrateGyro = useCallback(() => {
     gyroRef.current?.calibrateNeutral();
   }, []);
+
+  // Keep screen awake whenever actively playing (prevents smartphone sleep during gyro driving!)
+  useEffect(() => {
+    const manager = new ScreenWakeLockManager();
+    wakeLockRef.current = manager;
+    return () => {
+      manager.dispose();
+      wakeLockRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    wakeLockRef.current?.setWanted(!showWelcome);
+  }, [showWelcome]);
+
+  // Apply chosen ride style (Débutant / Équilibré / Sport) to simulation realism & steering feel
+  useEffect(() => {
+    const sim = simRef.current;
+    if (!sim) return;
+    if (rideStyle === 'debutant') {
+      sim.realismLevel = 0.22;
+      sim.steerFeel = 'doux';
+    } else if (rideStyle === 'sport') {
+      sim.realismLevel = 0.82;
+      sim.steerFeel = 'direct';
+    } else {
+      sim.realismLevel = 0.45;
+      sim.steerFeel = 'fin';
+    }
+  }, [rideStyle]);
+
+  // Apply wind choice preset (Vent réel / École 14 nds / Soutenu 22 nds)
+  const handleChangeWindChoice = useCallback(
+    (preset: WindChoicePreset) => {
+      setWindChoice(preset);
+      const sim = simRef.current;
+      const w = weatherMap[activeSpotId];
+      if (!sim || !w) return;
+      if (preset === 'ecole_14') {
+        setUsingTestBreeze(true);
+        sim.wind.speedKts = 14;
+        sim.wind.fromDeg = w.windFromDeg;
+        sim.wind.turbulence = 0.25;
+      } else if (preset === 'sport_22') {
+        setUsingTestBreeze(true);
+        sim.wind.speedKts = 22;
+        sim.wind.fromDeg = w.windFromDeg;
+        sim.wind.turbulence = 0.45;
+      } else {
+        setUsingTestBreeze(false);
+        sim.wind.speedKts = Math.max(4, w.windKts);
+        sim.wind.fromDeg = w.windFromDeg;
+        sim.wind.turbulence = Math.min(0.65, Math.max(0.18, (w.gustsKts - w.windKts) / 16));
+      }
+    },
+    [activeSpotId, weatherMap],
+  );
 
   // Automatically stop gyro sensor when switching back to PC or Touch-only mode
   useEffect(() => {
@@ -356,7 +506,7 @@ export function App(): React.ReactElement {
     if (!container) return;
 
     const sim = new LandYachtSimulation({
-      onGatePassed: (_lapCompleted, raceFinished, record) => {
+      onGatePassed: (lapCompleted, raceFinished, record) => {
         const s = simRef.current;
         if (!s) return;
         const marks = s.getActiveCourseMarks();
@@ -364,24 +514,45 @@ export function App(): React.ReactElement {
         setActiveMarkIdx(s.race.nextMarkIndex);
         sceneRef.current?.syncCourseMarks(marks, s.race.nextMarkIndex);
 
-        if (raceFinished && record) {
-          const recKey = `${record.courseId}_${s.race.totalLaps}`;
-          const prev = chronoRecordsRef.current[recKey];
-          const beatRecord = !prev || record.timeSec < prev.timeSec;
-          setIsNewBestChrono(beatRecord);
-          if (beatRecord) {
-            const updated: ChronoRecordsMap = {
-              ...chronoRecordsRef.current,
-              [recKey]: record,
-            };
-            chronoRecordsRef.current = updated;
-            setChronoRecords(updated);
-            try {
-              window.localStorage.setItem(CHRONO_STORAGE_KEY, JSON.stringify(updated));
-            } catch {
-              // ignore quota errors
+        if (raceFinished) {
+          if (mpRoomRef.current && mpClientRef.current) {
+            mpClientRef.current.reportFinish(s.race.elapsedSec);
+          }
+          if (record) {
+            const recKey = `${record.courseId}_${s.race.totalLaps}`;
+            const prev = chronoRecordsRef.current[recKey];
+            const beatRecord = !prev || record.timeSec < prev.timeSec;
+            setIsNewBestChrono(beatRecord);
+            if (beatRecord) {
+              const updated: ChronoRecordsMap = {
+                ...chronoRecordsRef.current,
+                [recKey]: record,
+              };
+              chronoRecordsRef.current = updated;
+              setChronoRecords(updated);
+              try {
+                window.localStorage.setItem(CHRONO_STORAGE_KEY, JSON.stringify(updated));
+              } catch {
+                // ignore quota errors
+              }
             }
           }
+        } else if (lapCompleted) {
+          const isFinalLap = s.race.currentLap === s.race.totalLaps && s.race.totalLaps > 1;
+          triggerMilestoneFlash(
+            isFinalLap ? 'DERNIER TOUR !' : `TOUR ${s.race.currentLap}/${s.race.totalLaps}`,
+            isFinalLap ? 'Dernière boucle avant l’arrivée' : 'Cap sur la prochaine bouée',
+            isFinalLap ? 'amber' : 'emerald',
+            1800,
+          );
+        } else {
+          const nextMark = marks[s.race.nextMarkIndex];
+          triggerMilestoneFlash(
+            'BOUÉE VALIDÉE',
+            nextMark ? `Cap sur ${nextMark.label}` : undefined,
+            'sky',
+            1350,
+          );
         }
       },
     });
@@ -413,9 +584,71 @@ export function App(): React.ReactElement {
           peakRaceSpeedRef.current = t.speedKmh;
           setPeakRaceSpeedKmh(t.speedKmh);
         }
-        // In non-chrono free buoy sailing, advance active buoy highlight automatically
+
+        // Broadcast local kinematics & race progress when in a Multiplayer Race Room
+        const room = mpRoomRef.current;
+        const client = mpClientRef.current;
+        const simInst = simRef.current;
+        if (room && client && simInst) {
+          const marks = getMarksForCourseMode(room.settings.courseMode);
+          const markCount = Math.max(1, marks.length);
+          const nextIdx = t.race.phase === 'running' ? t.race.nextMarkIndex : activeMarkIdxRef.current;
+          const nextMark = marks[nextIdx] ?? marks[0];
+          const distToNext = nextMark ? Math.hypot(t.x - nextMark.x, t.z - nextMark.z) : 0;
+          const passedMarksInLap =
+            nextIdx === 0 ? markCount - 1 : Math.max(0, nextIdx - 1);
+          const progressScore =
+            t.race.phase === 'running' || t.race.phase === 'finished'
+              ? (t.race.currentLap - 1) * markCount * 1000 +
+                passedMarksInLap * 1000 +
+                Math.max(0, 900 - distToNext)
+              : 0;
+
+          const speedMs = t.speedKmh / 3.6;
+          client.sendLocalState({
+            x: t.x,
+            z: t.z,
+            vx: Math.sin(simInst.headingRad) * speedMs,
+            vz: -Math.cos(simInst.headingRad) * speedMs,
+            headingRad: simInst.headingRad,
+            heelRad: simInst.heelRad,
+            boomAngleRad: simInst.boomAngleRad,
+            steerRad: simInst.steerRad,
+            speedKmh: t.speedKmh,
+            sheetTrim: t.effectiveSheetTrim,
+            luffing: t.luffing,
+            currentLap: t.race.currentLap,
+            nextMarkIndex: nextIdx,
+            progressScore,
+          });
+
+          // Refresh live standings HUD gently ~3 Hz without thrashing React
+          const nowMs = performance.now();
+          if (nowMs - lastStandingsRefreshRef.current > 360) {
+            lastStandingsRefreshRef.current = nowMs;
+            const snap = client.getSnapshot();
+            if (snap) {
+              setMpRoom({ ...snap, players: snap.players.map((p) => ({ ...p })) });
+            }
+          }
+        }
+
+        // Solo timed race countdown -> running flash ("TOP DÉPART !")
+        if (
+          prevSoloRacePhaseRef.current === 'countdown' &&
+          t.race.phase === 'running' &&
+          !mpRoomRef.current
+        ) {
+          triggerMilestoneFlash('TOP DÉPART !', 'C’est parti !', 'emerald', 1300);
+        }
+        prevSoloRacePhaseRef.current = t.race.phase;
+
+        // In non-chrono free buoy sailing, advance active buoy highlight automatically + celebrate completed loop!
         const mode = courseModeRef.current;
         if (mode !== 'free' && t.race.phase === 'idle' && !showWelcomeRef.current) {
+          if (t.speedKmh > freeLapPeakKmhRef.current) {
+            freeLapPeakKmhRef.current = t.speedKmh;
+          }
           const marks = getMarksForCourseMode(mode);
           const idx = activeMarkIdxRef.current;
           const target = marks[idx];
@@ -424,6 +657,34 @@ export function App(): React.ReactElement {
             activeMarkIdxRef.current = nextIdx;
             setActiveMarkIdx(nextIdx);
             sceneRef.current?.syncCourseMarks(marks, nextIdx);
+
+            if (idx === 0) {
+              // Completed a full loop back across the Start/Finish buoy!
+              const nowMs = performance.now();
+              const lapSec =
+                freeLapStartMsRef.current > 0
+                  ? Math.max(1, (nowMs - freeLapStartMsRef.current) / 1000)
+                  : 0;
+              freeLapCountRef.current += 1;
+              const presetName =
+                COURSE_PRESETS.find((c) => c.id === mode)?.name ?? 'Parcours';
+              setFreeLapFinish({
+                courseName: presetName,
+                lapNumber: freeLapCountRef.current,
+                lapTimeSec: lapSec,
+                peakSpeedKmh: freeLapPeakKmhRef.current,
+              });
+              freeLapStartMsRef.current = nowMs;
+              freeLapPeakKmhRef.current = t.speedKmh;
+            } else {
+              const nextMark = marks[nextIdx];
+              triggerMilestoneFlash(
+                'BOUÉE VALIDÉE',
+                nextMark ? `Cap sur ${nextMark.label}` : undefined,
+                'sky',
+                1350,
+              );
+            }
           }
         }
       },
@@ -683,6 +944,7 @@ export function App(): React.ReactElement {
       peakRaceSpeedRef.current = 0;
       setPeakRaceSpeedKmh(0);
       setIsNewBestChrono(false);
+      setFreeLapFinish(null);
       sim.paused = false;
       sim.startRace(resolvedMode, false, 'quick', laps);
 
@@ -697,10 +959,15 @@ export function App(): React.ReactElement {
   const handleStopChrono = useCallback(() => {
     simRef.current?.stopRace();
     setIsNewBestChrono(false);
+    setFreeLapFinish(null);
   }, []);
 
   const handleSelectCourseMode = useCallback((mode: QuickCourseMode) => {
     setCourseMode(mode);
+    setFreeLapFinish(null);
+    freeLapStartMsRef.current = performance.now();
+    freeLapPeakKmhRef.current = 0;
+    freeLapCountRef.current = 0;
     if (simRef.current && simRef.current.race.phase !== 'idle') {
       simRef.current.stopRace();
     }
@@ -708,29 +975,42 @@ export function App(): React.ReactElement {
 
   const handleStartSailing = useCallback(() => {
     const sim = simRef.current;
+    setFreeLapFinish(null);
+    freeLapStartMsRef.current = performance.now();
+    freeLapPeakKmhRef.current = 0;
+    freeLapCountRef.current = 0;
     if (sim) {
       sim.paused = false;
-      if (uiModeRef.current === 'mobile') {
-        sim.assistSheet = mobileAssistSheet;
-        sim.stopRace();
-        sim.resetForCurrentWind(true);
-      } else if (courseModeRef.current !== 'free') {
+      sim.assistSheet = assistSheet;
+      if (courseModeRef.current !== 'free' && chronoEnabled) {
         handleStartChrono(courseModeRef.current, chronoLaps);
       } else {
         sim.stopRace();
-        sim.resetForCurrentWind(true);
+        const preset = COURSE_PRESETS.find((c) => c.id === courseModeRef.current);
+        if (preset) {
+          sim.resetPosition(preset.spawn.x, preset.spawn.z, preset.spawn.headingRad, true);
+          activeMarkIdxRef.current = 1;
+          setActiveMarkIdx(1);
+          sceneRef.current?.syncCourseMarks(preset.marks, 1);
+        } else {
+          sim.resetForCurrentWind(true);
+        }
       }
     }
+    wakeLockRef.current?.setWanted(true);
+    void wakeLockRef.current?.acquire();
     if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
       handleActivateGyro();
     }
     setShowWelcome(false);
     setActivePanel('play');
-    setCameraMode(uiModeRef.current === 'mobile' ? 'haute' : 'pilote');
-  }, [chronoLaps, handleActivateGyro, handleStartChrono, mobileAssistSheet]);
+    setCameraMode(startCamera);
+  }, [assistSheet, chronoEnabled, chronoLaps, handleActivateGyro, handleStartChrono, startCamera]);
 
   const handleOpenWelcome = useCallback(() => {
     const sim = simRef.current;
+    setFreeLapFinish(null);
+    setMilestoneFlash(null);
     if (sim) {
       sim.stopRace();
       sim.paused = true;
@@ -873,6 +1153,196 @@ export function App(): React.ReactElement {
     }
   }, []);
 
+  // =========================================================================
+  // MULTIPLAYER RACE CLIENT LIFECYCLE & SYNCHRONIZED GRID STARTS
+  // =========================================================================
+  const buildLocalMultiplayerProfile = useCallback((): MultiplayerProfile => {
+    return {
+      name: sanitizePilotName(pilotName),
+      hullColor: customization.hullColor,
+      sailPrimaryColor: customization.sailPrimaryColor,
+      sailAccentColor: customization.sailAccentColor,
+      sailNumber: customization.sailNumber,
+      sailSizeId: customization.sailSizeId,
+    };
+  }, [customization, pilotName]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PILOT_NAME_STORAGE_KEY, sanitizePilotName(pilotName));
+    } catch {
+      // ignore
+    }
+  }, [pilotName]);
+
+  // Keep connected multiplayer profile synced if user edits colors/name
+  useEffect(() => {
+    if (mpRoomRef.current && mpClientRef.current) {
+      mpClientRef.current.updateProfile(buildLocalMultiplayerProfile());
+    }
+  }, [buildLocalMultiplayerProfile]);
+
+  useEffect(() => {
+    const client = new MultiplayerRaceClient({
+      onStatusChange: (st) => {
+        setMpConnecting(st.connecting);
+        setMpTransport(st.transport);
+        setMpError(st.error);
+      },
+      onRemoteDelta: (playerId, state) => {
+        sceneRef.current?.applyRemoteRacerDelta(playerId, state);
+      },
+      onSnapshot: (snapshot, localId) => {
+        mpRoomRef.current = snapshot;
+        mpLocalIdRef.current = localId;
+        setMpRoom(snapshot ? { ...snapshot, players: snapshot.players.map((p) => ({ ...p })) } : null);
+        setMpLocalId(localId);
+
+        if (!snapshot) {
+          sceneRef.current?.syncRemoteRacers([], null);
+          lastMpPhaseRef.current = 'idle';
+          lastMpCountdownEndRef.current = null;
+          lastMpSettingsSigRef.current = '';
+          return;
+        }
+
+        // Compute live rank badges for 3D floating nameplates
+        const sorted = sortRaceStandings(snapshot.players);
+        const ranksById = new Map<string, number>();
+        sorted.forEach((p, idx) => ranksById.set(p.id, idx + 1));
+        sceneRef.current?.syncRemoteRacers(snapshot.players, localId, ranksById);
+
+        // Synchronize beach, course, laps, sand & wind across ALL players in the salon
+        const s = snapshot.settings;
+        const sig = `${s.spotId}|${s.courseMode}|${s.laps}|${Math.round(s.windKts)}|${Math.round(s.windDirDeg)}|${s.sandType}`;
+        if (sig !== lastMpSettingsSigRef.current) {
+          lastMpSettingsSigRef.current = sig;
+          if (s.spotId in SPOT_BY_ID) {
+            setActiveSpotId(s.spotId as SpotId);
+          }
+          setCourseMode(s.courseMode);
+          setChronoLaps(s.laps);
+          setSandType(s.sandType);
+          const sim = simRef.current;
+          if (sim) {
+            sim.wind.speedKts = s.windKts;
+            sim.wind.fromDeg = s.windDirDeg;
+            sim.setSandType(s.sandType);
+            const marks = getMarksForCourseMode(s.courseMode);
+            sceneRef.current?.syncCourseMarks(marks, 1);
+          }
+        }
+
+        // Synchronized Starting Grid & Countdown launch!
+        const isNewCountdown =
+          snapshot.phase === 'countdown' &&
+          snapshot.countdownEndsAtMs !== null &&
+          snapshot.countdownEndsAtMs !== lastMpCountdownEndRef.current;
+
+        if (isNewCountdown) {
+          lastMpCountdownEndRef.current = snapshot.countdownEndsAtMs;
+          const sim = simRef.current;
+          const me = snapshot.players.find((p) => p.id === localId);
+          const marks = getMarksForCourseMode(s.courseMode);
+          const startMark = marks[0] ?? { x: 0, z: 120 };
+          const nextMark = marks[1] ?? { x: 0, z: -120 };
+          const gridPose = computeGridStartPose(
+            startMark.x,
+            startMark.z,
+            nextMark.x,
+            nextMark.z,
+            me?.gridSlot ?? 0,
+          );
+          const remSec = Math.max(
+            0.5,
+            ((snapshot.countdownEndsAtMs ?? Date.now() + 5000) - client.getSyncedNowMs()) / 1000,
+          );
+
+          if (sim) {
+            sim.paused = false;
+            sim.customRaceMarks = null;
+            sim.setActiveGhost([], null);
+            sim.startRace(s.courseMode, false, 'quick', s.laps, remSec, gridPose);
+            activeMarkIdxRef.current = sim.race.nextMarkIndex;
+            setActiveMarkIdx(sim.race.nextMarkIndex);
+            sceneRef.current?.syncCourseMarks(marks, sim.race.nextMarkIndex);
+          }
+          setPeakRaceSpeedKmh(0);
+          peakRaceSpeedRef.current = 0;
+          setShowWelcome(false);
+          setRaceLobbyOpen(false);
+          setActivePanel('play');
+          setCameraMode(uiModeRef.current === 'mobile' ? 'haute' : 'pilote');
+          if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
+            handleActivateGyro();
+          }
+        } else if (snapshot.phase === 'lobby' && lastMpPhaseRef.current !== 'lobby') {
+          lastMpCountdownEndRef.current = null;
+          simRef.current?.stopRace();
+        }
+
+        lastMpPhaseRef.current = snapshot.phase;
+      },
+    });
+    mpClientRef.current = client;
+    return () => {
+      client.dispose();
+      mpClientRef.current = null;
+    };
+  }, [handleActivateGyro]);
+
+  const handleCreateMultiplayerRoom = useCallback(() => {
+    const client = mpClientRef.current;
+    const sim = simRef.current;
+    if (!client) return;
+    const activeW = weatherMap[activeSpotId];
+    const roomSettings: MultiplayerRoomSettings = {
+      spotId: activeSpotId,
+      courseMode:
+        courseMode === 'triangle' || courseMode === 'test_2' || courseMode === 'test_3'
+          ? courseMode
+          : 'banane',
+      laps: chronoLaps,
+      windKts: sim ? sim.wind.speedKts : activeW.windKts,
+      windDirDeg: sim ? sim.wind.fromDeg : activeW.windFromDeg,
+      sandType,
+    };
+    void client.createRoom(buildLocalMultiplayerProfile(), roomSettings).catch(() => {
+      // Error surfaced cleanly via onStatusChange
+    });
+  }, [activeSpotId, buildLocalMultiplayerProfile, chronoLaps, courseMode, sandType, weatherMap]);
+
+  const handleJoinMultiplayerRoom = useCallback(
+    (code: string) => {
+      const client = mpClientRef.current;
+      if (!client) return;
+      void client.joinRoom(code, buildLocalMultiplayerProfile()).catch(() => {
+        // Error surfaced cleanly via onStatusChange
+      });
+    },
+    [buildLocalMultiplayerProfile],
+  );
+
+  const handleCloseRaceLobbyAndDrive = useCallback(() => {
+    setRaceLobbyOpen(false);
+    if (mpRoomRef.current && showWelcomeRef.current) {
+      const sim = simRef.current;
+      if (sim) {
+        sim.paused = false;
+        sim.assistSheet = assistSheet;
+        sim.resetForCurrentWind(true);
+      }
+      wakeLockRef.current?.setWanted(true);
+      void wakeLockRef.current?.acquire();
+      if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
+        handleActivateGyro();
+      }
+      setShowWelcome(false);
+      setActivePanel('play');
+      setCameraMode(startCamera);
+    }
+  }, [assistSheet, handleActivateGyro, startCamera]);
+
   const activeSpot = SPOT_BY_ID[activeSpotId];
   const activeWeather = weatherMap[activeSpotId];
   const courseMarks = getMarksForCourseMode(courseMode);
@@ -890,7 +1360,12 @@ export function App(): React.ReactElement {
         <WelcomeOverlay
           uiMode={uiMode}
           mobileControlMode={mobileControlMode}
-          mobileAssistSheet={mobileAssistSheet}
+          assistSheet={assistSheet}
+          windChoice={windChoice}
+          rideStyle={rideStyle}
+          startCamera={startCamera}
+          chronoEnabled={chronoEnabled}
+          chronoLaps={chronoLaps}
           activeSpotId={activeSpotId}
           weatherMap={weatherMap}
           loadingWeather={loadingWeather}
@@ -898,10 +1373,21 @@ export function App(): React.ReactElement {
           sandType={sandType}
           autoSandBySpot={autoSandBySpot}
           courseMode={courseMode}
-          onChangeUiMode={setUiMode}
+          onChangeUiMode={(mode) => {
+            setUiMode(mode);
+            setStartCamera(mode === 'mobile' ? 'haute' : 'pilote');
+          }}
           onChangeMobileControlMode={setMobileControlMode}
-          onToggleMobileAssistSheet={() => setMobileAssistSheet((v) => !v)}
-          onSelectSpot={handleSelectSpot}
+          onToggleAssistSheet={() => setAssistSheet((v) => !v)}
+          onChangeWindChoice={handleChangeWindChoice}
+          onChangeRideStyle={setRideStyle}
+          onChangeStartCamera={setStartCamera}
+          onToggleChronoEnabled={() => setChronoEnabled((v) => !v)}
+          onChangeChronoLaps={setChronoLaps}
+          onSelectSpot={(id) => {
+            setWindChoice('live');
+            handleSelectSpot(id);
+          }}
           onRefreshWeather={() => void loadLiveWeather(false)}
           onChangeSailSize={(id) =>
             setCustomization((prev) => ({ ...prev, sailSizeId: id }))
@@ -924,6 +1410,7 @@ export function App(): React.ReactElement {
           onToggleAutoSand={handleToggleAutoSand}
           onSelectCourseMode={handleSelectCourseMode}
           onStartSailing={handleStartSailing}
+          onOpenMultiplayerRace={() => setRaceLobbyOpen(true)}
         />
       )}
 
@@ -971,6 +1458,23 @@ export function App(): React.ReactElement {
               onOpenGarage={() => handleSelectPanel('garage')}
               onOpenWelcome={handleOpenWelcome}
               onSwitchToPc={() => setUiMode('pc')}
+              multiplayerRoomCode={mpRoom?.code ?? null}
+              multiplayerCount={mpRoom?.players.length ?? 0}
+              onOpenRaceLobby={() => setRaceLobbyOpen(true)}
+              courseMarks={courseMarks}
+              nextMarkIndex={
+                telemetry.race.phase !== 'idle'
+                  ? telemetry.race.nextMarkIndex
+                  : activeMarkIdx
+              }
+              hullColor={customization.hullColor}
+              remoteRacers={
+                mpRoom
+                  ? mpRoom.players
+                      .filter((p) => p.id !== mpLocalId)
+                      .map((p) => ({ id: p.id, x: p.x, z: p.z, hullColor: p.hullColor }))
+                  : undefined
+              }
             />
           ) : null}
 
@@ -995,6 +1499,9 @@ export function App(): React.ReactElement {
                     handleActivateGyro();
                   }
                 }}
+                multiplayerRoomCode={mpRoom?.code ?? null}
+                multiplayerCount={mpRoom?.players.length ?? 0}
+                onOpenRaceLobby={() => setRaceLobbyOpen(true)}
               />
 
               {telemetry && (
@@ -1021,19 +1528,6 @@ export function App(): React.ReactElement {
                 onRightYacht={() => simRef.current?.rightYacht()}
               />
 
-              {/* Lap Chrono HUD, Countdown, Buoy Pointer & Finish Summary */}
-              {activePanel !== 'garage' && (
-                <RaceChronoOverlay
-                  telemetry={telemetry}
-                  courseName={activeCoursePreset?.name ?? 'Parcours'}
-                  courseMarks={courseMarks}
-                  peakSpeedKmh={peakRaceSpeedKmh}
-                  isNewBest={isNewBestChrono}
-                  onRestartChrono={() => handleStartChrono()}
-                  onStopChrono={handleStopChrono}
-                />
-              )}
-
               {/* Global Tactical Beach & Wind-Gust Minimap (Top-Right) */}
               {activePanel !== 'garage' && simRef.current && (
                 <BeachMinimap
@@ -1054,6 +1548,13 @@ export function App(): React.ReactElement {
                   onChangeChronoLaps={setChronoLaps}
                   onStartChrono={() => handleStartChrono()}
                   onStopChrono={handleStopChrono}
+                  remoteRacers={
+                    mpRoom
+                      ? mpRoom.players
+                          .filter((p) => p.id !== mpLocalId)
+                          .map((p) => ({ id: p.id, x: p.x, z: p.z, hullColor: p.hullColor }))
+                      : undefined
+                  }
                 />
               )}
 
@@ -1179,7 +1680,75 @@ export function App(): React.ReactElement {
               onClose={() => handleSelectPanel('play')}
             />
           )}
+          {/* Unified Countdown, Milestone Flashes & Checkered-Flag Finish Screen (BOTH Mobile & PC!) */}
+          {telemetry &&
+            activePanel === 'play' &&
+            (!mpRoom || telemetry.race.phase === 'running') && (
+              <RaceChronoOverlay
+                uiMode={uiMode}
+                telemetry={telemetry}
+                courseName={activeCoursePreset?.name ?? 'Parcours'}
+                courseMarks={courseMarks}
+                peakSpeedKmh={peakRaceSpeedKmh}
+                isNewBest={isNewBestChrono}
+                milestoneFlash={milestoneFlash}
+                freeLapFinish={mpRoom ? null : freeLapFinish}
+                onRestartChrono={() => handleStartChrono()}
+                onStopChrono={handleStopChrono}
+                onDismissFreeFinish={() => {
+                  setFreeLapFinish(null);
+                  freeLapStartMsRef.current = performance.now();
+                  freeLapPeakKmhRef.current = 0;
+                }}
+                onStartChronoFromFree={() => {
+                  setFreeLapFinish(null);
+                  setChronoEnabled(true);
+                  handleStartChrono(courseMode, chronoLaps);
+                }}
+                onOpenWelcome={handleOpenWelcome}
+              />
+            )}
+
+          {/* Live Multiplayer Standings, Synchronized Countdown & Podium (PC + Mobile) */}
+          {mpRoom && activePanel === 'play' && (
+            <MultiplayerHud
+              uiMode={uiMode}
+              room={mpRoom}
+              localPlayerId={mpLocalId}
+              syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
+              onOpenLobby={() => setRaceLobbyOpen(true)}
+              onStartRace={() => mpClientRef.current?.startRace(5)}
+              onLeaveRoom={() => {
+                mpClientRef.current?.leaveRoom();
+                simRef.current?.stopRace();
+              }}
+            />
+          )}
         </>
+      )}
+
+      {/* Multiplayer Race Lobby Modal (accessible from Welcome, PC TopBar, and Mobile HUD) */}
+      {raceLobbyOpen && (
+        <RaceLobbyModal
+          pilotName={pilotName}
+          initialJoinCode={initialInviteCode}
+          room={mpRoom}
+          localPlayerId={mpLocalId}
+          connecting={mpConnecting}
+          transport={mpTransport}
+          error={mpError}
+          onChangePilotName={setPilotName}
+          onCreateRoom={handleCreateMultiplayerRoom}
+          onJoinRoom={handleJoinMultiplayerRoom}
+          onUpdateSettings={(partial) => mpClientRef.current?.updateSettings(partial)}
+          onStartRace={() => mpClientRef.current?.startRace(5)}
+          onReturnToLobby={() => mpClientRef.current?.returnToLobby()}
+          onLeaveRoom={() => {
+            mpClientRef.current?.leaveRoom();
+            simRef.current?.stopRace();
+          }}
+          onClose={handleCloseRaceLobbyAndDrive}
+        />
       )}
     </main>
   );

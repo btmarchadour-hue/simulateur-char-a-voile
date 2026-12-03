@@ -6,6 +6,7 @@ import {
   Palette,
   RotateCcw,
   Smartphone,
+  Users,
   Volume2,
   VolumeX,
   Wind,
@@ -29,6 +30,9 @@ interface TopBarProps {
   onResetPosition: () => void;
   onToggleSound: () => void;
   onSwitchToMobile: () => void;
+  multiplayerRoomCode: string | null;
+  multiplayerCount: number;
+  onOpenRaceLobby: () => void;
 }
 
 const CAMERA_VIEWS: Array<{ id: CameraMode; label: string }> = [
@@ -53,6 +57,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetPosition,
   onToggleSound,
   onSwitchToMobile,
+  multiplayerRoomCode,
+  multiplayerCount,
+  onOpenRaceLobby,
 }) => {
   return (
     <header className="fixed top-0 left-0 right-0 z-20 pointer-events-none">
@@ -117,6 +124,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <Palette className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             Mon Ludic
+          </button>
+          <button
+            type="button"
+            onClick={onOpenRaceLobby}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              multiplayerRoomCode
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                : 'text-emerald-300 hover:text-white hover:bg-emerald-500/15 border border-emerald-400/25'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            {multiplayerRoomCode
+              ? `Course ${multiplayerRoomCode} (${multiplayerCount})`
+              : 'Mode Course'}
           </button>
         </nav>
 

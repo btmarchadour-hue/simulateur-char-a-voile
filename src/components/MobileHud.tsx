@@ -9,11 +9,13 @@ import {
   MapPin,
   Menu,
   Monitor,
+  Navigation,
   Palette,
   RotateCcw,
   Sliders,
   Smartphone,
   Sparkles,
+  Users,
   Volume2,
   VolumeX,
   Wind,
@@ -25,9 +27,12 @@ import type {
 } from '../sim/mobileMotion';
 import type {
   CameraMode,
+  CourseMark,
   SimTelemetry,
   SpeedUnit,
 } from '../sim/types';
+import { CourseMiniTrack, type MiniTrackRacer } from './CourseMiniTrack';
+import { formatChrono } from './RaceChronoOverlay';
 
 interface MobileHudProps {
   telemetry: SimTelemetry;
@@ -53,6 +58,13 @@ interface MobileHudProps {
   onOpenGarage: () => void;
   onOpenWelcome: () => void;
   onSwitchToPc: () => void;
+  multiplayerRoomCode: string | null;
+  multiplayerCount: number;
+  onOpenRaceLobby: () => void;
+  courseMarks: CourseMark[];
+  nextMarkIndex: number;
+  hullColor: string;
+  remoteRacers?: MiniTrackRacer[];
 }
 
 const CONTROL_LABELS: Record<MobileControlMode, string> = {
@@ -85,6 +97,13 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   onOpenGarage,
   onOpenWelcome,
   onSwitchToPc,
+  multiplayerRoomCode,
+  multiplayerCount,
+  onOpenRaceLobby,
+  courseMarks,
+  nextMarkIndex,
+  hullColor,
+  remoteRacers,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [touchSteerVal, setTouchSteerVal] = useState<number | null>(null);
@@ -198,6 +217,22 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
           <button
             type="button"
+            onClick={onOpenRaceLobby}
+            aria-label="Mode Course Multijoueur"
+            className={`min-h-[44px] px-2.5 rounded-2xl border text-xs font-bold flex items-center gap-1 cursor-pointer active:scale-95 transition-transform ${
+              multiplayerRoomCode
+                ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                : 'bg-[#0b121e]/88 border-white/15 text-emerald-300'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="hidden xs:inline">
+              {multiplayerRoomCode ? `${multiplayerCount}` : 'Course'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={onCycleCamera}
             aria-label={`Changer la vue (${cameraMode})`}
             className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#0b121e]/88 border border-white/15 text-slate-100 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
@@ -215,6 +250,54 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Compact Racing Micro-Track Silhouette (top-left below speed chip — Mario Kart / Trackmania style) */}
+      {courseMarks.length > 0 && (
+        <div className="fixed top-[66px] left-2.5 z-15 pointer-events-none">
+          <CourseMiniTrack
+            courseMarks={courseMarks}
+            nextMarkIndex={nextMarkIndex}
+            playerX={telemetry.x}
+            playerZ={telemetry.z}
+            playerHeadingDeg={telemetry.headingDeg}
+            hullColor={hullColor}
+            windFromDeg={telemetry.trueWindFromDeg}
+            currentLap={telemetry.race.currentLap}
+            totalLaps={telemetry.race.totalLaps}
+            isTimedRace={telemetry.race.phase === 'running'}
+            remoteRacers={remoteRacers}
+          />
+        </div>
+      )}
+
+      {/* Minimal Next-Buoy Direction Indicator (only shown when riding a buoy course; keeps HUD ultra-clean!) */}
+      {courseMarks.length > 0 && !telemetry.capsized && (() => {
+        const target = courseMarks[nextMarkIndex] ?? courseMarks[0];
+        if (!target) return null;
+        const dx = target.x - telemetry.x;
+        const dz = target.z - telemetry.z;
+        const distM = Math.round(Math.hypot(dx, dz));
+        const bearingDeg = (Math.atan2(dx, -dz) * 180) / Math.PI;
+        const relDeg = ((bearingDeg - telemetry.headingDeg + 540) % 360) - 180;
+        return (
+          <div className="fixed top-[66px] left-1/2 -translate-x-1/2 z-10 pointer-events-none">
+            <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#0b121e]/84 border border-amber-400/35 px-2.5 py-1 text-[11px] font-bold text-amber-100 shadow-md">
+              <Navigation
+                className="w-3.5 h-3.5 text-amber-300 shrink-0 transition-transform duration-150"
+                style={{ transform: `rotate(${relDeg}deg)` }}
+                aria-hidden="true"
+              />
+              <span className="truncate max-w-[105px]">{target.label}</span>
+              <span className="font-mono-tabular text-amber-300">{distM}m</span>
+              {telemetry.race.phase === 'running' && (
+                <span className="font-mono-tabular text-emerald-300 pl-1.5 border-l border-white/15">
+                  {formatChrono(telemetry.race.elapsedSec)}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Instant Capsize Recovery CTA */}
       {telemetry.capsized && (
@@ -457,6 +540,22 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
             {/* 2. Quick Actions Grid */}
             <div className="mt-4 pt-4 border-t border-white/10 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenRaceLobby();
+                }}
+                className="col-span-2 min-h-[48px] px-3.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-xs font-bold text-emerald-100 flex items-center justify-between cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                  {multiplayerRoomCode
+                    ? `Course Multijoueur · Salon ${multiplayerRoomCode} (${multiplayerCount})`
+                    : 'Mode Course Multijoueur (Créer / Rejoindre)'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
