@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { BeachMinimap } from './components/BeachMinimap';
 import { GaragePanel } from './components/GaragePanel';
+import { LeaderboardModal } from './components/LeaderboardModal';
 import { MobileHud } from './components/MobileHud';
 import { MultiplayerHud } from './components/MultiplayerHud';
 import { PalonnierWidget } from './components/PalonnierWidget';
 import {
+  formatChrono,
   type FreeLapFinishSummary,
   RaceChronoOverlay,
   type RaceMilestoneFlash,
+  type SpeedRunFinishSummary,
+  type SpeedRunLiveState,
 } from './components/RaceChronoOverlay';
 import { RaceLobbyModal } from './components/RaceLobbyModal';
 import { SailProfileWidget } from './components/SailProfileWidget';
@@ -53,6 +58,36 @@ import {
 import { LandYachtSimulation } from './sim/physics';
 import { ScreenWakeLockManager } from './sim/wakeLock';
 import {
+  vibrateBuoy,
+  vibrateCountdownTick,
+  vibrateFinish,
+  vibrateGo,
+  vibrateTwoWheelRecord,
+} from './sim/haptics';
+import {
+  computeChronoMedal,
+  computeSpeed30Medal,
+  computeTwoWheelMedal,
+  flushPendingClubScores,
+  getCourseDisplayName,
+  getDailyChallenge,
+  type LeaderboardMode,
+  loadLocalClubRecords,
+  type LocalClubRecords,
+  queuePendingClubScore,
+  saveLocalClubRecords,
+  signInClubWithGoogle,
+  signOutClub,
+  submitClubScore,
+  type SubmitClubScoreInput,
+  subscribeClubAuth,
+} from './sim/leaderboard';
+import {
+  type IncomingChallenge,
+  parseChallengeFromUrl,
+  shareResultCard,
+} from './sim/shareCard';
+import {
   buildInitialWeatherMap,
   fetchAllSpotsLiveWeather,
   pickBestWindSpot,
@@ -73,9 +108,23 @@ import type {
 
 const PROFILE_STORAGE_KEY = 'ventlibre_vr_profile_v3';
 const CHRONO_STORAGE_KEY = 'cvbm_chrono_records_v1';
+const SPLITS_STORAGE_KEY = 'cvbm_best_splits_v1';
 const PANORAMA_STORAGE_KEY = 'cvbm_spot_panoramas_v1';
 const UI_MODE_STORAGE_KEY = 'cvbm_ui_mode_v1';
 const PILOT_NAME_STORAGE_KEY = 'cvbm_pilot_name_v1';
+
+type BestSplitsMap = Record<string, number[]>;
+
+function loadSavedBestSplits(): BestSplitsMap {
+  try {
+    const raw = window.localStorage.getItem(SPLITS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as BestSplitsMap;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 function loadSavedPilotName(): string {
   try {
@@ -204,19 +253,66 @@ export function App(): React.ReactElement {
   const courseModeRef = useRef<QuickCourseMode>('test_2');
   const activeMarkIdxRef = useRef<number>(1);
   const chronoRecordsRef = useRef<ChronoRecordsMap>(loadSavedChronoRecords());
+  const bestSplitsRef = useRef<BestSplitsMap>(loadSavedBestSplits());
+  const currentRunSplitsRef = useRef<number[]>([]);
   const peakRaceSpeedRef = useRef<number>(0);
   const prevSoloRacePhaseRef = useRef<string>('idle');
+  const lastCountdownNumRef = useRef<number>(0);
   const freeLapStartMsRef = useRef<number>(0);
   const freeLapPeakKmhRef = useRef<number>(0);
   const freeLapCountRef = useRef<number>(0);
   const flashTimerRef = useRef<number | null>(null);
   const flashSeqRef = useRef<number>(0);
+  const userManuallyMutedRef = useRef<boolean>(false);
+
+  // Club Leaderboard, Daily Challenge, Speed 30s, Two-Wheel Balance & Share state
+  const [dailyChallenge] = useState(() => getDailyChallenge());
+  const [incomingChallenge, setIncomingChallenge] = useState<IncomingChallenge | null>(() =>
+    parseChallengeFromUrl(),
+  );
+  const [clubUser, setClubUser] = useState<User | null>(null);
+  const clubUserRef = useRef<User | null>(null);
+  const [clubAuthBusy, setClubAuthBusy] = useState<boolean>(false);
+  const [clubAuthError, setClubAuthError] = useState<string | null>(null);
+  const [clubPublishStatus, setClubPublishStatus] = useState<string | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [leaderboardOpen, setLeaderboardOpen] = useState<boolean>(false);
+  const [leaderboardTab, setLeaderboardTab] = useState<LeaderboardMode>('daily');
+  const [leaderboardLapsOverride, setLeaderboardLapsOverride] = useState<number | null>(null);
+  const [localClubRecords, setLocalClubRecords] = useState<LocalClubRecords>(() =>
+    loadLocalClubRecords(),
+  );
+  const localClubRecordsRef = useRef<LocalClubRecords>(localClubRecords);
+  const [isDailyChallengeRun, setIsDailyChallengeRun] = useState<boolean>(false);
+  const isDailyChallengeRunRef = useRef<boolean>(false);
+  const pendingClubSubmitRef = useRef<SubmitClubScoreInput | null>(null);
+
+  // Speed Run 30s state & refs
+  const [speedRunLive, setSpeedRunLive] = useState<SpeedRunLiveState>({
+    active: false,
+    remainingSec: 30,
+    peakSpeedKmh: 0,
+  });
+  const [speedRunFinish, setSpeedRunFinish] = useState<SpeedRunFinishSummary | null>(null);
+  const speedRunActiveRef = useRef<boolean>(false);
+  const speedRunEndMsRef = useRef<number>(0);
+  const speedRunPeakRef = useRef<number>(0);
+  const speedRunLastBeepSecRef = useRef<number>(0);
+  const speedRunLastUiMsRef = useRef<number>(0);
+
+  // Two-Wheel Balance streak state & refs
+  const [twoWheelActiveSec, setTwoWheelActiveSec] = useState<number>(0);
+  const twoWheelStartMsRef = useRef<number>(0);
+  const twoWheelStreakRef = useRef<number>(0);
+  const twoWheelLastUiMsRef = useRef<number>(0);
 
   const [showWelcome, setShowWelcome] = useState<boolean>(true);
   const [customization, setCustomization] = useState<YachtCustomization>(() =>
     loadSavedCustomization(),
   );
+  const customizationRef = useRef<YachtCustomization>(customization);
   const [activeSpotId, setActiveSpotId] = useState<SpotId>('lestrevet');
+  const activeSpotIdRef = useRef<SpotId>(activeSpotId);
   const [weatherMap, setWeatherMap] = useState<Record<SpotId, SpotLiveWeather>>(() =>
     buildInitialWeatherMap(),
   );
@@ -225,7 +321,7 @@ export function App(): React.ReactElement {
   const [autoSandBySpot, setAutoSandBySpot] = useState<boolean>(true);
   const [usingTestBreeze, setUsingTestBreeze] = useState<boolean>(false);
   const [courseMode, setCourseMode] = useState<QuickCourseMode>('test_2');
-  const [chronoEnabled, setChronoEnabled] = useState<boolean>(false);
+  const [chronoEnabled, setChronoEnabled] = useState<boolean>(true);
   const [chronoLaps, setChronoLaps] = useState<number>(2);
   const [chronoRecords, setChronoRecords] = useState<ChronoRecordsMap>(
     () => chronoRecordsRef.current,
@@ -276,6 +372,7 @@ export function App(): React.ReactElement {
 
   // Multiplayer Race Mode state
   const [pilotName, setPilotName] = useState<string>(() => loadSavedPilotName());
+  const pilotNameRef = useRef<string>(pilotName);
   const [initialInviteCode] = useState<string>(() => getInviteCodeFromUrl());
   const [raceLobbyOpen, setRaceLobbyOpen] = useState<boolean>(() => getInviteCodeFromUrl().length >= 3);
   const [mpRoom, setMpRoom] = useState<RaceRoomSnapshot | null>(null);
@@ -295,6 +392,145 @@ export function App(): React.ReactElement {
   const gyroRef = useRef<MobileGyroController | null>(null);
   const uiModeRef = useRef<AppUiMode>(uiMode);
   const mobileControlModeRef = useRef<MobileControlMode>(mobileControlMode);
+
+  useEffect(() => {
+    pilotNameRef.current = pilotName;
+  }, [pilotName]);
+
+  useEffect(() => {
+    customizationRef.current = customization;
+  }, [customization]);
+
+  useEffect(() => {
+    activeSpotIdRef.current = activeSpotId;
+  }, [activeSpotId]);
+
+  useEffect(() => {
+    localClubRecordsRef.current = localClubRecords;
+  }, [localClubRecords]);
+
+  useEffect(() => {
+    isDailyChallengeRunRef.current = isDailyChallengeRun;
+  }, [isDailyChallengeRun]);
+
+  // Subscribe to Firebase Club Auth state & automatically flush any queued scores on login!
+  useEffect(() => {
+    const unsub = subscribeClubAuth((user) => {
+      clubUserRef.current = user;
+      setClubUser(user);
+      let resolvedName = pilotNameRef.current;
+      if (user?.displayName && resolvedName === 'Pilote CVBM') {
+        const clean = sanitizePilotName(user.displayName.split(' ')[0] || user.displayName);
+        resolvedName = clean;
+        setPilotName(clean);
+      }
+      if (user && user.emailVerified) {
+        void flushPendingClubScores(resolvedName).then((res) => {
+          if (res.publishedCount > 0) {
+            const rankPart =
+              res.lastRank !== null && res.lastTotal > 0
+                ? ` · #${res.lastRank}/${res.lastTotal} au club !`
+                : ' !';
+            setClubPublishStatus(`Publié automatiquement${rankPart}`);
+          }
+        });
+      }
+    });
+    return unsub;
+  }, []);
+
+  const ensureAudioReadyOnGesture = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.unlock();
+    if (!userManuallyMutedRef.current) {
+      audio.setMuted(false);
+      setSoundEnabled(true);
+    }
+  }, []);
+
+  const publishScoreToClub = useCallback(async (input: SubmitClubScoreInput) => {
+    pendingClubSubmitRef.current = input;
+    const user = clubUserRef.current;
+    if (!user || !user.emailVerified) {
+      queuePendingClubScore(input);
+      setClubPublishStatus(null);
+      return;
+    }
+    try {
+      setClubPublishStatus('Publication automatique…');
+      const res = await submitClubScore(input);
+      if (res.saved) {
+        pendingClubSubmitRef.current = null;
+        const rankSuffix =
+          res.rank !== null && res.total > 0 ? ` · #${res.rank}/${res.total} au club !` : ' !';
+        setClubPublishStatus(
+          res.improved
+            ? `Publié automatiquement${rankSuffix}`
+            : `Ton record club reste meilleur${rankSuffix}`,
+        );
+      }
+    } catch {
+      setClubPublishStatus('Erreur réseau — réessaie depuis le classement.');
+    }
+  }, []);
+
+  const handleSignInGoogle = useCallback(
+    async (publishPending = false) => {
+      setClubAuthBusy(true);
+      setClubAuthError(null);
+      try {
+        const user = await signInClubWithGoogle();
+        clubUserRef.current = user;
+        setClubUser(user);
+        const resolvedName =
+          pilotNameRef.current !== 'Pilote CVBM'
+            ? pilotNameRef.current
+            : sanitizePilotName(user.displayName?.split(' ')[0] || 'Pilote CVBM');
+        if (pilotNameRef.current === 'Pilote CVBM') {
+          setPilotName(resolvedName);
+        }
+
+        const flushed = await flushPendingClubScores(resolvedName);
+        if (flushed.publishedCount > 0) {
+          pendingClubSubmitRef.current = null;
+          const rankSuffix =
+            flushed.lastRank !== null && flushed.lastTotal > 0
+              ? ` · #${flushed.lastRank}/${flushed.lastTotal} au club !`
+              : ' !';
+          setClubPublishStatus(`Publié automatiquement${rankSuffix}`);
+        } else if (publishPending && pendingClubSubmitRef.current) {
+          const pending = pendingClubSubmitRef.current;
+          await publishScoreToClub({
+            ...pending,
+            pilotName: resolvedName,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('popup-blocked')) {
+          setClubAuthError('Pop-up bloquée : autorise les fenêtres pop-up pour te connecter.');
+        } else if (!msg.includes('popup-closed-by-user')) {
+          setClubAuthError('Connexion Google annulée ou bloquée par le navigateur.');
+        }
+      } finally {
+        setClubAuthBusy(false);
+      }
+    },
+    [publishScoreToClub],
+  );
+
+  const handleSignOutGoogle = useCallback(async () => {
+    setClubAuthBusy(true);
+    try {
+      await signOutClub();
+      clubUserRef.current = null;
+      setClubUser(null);
+      setClubPublishStatus(null);
+    } finally {
+      setClubAuthBusy(false);
+    }
+  }, []);
 
   useEffect(() => {
     uiModeRef.current = uiMode;
@@ -520,19 +756,40 @@ export function App(): React.ReactElement {
         setActiveMarkIdx(s.race.nextMarkIndex);
         sceneRef.current?.syncCourseMarks(marks, s.race.nextMarkIndex);
 
+        const activeCourse = courseModeRef.current;
+        const recKey = `${activeCourse}_${s.race.totalLaps}`;
+
+        // Compute split delta vs saved personal best splits
+        const splitIdx = currentRunSplitsRef.current.length;
+        const elapsed = s.race.elapsedSec;
+        currentRunSplitsRef.current.push(elapsed);
+        const refSplits = bestSplitsRef.current[recKey];
+        const refSplitSec = refSplits && splitIdx < refSplits.length ? refSplits[splitIdx] : null;
+        const splitDelta = refSplitSec !== null ? elapsed - refSplitSec : null;
+        const ahead = splitDelta !== null ? splitDelta <= 0 : null;
+        const deltaStr =
+          splitDelta !== null
+            ? `${splitDelta <= 0 ? '-' : '+'}${Math.abs(splitDelta).toFixed(1)}s`
+            : null;
+
         if (raceFinished) {
+          const medal = computeChronoMedal(activeCourse, s.race.totalLaps, s.race.elapsedSec);
+          audioRef.current?.playFinishFanfare(medal);
+          vibrateFinish(medal !== 'none');
+
           if (mpRoomRef.current && mpClientRef.current) {
             mpClientRef.current.reportFinish(s.race.elapsedSec);
           }
+
           if (record) {
-            const recKey = `${record.courseId}_${s.race.totalLaps}`;
-            const prev = chronoRecordsRef.current[recKey];
+            const finalRecKey = `${record.courseId}_${s.race.totalLaps}`;
+            const prev = chronoRecordsRef.current[finalRecKey];
             const beatRecord = !prev || record.timeSec < prev.timeSec;
             setIsNewBestChrono(beatRecord);
             if (beatRecord) {
               const updated: ChronoRecordsMap = {
                 ...chronoRecordsRef.current,
-                [recKey]: record,
+                [finalRecKey]: record,
               };
               chronoRecordsRef.current = updated;
               setChronoRecords(updated);
@@ -541,22 +798,99 @@ export function App(): React.ReactElement {
               } catch {
                 // ignore quota errors
               }
+              const updatedSplits: BestSplitsMap = {
+                ...bestSplitsRef.current,
+                [finalRecKey]: [...currentRunSplitsRef.current],
+              };
+              bestSplitsRef.current = updatedSplits;
+              try {
+                window.localStorage.setItem(SPLITS_STORAGE_KEY, JSON.stringify(updatedSplits));
+              } catch {
+                // ignore quota errors
+              }
+            }
+
+            // Update local Daily Challenge record if this was a Daily Challenge run
+            const isDaily = isDailyChallengeRunRef.current;
+            if (isDaily) {
+              const cur = localClubRecordsRef.current;
+              const prevDaily = cur.dailyBestByKey[dailyChallenge.dayKey];
+              if (!prevDaily || record.timeSec < prevDaily.timeSec) {
+                const nextRecords: LocalClubRecords = {
+                  ...cur,
+                  dailyBestByKey: {
+                    ...cur.dailyBestByKey,
+                    [dailyChallenge.dayKey]: {
+                      timeSec: record.timeSec,
+                      peakSpeedKmh: peakRaceSpeedRef.current,
+                      medal,
+                    },
+                  },
+                };
+                localClubRecordsRef.current = nextRecords;
+                setLocalClubRecords(nextRecords);
+                saveLocalClubRecords(nextRecords);
+              }
+            }
+
+            // Auto-publish to Club Leaderboard (if Daily Challenge, publish to BOTH Daily + Course!)
+            const cust = customizationRef.current;
+            const coursePayload: SubmitClubScoreInput = {
+              pilotName: pilotNameRef.current,
+              sailNumber: cust.sailNumber,
+              hullColor: cust.hullColor,
+              categoryKey: finalRecKey,
+              mode: 'chrono',
+              courseId: activeCourse,
+              laps: s.race.totalLaps,
+              timeSec: record.timeSec,
+              peakSpeedKmh: peakRaceSpeedRef.current,
+              twoWheelSec: 0,
+              medal,
+              spotId: activeSpotIdRef.current,
+              windKts: s.wind.speedKts,
+              dayKey: dailyChallenge.dayKey,
+            };
+            if (isDaily) {
+              const dailyPayload: SubmitClubScoreInput = {
+                ...coursePayload,
+                categoryKey: dailyChallenge.categoryKey,
+                mode: 'daily',
+              };
+              void publishScoreToClub(dailyPayload);
+              if (clubUserRef.current?.emailVerified) {
+                void submitClubScore(coursePayload).catch(() => {});
+              } else {
+                queuePendingClubScore(coursePayload);
+              }
+            } else {
+              void publishScoreToClub(coursePayload);
             }
           }
         } else if (lapCompleted) {
+          audioRef.current?.playSplitChime(ahead);
+          vibrateBuoy(ahead);
           const isFinalLap = s.race.currentLap === s.race.totalLaps && s.race.totalLaps > 1;
           triggerMilestoneFlash(
-            isFinalLap ? 'DERNIER TOUR !' : `TOUR ${s.race.currentLap}/${s.race.totalLaps}`,
-            isFinalLap ? 'Dernière boucle avant l’arrivée' : 'Cap sur la prochaine bouée',
-            isFinalLap ? 'amber' : 'emerald',
+            isFinalLap
+              ? 'DERNIER TOUR !'
+              : `TOUR ${s.race.currentLap}/${s.race.totalLaps}${deltaStr ? ` · ${deltaStr}` : ''}`,
+            isFinalLap
+              ? deltaStr
+                ? `Écart record : ${deltaStr}`
+                : 'Dernière boucle avant l’arrivée'
+              : 'Cap sur la prochaine bouée',
+            isFinalLap ? 'amber' : ahead === false ? 'amber' : 'emerald',
             1800,
           );
         } else {
+          audioRef.current?.playSplitChime(ahead);
+          vibrateBuoy(ahead);
           const nextMark = marks[s.race.nextMarkIndex];
           triggerMilestoneFlash(
-            'BOUÉE VALIDÉE',
+            deltaStr ? `BOUÉE · ${deltaStr}` : 'BOUÉE VALIDÉE',
             nextMark ? `Cap sur ${nextMark.label}` : undefined,
-            'sky',
+            ahead === true ? 'emerald' : ahead === false ? 'amber' : 'sky',
             1350,
           );
         }
@@ -639,19 +973,165 @@ export function App(): React.ReactElement {
           }
         }
 
+        // Countdown 3-2-1 audio + Android haptic ticks
+        if (t.race.phase === 'countdown') {
+          const n = Math.max(1, Math.ceil(t.race.countdownSec));
+          if (n !== lastCountdownNumRef.current) {
+            lastCountdownNumRef.current = n;
+            audioRef.current?.playCountdownBeep(false);
+            vibrateCountdownTick();
+          }
+        } else {
+          lastCountdownNumRef.current = 0;
+        }
+
         // Solo timed race countdown -> running flash ("TOP DÉPART !")
         if (
           prevSoloRacePhaseRef.current === 'countdown' &&
-          t.race.phase === 'running' &&
-          !mpRoomRef.current
+          t.race.phase === 'running'
         ) {
-          triggerMilestoneFlash('TOP DÉPART !', 'C’est parti !', 'emerald', 1300);
+          audioRef.current?.playCountdownBeep(true);
+          vibrateGo();
+          if (!mpRoomRef.current) {
+            triggerMilestoneFlash('TOP DÉPART !', 'C’est parti !', 'emerald', 1300);
+          }
         }
         prevSoloRacePhaseRef.current = t.race.phase;
 
+        // Speed Run 30s live countdown & finish detection
+        if (speedRunActiveRef.current && !showWelcomeRef.current) {
+          const nowMs = performance.now();
+          const remSec = Math.max(0, (speedRunEndMsRef.current - nowMs) / 1000);
+          if (t.speedKmh > speedRunPeakRef.current) {
+            speedRunPeakRef.current = t.speedKmh;
+          }
+          if (remSec <= 3 && remSec > 0) {
+            const tick = Math.ceil(remSec);
+            if (tick !== speedRunLastBeepSecRef.current) {
+              speedRunLastBeepSecRef.current = tick;
+              audioRef.current?.playCountdownBeep(false);
+              vibrateCountdownTick();
+            }
+          }
+          if (remSec <= 0) {
+            speedRunActiveRef.current = false;
+            const finalPeak = Number(speedRunPeakRef.current.toFixed(1));
+            const curRecs = localClubRecordsRef.current;
+            const beatBest = finalPeak > curRecs.bestSpeed30Kmh;
+            const bestSpeedKmh = beatBest ? finalPeak : curRecs.bestSpeed30Kmh;
+            if (beatBest) {
+              const nextRecs: LocalClubRecords = { ...curRecs, bestSpeed30Kmh: finalPeak };
+              localClubRecordsRef.current = nextRecs;
+              setLocalClubRecords(nextRecs);
+              saveLocalClubRecords(nextRecs);
+            }
+            const medal = computeSpeed30Medal(finalPeak);
+            audioRef.current?.playFinishFanfare(medal);
+            vibrateFinish(medal !== 'none');
+            setSpeedRunLive({ active: false, remainingSec: 0, peakSpeedKmh: finalPeak });
+            setSpeedRunFinish({
+              peakSpeedKmh: finalPeak,
+              isNewBest: beatBest,
+              bestSpeedKmh,
+              windKts: t.trueWindKts,
+            });
+            const cust = customizationRef.current;
+            void publishScoreToClub({
+              pilotName: pilotNameRef.current,
+              sailNumber: cust.sailNumber,
+              hullColor: cust.hullColor,
+              categoryKey: 'speed30',
+              mode: 'speed30',
+              courseId: 'free',
+              laps: 1,
+              timeSec: 30,
+              peakSpeedKmh: finalPeak,
+              twoWheelSec: 0,
+              medal,
+              spotId: activeSpotIdRef.current,
+              windKts: t.trueWindKts,
+              dayKey: dailyChallenge.dayKey,
+            });
+          } else if (nowMs - speedRunLastUiMsRef.current >= 90) {
+            speedRunLastUiMsRef.current = nowMs;
+            setSpeedRunLive({
+              active: true,
+              remainingSec: remSec,
+              peakSpeedKmh: speedRunPeakRef.current,
+            });
+          }
+        }
+
+        // Ephemeral 2-Wheel Balance streak detector (zero HUD clutter when all 3 wheels are down!)
+        if (!showWelcomeRef.current && t.race.phase !== 'countdown') {
+          const nowMs = performance.now();
+          const onTwoWheels = !t.capsized && Math.abs(t.heelDeg) >= 8 && t.speedKmh >= 8;
+          if (onTwoWheels) {
+            if (twoWheelStartMsRef.current === 0) {
+              twoWheelStartMsRef.current = nowMs;
+            }
+            const streak = (nowMs - twoWheelStartMsRef.current) / 1000;
+            twoWheelStreakRef.current = streak;
+            if (nowMs - twoWheelLastUiMsRef.current >= 90) {
+              twoWheelLastUiMsRef.current = nowMs;
+              setTwoWheelActiveSec(streak);
+            }
+          } else if (twoWheelStartMsRef.current > 0) {
+            const finishedStreak = Number(twoWheelStreakRef.current.toFixed(1));
+            twoWheelStartMsRef.current = 0;
+            twoWheelStreakRef.current = 0;
+            setTwoWheelActiveSec(0);
+
+            // Celebrate clean touchdown (no capsize!) when beating personal record >= 2.0s
+            if (!t.capsized && finishedStreak >= 2.0) {
+              const curRecs = localClubRecordsRef.current;
+              if (finishedStreak > curRecs.bestTwoWheelSec) {
+                const nextRecs: LocalClubRecords = {
+                  ...curRecs,
+                  bestTwoWheelSec: finishedStreak,
+                };
+                localClubRecordsRef.current = nextRecs;
+                setLocalClubRecords(nextRecs);
+                saveLocalClubRecords(nextRecs);
+                audioRef.current?.playTwoWheelRecord();
+                vibrateTwoWheelRecord();
+                triggerMilestoneFlash(
+                  `2 ROUES · ${finishedStreak.toFixed(1)}s !`,
+                  'Nouveau record d’équilibre',
+                  'amber',
+                  1900,
+                );
+                const cust = customizationRef.current;
+                const twMedal = computeTwoWheelMedal(finishedStreak);
+                void publishScoreToClub({
+                  pilotName: pilotNameRef.current,
+                  sailNumber: cust.sailNumber,
+                  hullColor: cust.hullColor,
+                  categoryKey: 'twowheel',
+                  mode: 'twowheel',
+                  courseId: courseModeRef.current,
+                  laps: 0,
+                  timeSec: 0,
+                  peakSpeedKmh: t.speedKmh,
+                  twoWheelSec: finishedStreak,
+                  medal: twMedal,
+                  spotId: activeSpotIdRef.current,
+                  windKts: t.trueWindKts,
+                  dayKey: dailyChallenge.dayKey,
+                });
+              }
+            }
+          }
+        }
+
         // In non-chrono free buoy sailing, advance active buoy highlight automatically + celebrate completed loop!
         const mode = courseModeRef.current;
-        if (mode !== 'free' && t.race.phase === 'idle' && !showWelcomeRef.current) {
+        if (
+          mode !== 'free' &&
+          t.race.phase === 'idle' &&
+          !showWelcomeRef.current &&
+          !speedRunActiveRef.current
+        ) {
           if (t.speedKmh > freeLapPeakKmhRef.current) {
             freeLapPeakKmhRef.current = t.speedKmh;
           }
@@ -666,6 +1146,8 @@ export function App(): React.ReactElement {
 
             if (idx === 0) {
               // Completed a full loop back across the Start/Finish buoy!
+              audioRef.current?.playFinishFanfare('bronze');
+              vibrateFinish(true);
               const nowMs = performance.now();
               const lapSec =
                 freeLapStartMsRef.current > 0
@@ -680,9 +1162,34 @@ export function App(): React.ReactElement {
                 lapTimeSec: lapSec,
                 peakSpeedKmh: freeLapPeakKmhRef.current,
               });
+
+              // Also auto-publish completed free buoy loops as 1-lap chrono so EVERY course publishes automatically!
+              if (lapSec >= 5) {
+                const cust = customizationRef.current;
+                const freeMedal = computeChronoMedal(mode, 1, lapSec);
+                void publishScoreToClub({
+                  pilotName: pilotNameRef.current,
+                  sailNumber: cust.sailNumber,
+                  hullColor: cust.hullColor,
+                  categoryKey: `${mode}_1`,
+                  mode: 'chrono',
+                  courseId: mode,
+                  laps: 1,
+                  timeSec: lapSec,
+                  peakSpeedKmh: freeLapPeakKmhRef.current,
+                  twoWheelSec: 0,
+                  medal: freeMedal,
+                  spotId: activeSpotIdRef.current,
+                  windKts: t.trueWindKts,
+                  dayKey: dailyChallenge.dayKey,
+                });
+              }
+
               freeLapStartMsRef.current = nowMs;
               freeLapPeakKmhRef.current = t.speedKmh;
             } else {
+              audioRef.current?.playSplitChime(null);
+              vibrateBuoy(null);
               const nextMark = marks[nextIdx];
               triggerMilestoneFlash(
                 'BOUÉE VALIDÉE',
@@ -936,12 +1443,23 @@ export function App(): React.ReactElement {
   }, []);
 
   const handleStartChrono = useCallback(
-    (targetMode?: QuickCourseMode, lapsCount?: number) => {
+    (targetMode?: QuickCourseMode, lapsCount?: number, dailyMode = false) => {
       const sim = simRef.current;
       if (!sim) return;
-      const resolvedMode = targetMode ?? (courseModeRef.current === 'free' ? 'banane' : courseModeRef.current);
+      const resolvedMode =
+        targetMode ?? (courseModeRef.current === 'free' ? 'banane' : courseModeRef.current);
       if (resolvedMode === 'free') return;
       const laps = lapsCount ?? chronoLaps;
+
+      // Stop any running Speed Run 30s
+      speedRunActiveRef.current = false;
+      setSpeedRunLive({ active: false, remainingSec: 30, peakSpeedKmh: 0 });
+      setSpeedRunFinish(null);
+      setShareFeedback(null);
+      setClubPublishStatus(null);
+      setIsDailyChallengeRun(dailyMode);
+      isDailyChallengeRunRef.current = dailyMode;
+      currentRunSplitsRef.current = [];
 
       const recKey = `${resolvedMode}_${laps}`;
       const saved = chronoRecordsRef.current[recKey];
@@ -966,11 +1484,28 @@ export function App(): React.ReactElement {
     simRef.current?.stopRace();
     setIsNewBestChrono(false);
     setFreeLapFinish(null);
+    setIsDailyChallengeRun(false);
+    isDailyChallengeRunRef.current = false;
+    setShareFeedback(null);
+    setClubPublishStatus(null);
+  }, []);
+
+  const handleStopSpeedRun = useCallback(() => {
+    speedRunActiveRef.current = false;
+    setSpeedRunLive({ active: false, remainingSec: 30, peakSpeedKmh: 0 });
+    setSpeedRunFinish(null);
+    setShareFeedback(null);
+    setClubPublishStatus(null);
   }, []);
 
   const handleSelectCourseMode = useCallback((mode: QuickCourseMode) => {
     setCourseMode(mode);
+    setIsDailyChallengeRun(false);
+    isDailyChallengeRunRef.current = false;
     setFreeLapFinish(null);
+    setSpeedRunFinish(null);
+    speedRunActiveRef.current = false;
+    setSpeedRunLive({ active: false, remainingSec: 30, peakSpeedKmh: 0 });
     freeLapStartMsRef.current = performance.now();
     freeLapPeakKmhRef.current = 0;
     freeLapCountRef.current = 0;
@@ -979,9 +1514,27 @@ export function App(): React.ReactElement {
     }
   }, []);
 
+  const activateDrivingSession = useCallback(() => {
+    // CRITICAL FOR iOS SAFARI: Request gyroscope permission FIRST in the click gesture,
+    // then arm Audio & Screen Wake Lock so iOS never drops the sensor prompt.
+    if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
+      handleActivateGyro();
+    } else {
+      wakeLockRef.current?.setWanted(true, 150);
+    }
+    ensureAudioReadyOnGesture();
+    setShowWelcome(false);
+    setLeaderboardOpen(false);
+    setActivePanel('play');
+    setCameraMode(startCamera);
+  }, [ensureAudioReadyOnGesture, handleActivateGyro, startCamera]);
+
   const handleStartSailing = useCallback(() => {
     const sim = simRef.current;
     setFreeLapFinish(null);
+    setSpeedRunFinish(null);
+    speedRunActiveRef.current = false;
+    setSpeedRunLive({ active: false, remainingSec: 30, peakSpeedKmh: 0 });
     freeLapStartMsRef.current = performance.now();
     freeLapPeakKmhRef.current = 0;
     freeLapCountRef.current = 0;
@@ -989,7 +1542,7 @@ export function App(): React.ReactElement {
       sim.paused = false;
       sim.assistSheet = assistSheet;
       if (courseModeRef.current !== 'free' && chronoEnabled) {
-        handleStartChrono(courseModeRef.current, chronoLaps);
+        handleStartChrono(courseModeRef.current, chronoLaps, false);
       } else {
         sim.stopRace();
         const preset = COURSE_PRESETS.find((c) => c.id === courseModeRef.current);
@@ -1003,22 +1556,176 @@ export function App(): React.ReactElement {
         }
       }
     }
-    // CRITICAL FOR iOS SAFARI: Request gyroscope permission FIRST in the click gesture,
-    // then arm Screen Wake Lock slightly after so iOS doesn't drop the permission prompt.
-    if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
-      handleActivateGyro();
-    } else {
-      wakeLockRef.current?.setWanted(true, 150);
+    activateDrivingSession();
+  }, [activateDrivingSession, assistSheet, chronoEnabled, chronoLaps, handleStartChrono]);
+
+  const handleStartDailyChallenge = useCallback(() => {
+    const sim = simRef.current;
+    setCourseMode(dailyChallenge.courseId);
+    courseModeRef.current = dailyChallenge.courseId;
+    setChronoLaps(dailyChallenge.laps);
+    setChronoEnabled(true);
+    if (sim) {
+      sim.paused = false;
+      sim.assistSheet = assistSheet;
     }
-    setShowWelcome(false);
-    setActivePanel('play');
-    setCameraMode(startCamera);
-  }, [assistSheet, chronoEnabled, chronoLaps, handleActivateGyro, handleStartChrono, startCamera]);
+    handleStartChrono(dailyChallenge.courseId, dailyChallenge.laps, true);
+    activateDrivingSession();
+  }, [activateDrivingSession, assistSheet, dailyChallenge, handleStartChrono]);
+
+  const handleStartSpeedRun30 = useCallback(() => {
+    const sim = simRef.current;
+    setCourseMode('free');
+    courseModeRef.current = 'free';
+    setIsDailyChallengeRun(false);
+    isDailyChallengeRunRef.current = false;
+    setFreeLapFinish(null);
+    setSpeedRunFinish(null);
+    setShareFeedback(null);
+    setClubPublishStatus(null);
+    if (sim) {
+      sim.stopRace();
+      sim.paused = false;
+      sim.assistSheet = assistSheet;
+      sim.resetForCurrentWind(true);
+    }
+    sceneRef.current?.syncCourseMarks([], 0);
+    speedRunPeakRef.current = 0;
+    speedRunLastBeepSecRef.current = 0;
+    speedRunEndMsRef.current = performance.now() + 30_000;
+    speedRunActiveRef.current = true;
+    setSpeedRunLive({ active: true, remainingSec: 30, peakSpeedKmh: 0 });
+    activateDrivingSession();
+    audioRef.current?.playCountdownBeep(true);
+    vibrateGo();
+    triggerMilestoneFlash('VITESSE 30s !', 'Cherche les risées et pousse à fond !', 'emerald', 1500);
+  }, [activateDrivingSession, assistSheet, triggerMilestoneFlash]);
+
+  const handleLaunchCourseFromLeaderboard = useCallback(
+    (targetCourse: Exclude<QuickCourseMode, 'free'>, laps: number) => {
+      const sim = simRef.current;
+      setCourseMode(targetCourse);
+      courseModeRef.current = targetCourse;
+      setChronoLaps(laps);
+      setChronoEnabled(true);
+      if (sim) {
+        sim.paused = false;
+        sim.assistSheet = assistSheet;
+      }
+      handleStartChrono(targetCourse, laps, false);
+      activateDrivingSession();
+    },
+    [activateDrivingSession, assistSheet, handleStartChrono],
+  );
+
+  const handleAcceptIncomingChallenge = useCallback(() => {
+    const ch = incomingChallenge;
+    if (!ch) return;
+    const sim = simRef.current;
+    if (sim && ch.windKts) {
+      sim.wind.speedKts = ch.windKts;
+    }
+    setIncomingChallenge(null);
+    if (ch.kind === 'speed30') {
+      handleStartSpeedRun30();
+      return;
+    }
+    const targetCourse = ch.courseId === 'free' ? 'test_3' : ch.courseId;
+    setCourseMode(targetCourse);
+    courseModeRef.current = targetCourse;
+    setChronoLaps(ch.laps);
+    setChronoEnabled(true);
+    if (sim) {
+      sim.paused = false;
+      sim.assistSheet = assistSheet;
+    }
+    handleStartChrono(targetCourse, ch.laps, false);
+    activateDrivingSession();
+  }, [
+    activateDrivingSession,
+    assistSheet,
+    handleStartChrono,
+    handleStartSpeedRun30,
+    incomingChallenge,
+  ]);
+
+  const handleShareResult = useCallback(
+    async (kind: 'chrono' | 'speed30') => {
+      const activeSpotName = SPOT_BY_ID[activeSpotIdRef.current]?.name ?? 'Lestrevet';
+      const cust = customizationRef.current;
+      const windNow = simRef.current?.wind.speedKts ?? 14;
+
+      if (kind === 'speed30' && speedRunFinish) {
+        const medal = computeSpeed30Medal(speedRunFinish.peakSpeedKmh);
+        const res = await shareResultCard({
+          kind: 'speed30',
+          title: 'Chasse à la Vitesse 30s',
+          subtitle: 'Record de pointe sur la plage',
+          pilotName: pilotNameRef.current,
+          sailNumber: cust.sailNumber,
+          hullColor: cust.hullColor,
+          spotName: activeSpotName,
+          windKts: speedRunFinish.windKts,
+          heroValue: `${speedRunFinish.peakSpeedKmh.toFixed(1)} km/h`,
+          heroLabel: 'Vitesse de pointe',
+          secondaryValue: `${speedRunFinish.bestSpeedKmh.toFixed(1)} km/h`,
+          secondaryLabel: 'Record perso',
+          medal,
+          courseId: 'free',
+          laps: 1,
+          peakSpeedKmh: speedRunFinish.peakSpeedKmh,
+        });
+        if (res.message) setShareFeedback(res.message);
+        return;
+      }
+
+      if (telemetry && telemetry.race.phase === 'finished') {
+        const elapsed = telemetry.race.elapsedSec;
+        const laps = telemetry.race.totalLaps;
+        const cMode = courseModeRef.current;
+        const medal = computeChronoMedal(cMode, laps, elapsed);
+        const res = await shareResultCard({
+          kind: isDailyChallengeRunRef.current ? 'daily' : 'chrono',
+          title: isDailyChallengeRunRef.current
+            ? `Défi du Jour · ${getCourseDisplayName(cMode)}`
+            : getCourseDisplayName(cMode),
+          subtitle: `${laps} ${laps > 1 ? 'tours' : 'tour'} · Chrono officiel`,
+          pilotName: pilotNameRef.current,
+          sailNumber: cust.sailNumber,
+          hullColor: cust.hullColor,
+          spotName: activeSpotName,
+          windKts: windNow,
+          heroValue: formatChrono(elapsed),
+          heroLabel: 'Temps final',
+          secondaryValue: `${Math.round(peakRaceSpeedRef.current)} km/h`,
+          secondaryLabel: 'Pointe',
+          medal,
+          courseId: cMode,
+          laps,
+          timeSec: elapsed,
+          peakSpeedKmh: peakRaceSpeedRef.current,
+        });
+        if (res.message) setShareFeedback(res.message);
+      }
+    },
+    [speedRunFinish, telemetry],
+  );
+
+  const handleOpenLeaderboard = useCallback((tab: LeaderboardMode = 'daily') => {
+    setLeaderboardTab(tab);
+    setLeaderboardOpen(true);
+  }, []);
 
   const handleOpenWelcome = useCallback(() => {
     const sim = simRef.current;
+    speedRunActiveRef.current = false;
+    setSpeedRunLive({ active: false, remainingSec: 30, peakSpeedKmh: 0 });
+    setSpeedRunFinish(null);
     setFreeLapFinish(null);
     setMilestoneFlash(null);
+    setTwoWheelActiveSec(0);
+    twoWheelStartMsRef.current = 0;
+    twoWheelStreakRef.current = 0;
     if (sim) {
       sim.stopRace();
       sim.paused = true;
@@ -1143,6 +1850,7 @@ export function App(): React.ReactElement {
   const handleToggleSound = useCallback(() => {
     setSoundEnabled((prev) => {
       const next = !prev;
+      userManuallyMutedRef.current = !next;
       if (next) {
         audioRef.current?.unlock();
       }
@@ -1422,6 +2130,21 @@ export function App(): React.ReactElement {
           onSelectCourseMode={handleSelectCourseMode}
           onStartSailing={handleStartSailing}
           onOpenMultiplayerRace={() => setRaceLobbyOpen(true)}
+          dailyChallenge={dailyChallenge}
+          incomingChallenge={incomingChallenge}
+          pilotName={pilotName}
+          clubSignedIn={Boolean(clubUser && clubUser.emailVerified)}
+          clubAuthBusy={clubAuthBusy}
+          clubAuthError={clubAuthError}
+          onChangePilotName={setPilotName}
+          onSignInGoogle={() => void handleSignInGoogle(true)}
+          onStartDailyChallenge={handleStartDailyChallenge}
+          onStartSpeedRun30={handleStartSpeedRun30}
+          onAcceptIncomingChallenge={handleAcceptIncomingChallenge}
+          onOpenLeaderboard={() => {
+            setLeaderboardLapsOverride(null);
+            handleOpenLeaderboard(courseMode === 'free' ? 'daily' : 'chrono');
+          }}
         />
       )}
 
@@ -1472,6 +2195,9 @@ export function App(): React.ReactElement {
               multiplayerRoomCode={mpRoom?.code ?? null}
               multiplayerCount={mpRoom?.players.length ?? 0}
               onOpenRaceLobby={() => setRaceLobbyOpen(true)}
+              onOpenLeaderboard={() => handleOpenLeaderboard('daily')}
+              onStartSpeedRun30={handleStartSpeedRun30}
+              speedRunActive={speedRunLive.active}
               courseMarks={courseMarks}
               nextMarkIndex={
                 telemetry.race.phase !== 'idle'
@@ -1513,6 +2239,7 @@ export function App(): React.ReactElement {
                 multiplayerRoomCode={mpRoom?.code ?? null}
                 multiplayerCount={mpRoom?.players.length ?? 0}
                 onOpenRaceLobby={() => setRaceLobbyOpen(true)}
+                onOpenLeaderboard={() => handleOpenLeaderboard('daily')}
               />
 
               {telemetry && (
@@ -1691,21 +2418,44 @@ export function App(): React.ReactElement {
               onClose={() => handleSelectPanel('play')}
             />
           )}
-          {/* Unified Countdown, Milestone Flashes & Checkered-Flag Finish Screen (BOTH Mobile & PC!) */}
+          {/* Unified Countdown, Milestone Flashes, Speed 30s, 2-Wheel Gauge & Finish Screens (BOTH Mobile & PC!) */}
           {telemetry &&
             activePanel === 'play' &&
             (!mpRoom || telemetry.race.phase === 'running') && (
               <RaceChronoOverlay
                 uiMode={uiMode}
                 telemetry={telemetry}
+                courseMode={courseMode}
                 courseName={activeCoursePreset?.name ?? 'Parcours'}
+                isDailyChallengeRun={isDailyChallengeRun}
                 courseMarks={courseMarks}
                 peakSpeedKmh={peakRaceSpeedKmh}
                 isNewBest={isNewBestChrono}
                 milestoneFlash={milestoneFlash}
                 freeLapFinish={mpRoom ? null : freeLapFinish}
-                onRestartChrono={() => handleStartChrono()}
+                speedRunLive={speedRunLive}
+                speedRunFinish={mpRoom ? null : speedRunFinish}
+                twoWheelActiveSec={twoWheelActiveSec}
+                bestTwoWheelSec={localClubRecords.bestTwoWheelSec}
+                clubSignedIn={Boolean(clubUser && clubUser.emailVerified)}
+                clubAuthBusy={clubAuthBusy}
+                clubAuthError={clubAuthError}
+                clubPublishStatus={clubPublishStatus}
+                shareFeedback={shareFeedback}
+                onShareResult={(kind) => void handleShareResult(kind)}
+                onOpenLeaderboard={(tab) => {
+                  setLeaderboardLapsOverride(
+                    freeLapFinish ? 1 : telemetry.race.phase === 'finished' ? telemetry.race.totalLaps : null,
+                  );
+                  handleOpenLeaderboard(tab);
+                }}
+                onSignInAndPublish={() => void handleSignInGoogle(true)}
+                onRestartChrono={() =>
+                  handleStartChrono(courseMode, chronoLaps, isDailyChallengeRun)
+                }
                 onStopChrono={handleStopChrono}
+                onRestartSpeedRun={handleStartSpeedRun30}
+                onStopSpeedRun={handleStopSpeedRun}
                 onDismissFreeFinish={() => {
                   setFreeLapFinish(null);
                   freeLapStartMsRef.current = performance.now();
@@ -1714,7 +2464,7 @@ export function App(): React.ReactElement {
                 onStartChronoFromFree={() => {
                   setFreeLapFinish(null);
                   setChronoEnabled(true);
-                  handleStartChrono(courseMode, chronoLaps);
+                  handleStartChrono(courseMode, chronoLaps, false);
                 }}
                 onOpenWelcome={handleOpenWelcome}
               />
@@ -1736,6 +2486,26 @@ export function App(): React.ReactElement {
             />
           )}
         </>
+      )}
+
+      {/* Club Leaderboard & Daily Challenge Modal (accessible from Welcome, Finish, Mobile Menu & PC TopBar) */}
+      {leaderboardOpen && (
+        <LeaderboardModal
+          dailyChallenge={dailyChallenge}
+          localRecords={localClubRecords}
+          clubUser={clubUser}
+          authBusy={clubAuthBusy}
+          authError={clubAuthError}
+          initialTab={leaderboardTab}
+          initialCourseId={courseMode === 'free' ? 'test_3' : courseMode}
+          initialLaps={leaderboardLapsOverride ?? chronoLaps}
+          onSignInGoogle={() => void handleSignInGoogle(true)}
+          onSignOutGoogle={() => void handleSignOutGoogle()}
+          onLaunchDailyChallenge={handleStartDailyChallenge}
+          onLaunchSpeed30={handleStartSpeedRun30}
+          onLaunchCourseChrono={handleLaunchCourseFromLeaderboard}
+          onClose={() => setLeaderboardOpen(false)}
+        />
       )}
 
       {/* Multiplayer Race Lobby Modal (accessible from Welcome, PC TopBar, and Mobile HUD) */}

@@ -168,6 +168,106 @@ export class SimAudioEngine {
     });
   }
 
+  public playCountdownBeep(isGo = false): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const freqs = isGo ? [587.33, 880, 1174.66] : [523.25];
+    const dur = isGo ? 0.24 : 0.12;
+    freqs.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = isGo ? 'triangle' : 'sine';
+      osc.frequency.value = f;
+      const t0 = now + (isGo ? idx * 0.02 : 0);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.exponentialRampToValueAtTime(isGo ? 0.17 : 0.15, t0 + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    });
+  }
+
+  public playSplitChime(ahead: boolean | null): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes =
+      ahead === true
+        ? [659.25, 880, 1174.66]
+        : ahead === false
+          ? [659.25, 587.33]
+          : [659.25, 880];
+    notes.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = f;
+      const t0 = now + idx * 0.065;
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.exponentialRampToValueAtTime(0.15, t0 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.16);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.18);
+    });
+  }
+
+  public playTwoWheelRecord(): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = [587.33, 739.99, 987.77];
+    notes.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      const t0 = now + idx * 0.06;
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.exponentialRampToValueAtTime(0.14, t0 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.18);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.2);
+    });
+  }
+
+  public playFinishFanfare(medal: 'none' | 'bronze' | 'silver' | 'gold' = 'none'): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes =
+      medal === 'gold'
+        ? [523.25, 659.25, 783.99, 1046.5, 1318.5]
+        : medal === 'silver' || medal === 'bronze'
+          ? [523.25, 659.25, 783.99, 1046.5]
+          : [523.25, 659.25, 783.99];
+    notes.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = f;
+      const t0 = now + idx * 0.085;
+      const hold = idx === notes.length - 1 ? 0.34 : 0.18;
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.exponentialRampToValueAtTime(0.18, t0 + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + hold);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + hold + 0.03);
+    });
+  }
+
   public update(telemetry: SimTelemetry, dt: number): void {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;

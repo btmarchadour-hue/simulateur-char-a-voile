@@ -1,10 +1,13 @@
 import React from 'react';
 import {
+  Calendar,
   Camera,
   Check,
+  CheckCircle2,
   Compass,
   Flag,
   Gauge,
+  LogIn,
   MapPin,
   Monitor,
   Play,
@@ -12,10 +15,16 @@ import {
   Smartphone,
   Sparkles,
   Timer,
+  Trophy,
+  User,
   Users,
   Waves,
   Wind,
+  Zap,
 } from 'lucide-react';
+import type { DailyChallengeSpec } from '../sim/leaderboard';
+import type { IncomingChallenge } from '../sim/shareCard';
+import { formatChrono } from './RaceChronoOverlay';
 import type { AppUiMode, MobileControlMode } from '../sim/mobileMotion';
 import {
   FRENCH_SPOTS,
@@ -76,6 +85,18 @@ interface WelcomeOverlayProps {
   onSelectCourseMode: (mode: QuickCourseMode) => void;
   onStartSailing: () => void;
   onOpenMultiplayerRace: () => void;
+  dailyChallenge: DailyChallengeSpec;
+  incomingChallenge: IncomingChallenge | null;
+  pilotName: string;
+  clubSignedIn: boolean;
+  clubAuthBusy: boolean;
+  clubAuthError: string | null;
+  onChangePilotName: (name: string) => void;
+  onSignInGoogle: () => void;
+  onStartDailyChallenge: () => void;
+  onStartSpeedRun30: () => void;
+  onAcceptIncomingChallenge: () => void;
+  onOpenLeaderboard: () => void;
 }
 
 const TEST_COURSE_OPTIONS: Array<{ id: QuickCourseMode; label: string; hint: string }> = [
@@ -124,6 +145,18 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   onSelectCourseMode,
   onStartSailing,
   onOpenMultiplayerRace,
+  dailyChallenge,
+  incomingChallenge,
+  pilotName,
+  clubSignedIn,
+  clubAuthBusy,
+  clubAuthError,
+  onChangePilotName,
+  onSignInGoogle,
+  onStartDailyChallenge,
+  onStartSpeedRun30,
+  onAcceptIncomingChallenge,
+  onOpenLeaderboard,
 }) => {
   const activeWeather = weatherMap[activeSpotId];
   const effectiveWindKts =
@@ -199,6 +232,118 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
           className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-3.5 space-y-4"
           style={{ WebkitOverflowScrolling: 'touch' }}
         >
+          {/* Compact 1-Line Pilot Name & Automatic Club Publishing Bar */}
+          <div className="rounded-xl bg-slate-900/90 border border-white/12 p-2.5 space-y-2">
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 flex-1 min-w-0 bg-slate-950/90 border border-white/12 rounded-lg px-2.5 py-1.5">
+                <User className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                <input
+                  type="text"
+                  maxLength={20}
+                  value={pilotName}
+                  onChange={(e) => onChangePilotName(e.target.value)}
+                  placeholder="Ton prénom"
+                  aria-label="Prénom du pilote pour le classement"
+                  className="w-full bg-transparent text-xs font-bold text-white placeholder:text-slate-500 focus:outline-none"
+                />
+              </div>
+
+              {clubSignedIn ? (
+                <div className="shrink-0 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/45 text-[11px] font-bold text-emerald-200 flex items-center gap-1.5 whitespace-nowrap">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-hidden="true" />
+                  Publi. auto ON
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignInGoogle}
+                  disabled={clubAuthBusy}
+                  className="shrink-0 min-h-[34px] px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-950 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  {clubAuthBusy ? 'Connexion…' : 'Publier auto (Google)'}
+                </button>
+              )}
+            </div>
+            {clubAuthError && (
+              <div className="text-[11px] text-rose-300 font-medium px-0.5">{clubAuthError}</div>
+            )}
+          </div>
+
+          {/* Incoming Direct Friend Challenge Banner (?defi=...) */}
+          {incomingChallenge && (
+            <div className="rounded-2xl bg-gradient-to-br from-emerald-500/22 via-sky-500/14 to-slate-900 border border-emerald-400/55 p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-300">
+                    Défi reçu · {incomingChallenge.challengerName}
+                  </div>
+                  <div className="font-display text-sm font-extrabold text-white mt-0.5">
+                    {incomingChallenge.kind === 'speed30'
+                      ? incomingChallenge.targetSpeedKmh
+                        ? `Battre ${incomingChallenge.targetSpeedKmh.toFixed(1)} km/h en 30s`
+                        : 'Chasse à la Vitesse 30s'
+                      : incomingChallenge.targetTimeSec
+                        ? `Battre ${formatChrono(incomingChallenge.targetTimeSec)} (${incomingChallenge.laps}T)`
+                        : `Parcours Chrono (${incomingChallenge.laps}T)`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onAcceptIncomingChallenge}
+                  className="shrink-0 min-h-[38px] px-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display font-bold text-xs flex items-center gap-1 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-slate-950" aria-hidden="true" />
+                  Relever
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Club Challenges Strip: Défi du Jour + Chasse à la Vitesse 30s + Classement */}
+          <div className="rounded-2xl bg-gradient-to-br from-amber-500/16 via-slate-900 to-slate-900 border border-amber-400/35 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-extrabold uppercase tracking-wide text-amber-300 flex items-center gap-1">
+                  <Calendar className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  Défi du Jour · Club CVBM
+                </div>
+                <div className="text-xs font-bold text-white truncate mt-0.5">
+                  {dailyChallenge.courseLabel} · {dailyChallenge.laps}{' '}
+                  {dailyChallenge.laps > 1 ? 'tours' : 'tour'} (Or ≤{' '}
+                  {formatChrono(dailyChallenge.goldSec)})
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onStartDailyChallenge}
+                className="shrink-0 min-h-[36px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-display font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+              >
+                <Play className="w-3 h-3 fill-slate-950" aria-hidden="true" />
+                Go !
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={onStartSpeedRun30}
+                className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/40 text-sky-200 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Zap className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-hidden="true" />
+                Vitesse 30s
+              </button>
+              <button
+                type="button"
+                onClick={onOpenLeaderboard}
+                className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/12 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+                Classement Club
+              </button>
+            </div>
+          </div>
+
           {/* 1. Spot / Plage & Vent de départ */}
           <div>
             <div className="flex items-center justify-between gap-2 mb-2">

@@ -1,0 +1,135 @@
+{
+  "entities": {
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public best score of a club pilot for a specific course, daily challenge, 30s speed run, or two-wheel balance challenge. Contains no PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the pilot who recorded the score",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pilotName": {
+          "type": "string",
+          "description": "Public club nickname displayed on the leaderboard",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "sailNumber": {
+          "type": "string",
+          "description": "Sail number displayed on the yacht",
+          "minLength": 1,
+          "maxLength": 10
+        },
+        "hullColor": {
+          "type": "string",
+          "description": "Hex color of the Seagull Ludic hull",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "categoryKey": {
+          "type": "string",
+          "description": "Leaderboard category identifier (e.g. test_2_2, daily_2026-12-06, speed30, twowheel)",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "description": "Challenge mode type",
+          "enum": ["chrono", "daily", "speed30", "twowheel"]
+        },
+        "courseId": {
+          "type": "string",
+          "description": "Course identifier",
+          "enum": ["free", "test_2", "test_3", "banane", "triangle"]
+        },
+        "laps": {
+          "type": "integer",
+          "description": "Number of laps completed (0 for non-lap challenges)"
+        },
+        "timeSec": {
+          "type": "number",
+          "description": "Elapsed race time in seconds (0 for non-timed challenges)"
+        },
+        "peakSpeedKmh": {
+          "type": "number",
+          "description": "Peak speed reached during the run in km/h"
+        },
+        "twoWheelSec": {
+          "type": "number",
+          "description": "Longest consecutive two-wheel balance duration in seconds"
+        },
+        "medal": {
+          "type": "string",
+          "description": "Earned performance medal tier",
+          "enum": ["none", "bronze", "silver", "gold"]
+        },
+        "spotId": {
+          "type": "string",
+          "description": "Beach spot identifier",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "windKts": {
+          "type": "number",
+          "description": "True wind speed in knots during the run"
+        },
+        "dayKey": {
+          "type": "string",
+          "description": "UTC date string YYYY-MM-DD",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Always true for public club leaderboard records"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial record creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last record improvement"
+        }
+      },
+      "required": [
+        "uid",
+        "pilotName",
+        "sailNumber",
+        "hullColor",
+        "categoryKey",
+        "mode",
+        "courseId",
+        "laps",
+        "timeSec",
+        "peakSpeedKmh",
+        "twoWheelSec",
+        "medal",
+        "spotId",
+        "windKts",
+        "dayKey",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaderboard_entries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardEntry"
+      },
+      "description": "Public club leaderboard best entries, one document per authenticated user per category (entryId = uid + '_' + categoryKey)."
+    }
+  }
+}

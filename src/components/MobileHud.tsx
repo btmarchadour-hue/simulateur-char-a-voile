@@ -14,11 +14,13 @@ import {
   Sliders,
   Smartphone,
   Sparkles,
+  Trophy,
   Users,
   Volume2,
   VolumeX,
   Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   GyroStatus,
@@ -60,6 +62,9 @@ interface MobileHudProps {
   multiplayerRoomCode: string | null;
   multiplayerCount: number;
   onOpenRaceLobby: () => void;
+  onOpenLeaderboard: () => void;
+  onStartSpeedRun30: () => void;
+  speedRunActive?: boolean;
   courseMarks: CourseMark[];
   nextMarkIndex: number;
   hullColor: string;
@@ -99,6 +104,9 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   multiplayerRoomCode,
   multiplayerCount,
   onOpenRaceLobby,
+  onOpenLeaderboard,
+  onStartSpeedRun30,
+  speedRunActive = false,
   courseMarks,
   nextMarkIndex,
   hullColor,
@@ -272,8 +280,8 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         </div>
       )}
 
-      {/* Minimal Next-Buoy Direction Indicator (only shown when riding a buoy course; keeps HUD ultra-clean!) */}
-      {courseMarks.length > 0 && !telemetry.capsized && (() => {
+      {/* Minimal Next-Buoy Direction Indicator (only shown when riding a buoy course & not in Speed 30s; keeps HUD ultra-clean!) */}
+      {courseMarks.length > 0 && !telemetry.capsized && !speedRunActive && (() => {
         const target = courseMarks[nextMarkIndex] ?? courseMarks[0];
         if (!target) return null;
         const dx = target.x - telemetry.x;
@@ -555,6 +563,30 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
             {/* 2. Quick Actions Grid */}
             <div className="mt-4 pt-4 border-t border-white/10 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenLeaderboard();
+                }}
+                className="min-h-[48px] px-3 rounded-xl bg-amber-400/20 border border-amber-400/45 text-xs font-bold text-amber-200 flex items-center gap-2 cursor-pointer"
+              >
+                <Trophy className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                Classement &amp; Défi
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onStartSpeedRun30();
+                }}
+                className="min-h-[48px] px-3 rounded-xl bg-sky-500/20 border border-sky-400/45 text-xs font-bold text-sky-200 flex items-center gap-2 cursor-pointer"
+              >
+                <Zap className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                Run Vitesse 30s
+              </button>
+
               <button
                 type="button"
                 onClick={() => {

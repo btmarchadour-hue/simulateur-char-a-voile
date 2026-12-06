@@ -2411,8 +2411,9 @@ export class BeachSceneController {
           : 0;
 
     if (activeCam === 'haute') {
-      const speedRatio = THREE.MathUtils.clamp(this.sim.speedMs / 22, 0, 1);
-      targetFov = 54 + speedRatio * 7.5 + Math.max(0, this.camAccelLag) * 2.5;
+      const speedRatio = THREE.MathUtils.clamp(this.sim.speedMs / 20, 0, 1);
+      const highSpeedKick = THREE.MathUtils.clamp((this.sim.speedMs * 3.6 - 35) / 35, 0, 1);
+      targetFov = 54 + speedRatio * 7.5 + highSpeedKick * 4.0 + Math.max(0, this.camAccelLag) * 2.6;
       const dist = 8.4 + speedRatio * 1.05 + this.camAccelLag;
       _camTargetPos.set(
         this.sim.x - travelFwdX * dist - travelRightX * this.camSwayLat,
@@ -2443,7 +2444,8 @@ export class BeachSceneController {
       );
     } else if (activeCam === 'pilote') {
       // True seated pilot cockpit POV: feet on palonnier, tie-rods, red sheet rope in hand, pulley & bow telltale visible!
-      targetFov = 74 + Math.max(0, this.camAccelLag) * 2.2;
+      const highSpeedKick = THREE.MathUtils.clamp((this.sim.speedMs * 3.6 - 35) / 35, 0, 1);
+      targetFov = 74 + highSpeedKick * 6.5 + Math.max(0, this.camAccelLag) * 2.5;
       if (!this.pointerDown && !this.glanceAtSail) {
         this.cockpitFreeYaw = THREE.MathUtils.damp(this.cockpitFreeYaw, 0, 4.5, dt);
         this.cockpitFreePitch = THREE.MathUtils.damp(this.cockpitFreePitch, 0, 4.5, dt);

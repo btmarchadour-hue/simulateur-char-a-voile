@@ -1,0 +1,163 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 180 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+          'uid',
+          'pilotName',
+          'sailNumber',
+          'hullColor',
+          'categoryKey',
+          'mode',
+          'courseId',
+          'laps',
+          'timeSec',
+          'peakSpeedKmh',
+          'twoWheelSec',
+          'medal',
+          'spotId',
+          'windKts',
+          'dayKey',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'pilotName',
+          'sailNumber',
+          'hullColor',
+          'categoryKey',
+          'mode',
+          'courseId',
+          'laps',
+          'timeSec',
+          'peakSpeedKmh',
+          'twoWheelSec',
+          'medal',
+          'spotId',
+          'windKts',
+          'dayKey',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == request.auth.uid &&
+        data.pilotName is string &&
+        data.pilotName.size() >= 1 &&
+        data.pilotName.size() <= 20 &&
+        data.sailNumber is string &&
+        data.sailNumber.size() >= 1 &&
+        data.sailNumber.size() <= 10 &&
+        data.hullColor is string &&
+        data.hullColor.size() == 7 &&
+        data.hullColor.matches('^#[0-9a-fA-F]{6}$') &&
+        data.categoryKey is string &&
+        data.categoryKey.size() >= 1 &&
+        data.categoryKey.size() <= 48 &&
+        data.categoryKey.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.mode is string &&
+        data.mode in ['chrono', 'daily', 'speed30', 'twowheel'] &&
+        data.courseId is string &&
+        data.courseId in ['free', 'test_2', 'test_3', 'banane', 'triangle'] &&
+        data.laps is int &&
+        data.laps >= 0 &&
+        data.laps <= 10 &&
+        data.timeSec is number &&
+        data.timeSec >= 0 &&
+        data.timeSec <= 3600 &&
+        data.peakSpeedKmh is number &&
+        data.peakSpeedKmh >= 0 &&
+        data.peakSpeedKmh <= 140 &&
+        data.twoWheelSec is number &&
+        data.twoWheelSec >= 0 &&
+        data.twoWheelSec <= 600 &&
+        data.medal is string &&
+        data.medal in ['none', 'bronze', 'silver', 'gold'] &&
+        data.spotId is string &&
+        data.spotId.size() >= 1 &&
+        data.spotId.size() <= 32 &&
+        data.spotId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.windKts is number &&
+        data.windKts >= 0 &&
+        data.windKts <= 60 &&
+        data.dayKey is string &&
+        data.dayKey.size() == 10 &&
+        data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.isPublic is bool &&
+        data.isPublic == true &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /leaderboard_entries/{entryId} {
+      allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
+      allow list: if existing().isPublic == true;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(entryId) &&
+        isValidLeaderboardEntry(incoming()) &&
+        entryId == request.auth.uid + '_' + incoming().categoryKey &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(entryId) &&
+        isValidLeaderboardEntry(incoming()) &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().categoryKey == existing().categoryKey &&
+        incoming().mode == existing().mode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'pilotName',
+          'sailNumber',
+          'hullColor',
+          'courseId',
+          'laps',
+          'timeSec',
+          'peakSpeedKmh',
+          'twoWheelSec',
+          'medal',
+          'spotId',
+          'windKts',
+          'dayKey',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(entryId) &&
+        existing().uid == request.auth.uid;
+    }
+  }
+}

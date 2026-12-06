@@ -6,6 +6,7 @@ import {
   Palette,
   RotateCcw,
   Smartphone,
+  Trophy,
   Users,
   Volume2,
   VolumeX,
@@ -33,6 +34,7 @@ interface TopBarProps {
   multiplayerRoomCode: string | null;
   multiplayerCount: number;
   onOpenRaceLobby: () => void;
+  onOpenLeaderboard: () => void;
 }
 
 const CAMERA_VIEWS: Array<{ id: CameraMode; label: string }> = [
@@ -60,6 +62,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   multiplayerRoomCode,
   multiplayerCount,
   onOpenRaceLobby,
+  onOpenLeaderboard,
 }) => {
   return (
     <header className="fixed top-0 left-0 right-0 z-20 pointer-events-none">
@@ -138,6 +141,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             {multiplayerRoomCode
               ? `Course ${multiplayerRoomCode} (${multiplayerCount})`
               : 'Mode Course'}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            className="px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer text-amber-300 hover:text-white hover:bg-amber-500/15 border border-amber-400/25"
+          >
+            <Trophy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            Classement
           </button>
         </nav>
 
