@@ -316,8 +316,13 @@ export function App(): React.ReactElement {
         onReading: (r) => setGyroSteerDisplay(r.steer),
       });
     }
-    void gyroRef.current.start();
-    void wakeLockRef.current?.acquire();
+    // CRITICAL FOR iOS SAFARI: requestPermission() MUST run synchronously first
+    // inside the user click handler before WakeLock touches user activation.
+    void gyroRef.current.start().finally(() => {
+      if (!showWelcomeRef.current) {
+        wakeLockRef.current?.setWanted(true, 200);
+      }
+    });
   }, []);
 
   const handleCalibrateGyro = useCallback(() => {
@@ -335,7 +340,8 @@ export function App(): React.ReactElement {
   }, []);
 
   useEffect(() => {
-    wakeLockRef.current?.setWanted(!showWelcome);
+    // Defer slightly on start so iOS DeviceOrientationEvent.requestPermission() settles cleanly first
+    wakeLockRef.current?.setWanted(!showWelcome, !showWelcome ? 450 : 0);
   }, [showWelcome]);
 
   // Apply chosen ride style (Débutant / Équilibré / Sport) to simulation realism & steering feel
@@ -997,10 +1003,12 @@ export function App(): React.ReactElement {
         }
       }
     }
-    wakeLockRef.current?.setWanted(true);
-    void wakeLockRef.current?.acquire();
+    // CRITICAL FOR iOS SAFARI: Request gyroscope permission FIRST in the click gesture,
+    // then arm Screen Wake Lock slightly after so iOS doesn't drop the permission prompt.
     if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
       handleActivateGyro();
+    } else {
+      wakeLockRef.current?.setWanted(true, 150);
     }
     setShowWelcome(false);
     setActivePanel('play');
@@ -1332,10 +1340,10 @@ export function App(): React.ReactElement {
         sim.assistSheet = assistSheet;
         sim.resetForCurrentWind(true);
       }
-      wakeLockRef.current?.setWanted(true);
-      void wakeLockRef.current?.acquire();
       if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
         handleActivateGyro();
+      } else {
+        wakeLockRef.current?.setWanted(true, 150);
       }
       setShowWelcome(false);
       setActivePanel('play');
@@ -1351,9 +1359,12 @@ export function App(): React.ReactElement {
     courseMode !== 'free' ? chronoRecords[`${courseMode}_${chronoLaps}`] ?? null : null;
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#0b121e] select-none">
+    <main className="relative w-full h-[100dvh] overflow-hidden bg-[#0b121e] select-none">
       {/* 100% Unobstructed 3D Beach & Land Yacht Viewport */}
-      <div ref={viewportRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+      <div
+        ref={viewportRef}
+        className="w-full h-full touch-none cursor-grab active:cursor-grabbing"
+      />
 
       {/* Virtual Regatta-Style Welcome Launch Screen over Live Orbiting 3D Yacht */}
       {showWelcome && (

@@ -161,7 +161,10 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   return (
     <>
       {/* Ultra-slim Mobile Top Bar (strictly < 12% viewport height, daylight high-contrast, zero blur over WebGL) */}
-      <header className="fixed top-2 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2 pointer-events-none">
+      <header
+        className="fixed left-2.5 right-2.5 z-20 flex items-center justify-between gap-2 pointer-events-none"
+        style={{ top: 'max(0.5rem, env(safe-area-inset-top))' }}
+      >
         {/* Left: Essential Glanceable Speed + Wind Arrow */}
         <div className="pointer-events-auto flex items-center gap-3 bg-[#0b121e]/88 border border-white/15 rounded-2xl px-3.5 py-2 text-white">
           <div className="flex items-baseline gap-1">
@@ -313,17 +316,27 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         </div>
       )}
 
-      {/* Subtle Sensor Prompt if user chose Gyro on a device without sensor or before iOS tap */}
-      {usesGyroSteer && gyroStatus === 'no_sensor' && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3 w-full max-w-xs">
-          <div className="bg-[#0b121e]/92 border border-amber-400/40 rounded-xl px-3 py-1.5 text-[11px] text-amber-200 text-center">
-            Capteur gyroscope absent sur cet appareil — pilotez librement au toucher ci-dessous.
+      {/* Subtle Sensor Prompt if user chose Gyro on iOS before permission or on device without sensor */}
+      {usesGyroSteer &&
+        (gyroStatus === 'no_sensor' ||
+          gyroStatus === 'needs_permission' ||
+          gyroStatus === 'denied') && (
+          <div className="fixed top-[106px] left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3 w-full max-w-xs">
+            <div className="bg-[#0b121e]/92 border border-amber-400/40 rounded-xl px-3 py-1.5 text-[11px] text-amber-200 text-center">
+              {gyroStatus === 'needs_permission'
+                ? 'Touchez « Activer Gyro » en haut à droite pour autoriser les capteurs iPhone.'
+                : gyroStatus === 'denied'
+                  ? 'Capteurs refusés sur iPhone : fermez puis rouvrez Safari (ou pilotez au doigt ci-dessous).'
+                  : 'Capteur gyroscope indisponible — pilotez librement au toucher ci-dessous.'}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Bottom-Left Thumb Zone: Steering Pad (always touch-usable + shows live Gyro tilt!) */}
-      <div className="fixed bottom-4 left-3 z-20 pointer-events-auto select-none touch-none">
+      <div
+        className="fixed left-3 z-20 pointer-events-auto select-none touch-none"
+        style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+      >
         <div
           ref={steerTrackRef}
           role="slider"
@@ -371,7 +384,10 @@ export const MobileHud: React.FC<MobileHudProps> = ({
       </div>
 
       {/* Bottom-Right Thumb Zone: Sail Sheet Control (Vertical Thumb Pull OR Live Gyro Pitch Gauge) */}
-      <div className="fixed bottom-4 right-3 z-20 flex flex-col items-end gap-2 pointer-events-auto select-none">
+      <div
+        className="fixed right-3 z-20 flex flex-col items-end gap-2 pointer-events-auto select-none"
+        style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+      >
         <button
           type="button"
           onClick={onToggleAssistSheet}

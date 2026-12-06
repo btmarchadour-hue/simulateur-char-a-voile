@@ -101,6 +101,12 @@ export class MobileGyroController {
       }
     }
 
+    // If previously listening but never got a signal (e.g. after timeout/retry on iOS), reset listener cleanly
+    if (this.listening && this.signalCount === 0) {
+      window.removeEventListener('deviceorientation', this.handleOrientation, true);
+      this.listening = false;
+    }
+
     if (!this.listening) {
       this.listening = true;
       this.signalCount = 0;
@@ -111,7 +117,7 @@ export class MobileGyroController {
         if (this.listening && this.signalCount === 0) {
           this.onStatusChange?.('no_sensor');
         }
-      }, 1400);
+      }, 2400);
     }
 
     this.onStatusChange?.(this.signalCount > 0 ? 'active' : 'idle');

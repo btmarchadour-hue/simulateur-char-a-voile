@@ -39,7 +39,18 @@ import {
 } from './yachtMesh';
 import type { RaceKinematicsPayload, RacePlayerState } from './multiplayerTypes';
 
+function isMobileGpuDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod|Android|Mobile/i.test(ua)) return true;
+  // iPadOS Safari reports Macintosh with touch points
+  return /Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+}
+
 function detectSoftwareGl(): boolean {
+  // Never spawn & immediately lose a temporary WebGL2 context on iOS/Android mobile:
+  // phones always have hardware GPUs, and iOS WebKit can destabilize main WebGL contexts after loseContext().
+  if (isMobileGpuDevice()) return false;
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
     if (!gl) return true;
@@ -545,20 +556,23 @@ export class BeachSceneController {
     this.onAudioStep = opts.onAudioStep;
     this.onDragSteer = opts.onDragSteer;
 
+    const mobileGpu = isMobileGpuDevice();
     this.isSoftwareGl = detectSoftwareGl();
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
+      powerPreference: mobileGpu ? 'default' : 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
+      this.isSoftwareGl
+        ? 1
+        : Math.min(window.devicePixelRatio || 1, mobileGpu ? 1.5 : 2),
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = mobileGpu ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
@@ -586,8 +600,9 @@ export class BeachSceneController {
     this.sunLight = new THREE.DirectionalLight(0xffe7c2, 2.15);
     this.sunLight.position.set(-75, 58, -55);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
+    const shadowSize = mobileGpu ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.width = shadowSize;
+    this.sunLight.shadow.mapSize.height = shadowSize;
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 260;
     const d = 52;
@@ -604,7 +619,10 @@ export class BeachSceneController {
     rimLight.position.set(70, 32, 60);
     this.scene.add(rimLight);
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(
+      mobileGpu ? 4 : 16,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
     this.textures = createProceduralTextures(maxAniso);
 
     this.buildSkyDome();
@@ -682,7 +700,7 @@ export class BeachSceneController {
     this.ghostHandles.root.visible = false;
     this.scene.add(this.ghostHandles.root);
 
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && !mobileGpu) {
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -692,6 +710,7 @@ export class BeachSceneController {
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('webglcontextlost', this.handleContextLost);
+    dom.addEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
@@ -2332,6 +2351,15 @@ export class BeachSceneController {
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+  };
+
+  private handleContextRestored = (): void => {
+    if (this.disposed) return;
+    this.lastPerfMs = performance.now();
+    this.handleResize();
+    this.tick();
   };
 
   private handleResize(): void {
@@ -3067,6 +3095,7 @@ export class BeachSceneController {
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
+    dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.yachtHandles.dispose();
     this.ghostHandles.dispose();

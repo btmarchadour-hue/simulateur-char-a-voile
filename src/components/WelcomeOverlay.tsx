@@ -135,11 +135,17 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   const recommendedSail = recommendSailSizeForWind(effectiveWindKts);
 
   return (
-    <div className="fixed inset-0 z-30 pointer-events-none flex items-stretch p-3 sm:p-5">
+    <div
+      className="fixed inset-0 z-30 pointer-events-none flex items-stretch p-2.5 sm:p-5"
+      style={{
+        paddingTop: 'max(0.625rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))',
+      }}
+    >
       {/* Left Docked Virtual-Regatta Launch & Configuration Panel (Live 3D CVBM Yacht orbits cleanly on the right) */}
       <section
         aria-label="Accueil et préparation de sortie"
-        className="w-full max-w-[476px] h-full flex flex-col bg-[#0b121e]/94 border border-white/14 rounded-2xl text-slate-100 shadow-2xl pointer-events-auto overflow-hidden"
+        className="w-full max-w-[476px] h-full min-h-0 flex flex-col bg-[#0b121e]/94 border border-white/14 rounded-2xl text-slate-100 shadow-2xl pointer-events-auto overflow-hidden"
       >
         {/* Official Brand Banner — Char à Voile du Bout du Monde */}
         <div className="shrink-0 bg-white border-b border-amber-400/40">
@@ -189,7 +195,10 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
         </div>
 
         {/* Rich Riding Options — Scrollable Choice Area (HUD stays ultra-clean once driving!) */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-4">
+        <div
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-3.5 space-y-4"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
           {/* 1. Spot / Plage & Vent de départ */}
           <div>
             <div className="flex items-center justify-between gap-2 mb-2">

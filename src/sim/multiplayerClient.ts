@@ -1,4 +1,5 @@
-import Peer, { type DataConnection } from 'peerjs';
+import type Peer from 'peerjs';
+import type { DataConnection } from 'peerjs';
 import {
   type ClientToServerMessage,
   type MultiplayerProfile,
@@ -373,11 +374,25 @@ export class MultiplayerRaceClient {
     }
   }
 
-  private createP2PRoom(
+  private async loadPeerConstructor(): Promise<typeof Peer> {
+    const mod = await import('peerjs');
+    return mod.default;
+  }
+
+  private async createP2PRoom(
     requestedCode: string | undefined,
     profile: MultiplayerProfile,
     settings: MultiplayerRoomSettings,
   ): Promise<void> {
+    let PeerCtor: typeof Peer;
+    try {
+      PeerCtor = await this.loadPeerConstructor();
+    } catch {
+      const msg = 'Connexion multijoueur P2P indisponible sur ce navigateur.';
+      this.emitStatus(false, false, msg);
+      throw new Error(msg);
+    }
+
     return new Promise((resolve, reject) => {
       const code =
         requestedCode && sanitizeRoomCode(requestedCode).length >= 3
@@ -386,7 +401,15 @@ export class MultiplayerRaceClient {
       const hostPeerId = `${PEER_PREFIX}${code}`;
 
       this.transport = 'p2p';
-      const peer = new Peer(hostPeerId, { debug: 0 });
+      let peer: Peer;
+      try {
+        peer = new PeerCtor(hostPeerId, { debug: 0 });
+      } catch {
+        const msg = 'WebRTC non disponible sur ce navigateur iOS/mobile.';
+        this.emitStatus(false, false, msg);
+        reject(new Error(msg));
+        return;
+      }
       this.peer = peer;
 
       let settled = false;
@@ -455,7 +478,16 @@ export class MultiplayerRaceClient {
     });
   }
 
-  private joinP2PRoom(rawCode: string, profile: MultiplayerProfile): Promise<void> {
+  private async joinP2PRoom(rawCode: string, profile: MultiplayerProfile): Promise<void> {
+    let PeerCtor: typeof Peer;
+    try {
+      PeerCtor = await this.loadPeerConstructor();
+    } catch {
+      const msg = 'Connexion multijoueur P2P indisponible sur ce navigateur.';
+      this.emitStatus(false, false, msg);
+      throw new Error(msg);
+    }
+
     return new Promise((resolve, reject) => {
       const code = sanitizeRoomCode(rawCode);
       if (code.length < 3) {
@@ -465,7 +497,15 @@ export class MultiplayerRaceClient {
       const hostPeerId = `${PEER_PREFIX}${code}`;
 
       this.transport = 'p2p';
-      const peer = new Peer({ debug: 0 });
+      let peer: Peer;
+      try {
+        peer = new PeerCtor({ debug: 0 });
+      } catch {
+        const msg = 'WebRTC non disponible sur ce navigateur iOS/mobile.';
+        this.emitStatus(false, false, msg);
+        reject(new Error(msg));
+        return;
+      }
       this.peer = peer;
 
       let settled = false;
