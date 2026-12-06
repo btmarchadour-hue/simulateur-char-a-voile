@@ -1,17 +1,20 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Calendar,
   Camera,
   Check,
   CheckCircle2,
+  ChevronRight,
   Compass,
   Flag,
   Gauge,
   LogIn,
   MapPin,
   Monitor,
+  Palette,
   Play,
   RefreshCw,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
   Timer,
@@ -49,6 +52,8 @@ export type QuickCourseMode = 'free' | 'test_2' | 'test_3' | 'banane' | 'triangl
 export type WindChoicePreset = 'live' | 'ecole_14' | 'sport_22';
 export type RideStylePreset = 'debutant' | 'normal' | 'sport';
 export type StartCameraChoice = 'haute' | 'pilote' | 'dessus';
+
+type MobileWelcomeTab = 'play' | 'settings' | 'yacht';
 
 interface WelcomeOverlayProps {
   uiMode: AppUiMode;
@@ -110,6 +115,20 @@ const RACE_COURSE_OPTIONS: Array<{ id: QuickCourseMode; label: string; hint: str
   { id: 'triangle', label: 'Grand Triangle', hint: '3 allures complètes' },
 ];
 
+const ALL_MOBILE_COURSES: Array<{ id: QuickCourseMode; label: string; hint: string }> = [
+  { id: 'test_2', label: 'Test 2 bouées', hint: 'Prise en main' },
+  { id: 'test_3', label: 'Test 3 bouées', hint: 'Mini-triangle' },
+  { id: 'banane', label: 'Grande Banane', hint: 'Aller-retour' },
+  { id: 'triangle', label: 'Grand Triangle', hint: '3 allures' },
+  { id: 'free', label: 'Plage libre', hint: 'Navigation libre sans bouées' },
+];
+
+const MOBILE_CONTROL_LABELS: Record<MobileControlMode, string> = {
+  gyro_full: 'Gyro complet',
+  gyro_steer: 'Gyro + Pouce',
+  touch: '100% Tactile',
+};
+
 export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   uiMode,
   mobileControlMode,
@@ -158,15 +177,847 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   onAcceptIncomingChallenge,
   onOpenLeaderboard,
 }) => {
+  const [mobileTab, setMobileTab] = useState<MobileWelcomeTab>('play');
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const activeSpot = FRENCH_SPOTS.find((s) => s.id === activeSpotId) ?? FRENCH_SPOTS[0];
   const activeWeather = weatherMap[activeSpotId];
   const effectiveWindKts =
     windChoice === 'ecole_14'
       ? 14
       : windChoice === 'sport_22'
         ? 22
-        : (activeWeather?.windKts ?? 14);
+        : (activeWeather?.windKts ?? activeSpot.fallbackWindKts);
+  const effectiveWindCardinal = formatCompassCardinal(
+    activeWeather?.windFromDeg ?? activeSpot.fallbackWindFromDeg
+  );
   const recommendedSail = recommendSailSizeForWind(effectiveWindKts);
+  const activeCourseLabel =
+    ALL_MOBILE_COURSES.find((c) => c.id === courseMode)?.label ?? 'Plage libre';
+  const activeSail = SAIL_SIZE_LIST.find((s) => s.id === customization.sailSizeId);
 
+  const handleSelectMobileTab = (nextTab: MobileWelcomeTab) => {
+    setMobileTab(nextTab);
+    if (mobileScrollRef.current) {
+      mobileScrollRef.current.scrollTop = 0;
+    }
+  };
+
+  // =========================================================================
+  // MOBILE-FIRST HOME SCREEN — Crisp, airy, 3-tab flow & 60fps native scroll
+  // =========================================================================
+  if (uiMode === 'mobile') {
+    const isYachtPreview = mobileTab === 'yacht';
+
+    return (
+      <div
+        className={`fixed inset-0 z-30 flex flex-col ${
+          isYachtPreview
+            ? 'pointer-events-none justify-end'
+            : 'pointer-events-auto bg-[#09101c] md:bg-transparent md:items-center md:justify-center md:p-4'
+        }`}
+      >
+        {/* Slim Floating Header when viewing the Live 3D Yacht on "Mon Char" */}
+        {isYachtPreview && (
+          <header
+            className="fixed top-0 inset-x-0 z-10 pointer-events-auto flex items-center justify-between gap-2 px-4 pb-2.5 bg-gradient-to-b from-[#09101c]/90 via-[#09101c]/55 to-transparent"
+            style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ClubLogo variant="mark" size={30} />
+              <div className="min-w-0">
+                <div className="font-display text-sm font-bold text-white leading-tight truncate">
+                  Mon Seagull Ludic
+                </div>
+                <div className="text-[11px] font-medium text-sky-200/90 truncate">
+                  Aperçu 3D en direct · {activeSpot.name}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChangeUiMode('pc')}
+              className="min-h-[40px] px-3 rounded-xl bg-[#0b1322]/90 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer shrink-0"
+              aria-label="Basculer vers l'interface PC"
+            >
+              <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+              PC
+            </button>
+          </header>
+        )}
+
+        {/* Main Mobile Container (Full-screen solid on Jouer/Réglages; 3D-peek bottom sheet on Mon Char) */}
+        <section
+          aria-label="Accueil Mobile Char à Voile du Bout du Monde"
+          className={`pointer-events-auto flex flex-col text-slate-100 bg-[#0a111d] overflow-hidden ${
+            isYachtPreview
+              ? 'w-full max-w-lg mx-auto h-[60dvh] min-h-[370px] max-h-[540px] rounded-t-3xl border-t border-x border-white/15 shadow-2xl'
+              : 'w-full h-full md:max-w-lg md:h-[min(860px,92dvh)] md:rounded-3xl md:border md:border-white/14 md:shadow-2xl'
+          }`}
+        >
+          {/* Compact Single-Row Top Header (Only on Jouer & Réglages — keeps sticky chrome ultra-lean) */}
+          {!isYachtPreview && (
+            <header
+              className="shrink-0 px-4 pb-2.5 flex items-center justify-between gap-3 border-b border-white/8 bg-[#0a111d]"
+              style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ClubLogo variant="mark" size={32} />
+                <div className="min-w-0">
+                  <h1 className="font-display text-[15px] font-bold text-white leading-tight truncate">
+                    CVBM · Lestrevet
+                  </h1>
+                  <div className="text-xs font-medium text-slate-400 flex items-center gap-1.5 truncate mt-0.5">
+                    <span className="truncate">{activeSpot.name}</span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className="font-mono-tabular font-semibold shrink-0"
+                      style={{ color: getWindSpeedHex(effectiveWindKts) }}
+                    >
+                      {Math.round(effectiveWindKts)} nds {effectiveWindCardinal}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onChangeUiMode('pc')}
+                className="min-h-[40px] px-3 rounded-xl bg-slate-900 border border-white/12 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer shrink-0"
+                aria-label="Basculer vers l'interface PC"
+              >
+                <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                PC
+              </button>
+            </header>
+          )}
+
+          {/* Grab handle affordance on the 3D-peek Bottom Sheet */}
+          {isYachtPreview && (
+            <div className="shrink-0 pt-2.5 pb-1 flex justify-center">
+              <div className="w-10 h-1 rounded-full bg-white/20" aria-hidden="true" />
+            </div>
+          )}
+
+          {/* Clean 3-Tab Segmented Switcher — Instant 0ms switching, 44px touch targets */}
+          <div className="shrink-0 px-4 pt-2.5 pb-2 bg-[#0a111d]">
+            <div
+              role="tablist"
+              aria-label="Sections d'accueil"
+              className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-900/95 border border-white/8"
+            >
+              {(
+                [
+                  { id: 'play', label: 'Jouer', icon: Flag },
+                  { id: 'settings', label: 'Réglages', icon: SlidersHorizontal },
+                  { id: 'yacht', label: 'Mon Char', icon: Palette },
+                ] as Array<{
+                  id: MobileWelcomeTab;
+                  label: string;
+                  icon: React.FC<{ className?: string }>;
+                }>
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = mobileTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleSelectMobileTab(tab.id)}
+                    className={`min-h-[40px] rounded-xl text-[13px] font-bold flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] cursor-pointer ${
+                      active
+                        ? 'bg-sky-400 text-slate-950 shadow-sm'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Native Momentum Scrollable Body */}
+          <div
+            ref={mobileScrollRef}
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-4 pt-2 pb-5"
+            style={{ WebkitOverflowScrolling: 'touch' }}
+          >
+            {/* ==================== TAB 1 : JOUER ==================== */}
+            {mobileTab === 'play' && (
+              <div className="space-y-5">
+                {/* Incoming Friend Challenge Banner (?defi=...) */}
+                {incomingChallenge && (
+                  <div className="rounded-2xl bg-emerald-500/14 border border-emerald-400/50 p-3.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-300">
+                        Défi de {incomingChallenge.challengerName}
+                      </div>
+                      <div className="font-display text-sm font-bold text-white mt-0.5 truncate">
+                        {incomingChallenge.kind === 'speed30'
+                          ? incomingChallenge.targetSpeedKmh
+                            ? `Battre ${incomingChallenge.targetSpeedKmh.toFixed(1)} km/h en 30s`
+                            : 'Chasse à la Vitesse 30s'
+                          : incomingChallenge.targetTimeSec
+                            ? `Battre ${formatChrono(incomingChallenge.targetTimeSec)} (${incomingChallenge.laps}T)`
+                            : `Parcours Chrono (${incomingChallenge.laps}T)`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onAcceptIncomingChallenge}
+                      className="shrink-0 min-h-[44px] px-4 rounded-xl bg-emerald-400 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-slate-950" aria-hidden="true" />
+                      Relever
+                    </button>
+                  </div>
+                )}
+
+                {/* 1-Line Pilot Name & Auto Club Publishing (16px input avoids iOS Safari auto-zoom) */}
+                <div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-1 min-w-0 min-h-[44px] bg-slate-900 border border-white/12 focus-within:border-sky-400 rounded-xl px-3">
+                      <User className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={pilotName}
+                        onChange={(e) => onChangePilotName(e.target.value)}
+                        placeholder="Ton prénom"
+                        aria-label="Prénom du pilote pour le classement"
+                        className="w-full bg-transparent text-[16px] font-semibold text-white placeholder:text-slate-500 focus:outline-none"
+                      />
+                    </div>
+
+                    {clubSignedIn ? (
+                      <div className="shrink-0 min-h-[44px] px-3 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-xs font-bold text-emerald-200 flex items-center gap-1.5 whitespace-nowrap">
+                        <CheckCircle2
+                          className="w-4 h-4 text-emerald-300 shrink-0"
+                          aria-hidden="true"
+                        />
+                        Publi. auto
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onSignInGoogle}
+                        disabled={clubAuthBusy}
+                        className="shrink-0 min-h-[44px] px-3.5 rounded-xl bg-white text-slate-950 text-xs font-bold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        {clubAuthBusy ? 'Connexion…' : 'Google'}
+                      </button>
+                    )}
+                  </div>
+                  {clubAuthError && (
+                    <p className="text-xs text-rose-300 font-medium mt-1.5 px-1">
+                      {clubAuthError}
+                    </p>
+                  )}
+                </div>
+
+                {/* Course Selector — Clear 2-column grid with generous 54px touch targets */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Choisir un parcours
+                    </h2>
+                    {courseMode !== 'free' && (
+                      <button
+                        type="button"
+                        onClick={onToggleChronoEnabled}
+                        className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold flex items-center gap-1.5 active:scale-[0.97] transition-colors cursor-pointer ${
+                          chronoEnabled
+                            ? 'bg-amber-400/18 text-amber-200 border border-amber-400/45'
+                            : 'bg-slate-900 text-slate-300 border border-white/10'
+                        }`}
+                      >
+                        <Timer className="w-3.5 h-3.5" aria-hidden="true" />
+                        {chronoEnabled ? `Chrono · ${chronoLaps}T` : 'Libre'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {ALL_MOBILE_COURSES.map((opt) => {
+                      const active = courseMode === opt.id;
+                      const isFullWidth = opt.id === 'free';
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onSelectCourseMode(opt.id)}
+                          className={`min-h-[56px] px-3.5 py-2.5 rounded-2xl border text-left transition-colors active:scale-[0.98] cursor-pointer flex flex-col justify-center ${
+                            isFullWidth ? 'col-span-2' : ''
+                          } ${
+                            active
+                              ? 'bg-sky-500/20 border-sky-400 text-white'
+                              : 'bg-slate-900/90 border-white/10 text-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[14px] font-bold leading-snug">{opt.label}</span>
+                            {active && (
+                              <Check className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                            )}
+                          </div>
+                          <span className="text-xs text-slate-400 mt-0.5 leading-tight">
+                            {opt.hint}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Generous 44px Lap Count Buttons when Chrono is active */}
+                  {courseMode !== 'free' && chronoEnabled && (
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <span className="text-xs font-semibold text-slate-300">Nombre de tours</span>
+                      <div className="flex items-center gap-1.5">
+                        {[1, 2, 3, 5].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => onChangeChronoLaps(n)}
+                            className={`min-w-[44px] min-h-[44px] rounded-xl text-sm font-bold border active:scale-[0.96] transition-colors cursor-pointer ${
+                              chronoLaps === n
+                                ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                : 'bg-slate-900 text-slate-200 border-white/10'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Club & Challenges Section — Clean tappable list + 3 concise quick actions */}
+                <div className="pt-4 border-t border-white/8 space-y-2.5">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                    Défis &amp; Club
+                  </h2>
+
+                  {/* Daily Challenge Prominent Row */}
+                  <button
+                    type="button"
+                    onClick={onStartDailyChallenge}
+                    className="w-full min-h-[60px] px-3.5 py-3 rounded-2xl bg-amber-400/12 border border-amber-400/35 flex items-center justify-between gap-3 text-left active:scale-[0.98] transition-transform cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+                        <Calendar className="w-4 h-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white leading-tight truncate">
+                          Défi du Jour · {dailyChallenge.courseLabel}
+                        </div>
+                        <div className="text-xs text-amber-200/90 mt-0.5 truncate">
+                          {dailyChallenge.laps} {dailyChallenge.laps > 1 ? 'tours' : 'tour'} · Or ≤{' '}
+                          {formatChrono(dailyChallenge.goldSec)}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-display font-bold text-xs">
+                      Go
+                    </span>
+                  </button>
+
+                  {/* 3 Clean Action Tiles: Speed 30s · Classement · Multijoueur */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={onStartSpeedRun30}
+                      className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-slate-900/90 border border-white/10 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
+                    >
+                      <Zap className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-bold text-slate-100 leading-tight">
+                        Vitesse 30s
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onOpenLeaderboard}
+                      className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-slate-900/90 border border-white/10 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
+                    >
+                      <Trophy className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-bold text-slate-100 leading-tight">
+                        Classement
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onOpenMultiplayerRace}
+                      className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-emerald-500/12 border border-emerald-400/35 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
+                    >
+                      <Users className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-bold text-emerald-100 leading-tight">
+                        Multijoueur
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* One-Tap Active Config Summary Row -> jumps directly to Réglages */}
+                <button
+                  type="button"
+                  onClick={() => handleSelectMobileTab('settings')}
+                  className="w-full min-h-[52px] px-3.5 py-2.5 rounded-2xl bg-slate-900/65 border border-white/8 flex items-center justify-between gap-2 text-left active:scale-[0.99] transition-transform cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-slate-400">
+                      Réglages actifs
+                    </div>
+                    <div className="text-xs font-bold text-slate-100 truncate mt-0.5">
+                      {MOBILE_CONTROL_LABELS[mobileControlMode]} · {activeSail?.shortLabel ?? '4.5'}{' '}
+                      m² · {assistSheet ? 'Voile auto' : 'Voile manuelle'}
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            {/* ==================== TAB 2 : RÉGLAGES ==================== */}
+            {mobileTab === 'settings' && (
+              <div className="space-y-6">
+                {/* 1. Pilotage smartphone */}
+                <div className="space-y-3">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Gauge className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+                    Pilotage smartphone
+                  </h2>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'gyro_full', title: 'Gyro complet', desc: 'Tourner + lever' },
+                        { id: 'gyro_steer', title: 'Gyro + Pouce', desc: 'Direction gyro' },
+                        { id: 'touch', title: 'Tactile', desc: 'Deux pouces' },
+                      ] as Array<{ id: MobileControlMode; title: string; desc: string }>
+                    ).map((opt) => {
+                      const active = mobileControlMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangeMobileControlMode(opt.id)}
+                          className={`min-h-[58px] px-2.5 py-2 rounded-2xl border text-left transition-colors active:scale-[0.98] cursor-pointer ${
+                            active
+                              ? 'bg-sky-500/20 border-sky-400 text-white'
+                              : 'bg-slate-900/90 border-white/10 text-slate-200'
+                          }`}
+                        >
+                          <div className="text-xs font-bold leading-tight">{opt.title}</div>
+                          <div className="text-[11px] text-slate-400 mt-0.5 leading-tight">
+                            {opt.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Style */}
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'debutant', label: 'Débutant', hint: 'Stable' },
+                        { id: 'normal', label: 'Équilibré', hint: 'Ludic' },
+                        { id: 'sport', label: 'Sport', hint: 'Vif & réel' },
+                      ] as Array<{ id: RideStylePreset; label: string; hint: string }>
+                    ).map((opt) => {
+                      const active = rideStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangeRideStyle(opt.id)}
+                          className={`min-h-[50px] px-2 py-2 rounded-2xl border text-center transition-colors active:scale-[0.98] cursor-pointer ${
+                            active
+                              ? 'bg-sky-400 text-slate-950 border-sky-300'
+                              : 'bg-slate-900/90 border-white/10 text-slate-200'
+                          }`}
+                        >
+                          <div className="text-xs font-bold leading-tight">{opt.label}</div>
+                          <div
+                            className={`text-[11px] mt-0.5 ${
+                              active ? 'text-slate-900' : 'text-slate-400'
+                            }`}
+                          >
+                            {opt.hint}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Voile assistée toggle row */}
+                  <button
+                    type="button"
+                    onClick={onToggleAssistSheet}
+                    className={`w-full min-h-[52px] px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-3 active:scale-[0.99] transition-colors cursor-pointer ${
+                      assistSheet
+                        ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-100'
+                        : 'bg-slate-900/90 border-white/10 text-slate-200'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 text-sm font-semibold">
+                      <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                      Voile assistée
+                    </span>
+                    <span className="text-xs font-bold">
+                      {assistSheet ? 'Auto' : 'Manuelle'}
+                    </span>
+                  </button>
+
+                  {/* Camera */}
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                      <Camera className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                      Caméra
+                    </span>
+                    <div className="grid grid-cols-3 gap-1 bg-slate-900 border border-white/10 rounded-xl p-1 flex-1 max-w-[240px]">
+                      {(
+                        [
+                          { id: 'haute', label: 'Suivi' },
+                          { id: 'pilote', label: 'Pilote' },
+                          { id: 'dessus', label: 'Haut' },
+                        ] as Array<{ id: StartCameraChoice; label: string }>
+                      ).map((cam) => (
+                        <button
+                          key={cam.id}
+                          type="button"
+                          onClick={() => onChangeStartCamera(cam.id)}
+                          className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            startCamera === cam.id
+                              ? 'bg-sky-400 text-slate-950'
+                              : 'text-slate-300'
+                          }`}
+                        >
+                          {cam.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Plage & Vent */}
+                <div className="pt-5 border-t border-white/8 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+                      Plage &amp; Vent
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={onRefreshWeather}
+                      disabled={loadingWeather}
+                      className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-sky-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${loadingWeather ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      {loadingWeather ? 'Météo…' : 'Actualiser'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {FRENCH_SPOTS.map((spot) => {
+                      const w = weatherMap[spot.id];
+                      const active = spot.id === activeSpotId;
+                      const windKts = w?.windKts ?? spot.fallbackWindKts;
+                      return (
+                        <button
+                          key={spot.id}
+                          type="button"
+                          onClick={() => onSelectSpot(spot.id)}
+                          className={`min-h-[58px] text-left px-3 py-2.5 rounded-2xl border transition-colors active:scale-[0.98] cursor-pointer ${
+                            active
+                              ? 'bg-sky-500/20 border-sky-400 text-white'
+                              : 'bg-slate-900/90 border-white/10 text-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[13px] font-bold truncate">{spot.name}</span>
+                            <span
+                              className="font-mono-tabular text-xs font-bold shrink-0"
+                              style={{ color: getWindSpeedHex(windKts) }}
+                            >
+                              {Math.round(windKts)} nds
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-400 mt-0.5">
+                            <span className="truncate">{spot.region}</span>
+                            <span className="shrink-0 ml-1">
+                              {formatCompassCardinal(w?.windFromDeg ?? spot.fallbackWindFromDeg)}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick Wind Strength Presets */}
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'live',
+                          label: 'Vent réel',
+                          hint: `${Math.round(activeWeather?.windKts ?? 14)} nds`,
+                        },
+                        { id: 'ecole_14', label: 'École', hint: '14 nds' },
+                        { id: 'sport_22', label: 'Soutenu', hint: '22 nds' },
+                      ] as Array<{ id: WindChoicePreset; label: string; hint: string }>
+                    ).map((opt) => {
+                      const active = windChoice === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangeWindChoice(opt.id)}
+                          className={`min-h-[50px] px-2 py-2 rounded-2xl border text-center transition-colors active:scale-[0.98] cursor-pointer ${
+                            active
+                              ? 'bg-sky-400 text-slate-950 border-sky-300'
+                              : 'bg-slate-900/90 border-white/10 text-slate-200'
+                          }`}
+                        >
+                          <div className="text-xs font-bold leading-tight">{opt.label}</div>
+                          <div
+                            className={`text-[11px] mt-0.5 ${
+                              active ? 'text-slate-900' : 'text-slate-400'
+                            }`}
+                          >
+                            {opt.hint}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Voile & Sable */}
+                <div className="pt-5 border-t border-white/8 space-y-4">
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <Wind className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                        Surface de voile
+                      </h2>
+                      <span className="text-xs text-slate-400">
+                        Vent{' '}
+                        <strong className="text-white font-mono-tabular">
+                          {Math.round(effectiveWindKts)} nds
+                        </strong>
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2">
+                      {SAIL_SIZE_LIST.map((sail) => {
+                        const active = customization.sailSizeId === sail.id;
+                        const ideal = recommendedSail === sail.id;
+                        return (
+                          <button
+                            key={sail.id}
+                            type="button"
+                            onClick={() => onChangeSailSize(sail.id)}
+                            className={`min-h-[56px] px-1.5 py-2 rounded-2xl border text-center transition-colors active:scale-[0.97] cursor-pointer ${
+                              active
+                                ? 'bg-sky-400 text-slate-950 border-sky-300'
+                                : 'bg-slate-900/90 border-white/10 text-slate-200'
+                            }`}
+                          >
+                            <div className="font-display text-sm font-bold leading-none">
+                              {sail.shortLabel} m²
+                            </div>
+                            <div
+                              className={`text-[10px] font-semibold mt-1 ${
+                                active
+                                  ? 'text-slate-900'
+                                  : ideal
+                                    ? 'text-emerald-300'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {ideal ? 'Idéale' : `${sail.recommendedWindMinKts}+ nds`}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <Waves className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                        Sable
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={onToggleAutoSand}
+                        className={`min-h-[34px] px-2 text-xs font-semibold cursor-pointer ${
+                          autoSandBySpot ? 'text-emerald-300' : 'text-slate-400'
+                        }`}
+                      >
+                        {autoSandBySpot ? 'Auto selon spot' : 'Manuel'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2">
+                      {SAND_TYPE_LIST.map((sand) => {
+                        const active = sandType === sand.id;
+                        return (
+                          <button
+                            key={sand.id}
+                            type="button"
+                            onClick={() => onSelectSand(sand.id)}
+                            className={`min-h-[44px] px-2 rounded-xl border text-xs font-bold transition-colors active:scale-[0.97] cursor-pointer ${
+                              active
+                                ? 'bg-amber-400/20 border-amber-300 text-white'
+                                : 'bg-slate-900/90 border-white/10 text-slate-300'
+                            }`}
+                          >
+                            {sand.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ==================== TAB 3 : MON CHAR (Live 3D Preview Sheet) ==================== */}
+            {mobileTab === 'yacht' && (
+              <div className="space-y-5">
+                {/* Hull Color Swatches — Generous 40px touch circles */}
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5">
+                    Siège &amp; garde-boue
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    {HULL_COLOR_PALETTE.map((swatch) => {
+                      const selected =
+                        customization.hullColor.toLowerCase() === swatch.hex.toLowerCase();
+                      return (
+                        <button
+                          key={swatch.hex}
+                          type="button"
+                          onClick={() => onChangeHullColor(swatch.hex)}
+                          title={swatch.label}
+                          aria-label={`Coque ${swatch.label}`}
+                          className={`w-10 h-10 rounded-full border-2 flex items-center justify-center transition-transform active:scale-95 cursor-pointer ${
+                            selected ? 'border-sky-300 scale-110' : 'border-white/25'
+                          }`}
+                          style={{ backgroundColor: swatch.hex }}
+                        >
+                          {selected && (
+                            <Check
+                              className={`w-4 h-4 ${
+                                swatch.hex === '#f8fafc' || swatch.hex === '#eab308'
+                                  ? 'text-slate-950'
+                                  : 'text-white'
+                              }`}
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Sail Number Input (16px font avoids iOS auto-zoom) */}
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="mobile-sail-num"
+                    className="text-xs font-bold uppercase tracking-wider text-slate-400"
+                  >
+                    N° de voile
+                  </label>
+                  <input
+                    id="mobile-sail-num"
+                    type="text"
+                    maxLength={9}
+                    value={customization.sailNumber}
+                    onChange={(e) => onChangeSailNumber(e.target.value.toUpperCase())}
+                    placeholder="CVBM 29"
+                    className="w-36 min-h-[44px] px-3 rounded-xl bg-slate-900 border border-white/15 focus:border-sky-400 focus:outline-none font-display text-[16px] font-bold tracking-wider text-white uppercase text-center"
+                  />
+                </div>
+
+                {/* Sail Color Themes — Spacious 2-col grid */}
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
+                    Couleurs de voile
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {SAIL_COLOR_THEMES.map((theme) => {
+                      const selected = customization.sailThemeId === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          onClick={() =>
+                            onChangeSailTheme(theme.id, theme.primaryHex, theme.accentHex)
+                          }
+                          className={`min-h-[48px] px-3 py-2 rounded-2xl border flex items-center gap-2.5 transition-colors active:scale-[0.98] cursor-pointer ${
+                            selected
+                              ? 'bg-sky-500/20 border-sky-400 text-white'
+                              : 'bg-slate-900/90 border-white/10 text-slate-200'
+                          }`}
+                        >
+                          <span className="flex w-6 h-6 rounded-lg overflow-hidden border border-white/20 shrink-0">
+                            <span
+                              className="w-1/2 h-full"
+                              style={{ backgroundColor: theme.primaryHex }}
+                            />
+                            <span
+                              className="w-1/2 h-full"
+                              style={{ backgroundColor: theme.accentHex }}
+                            />
+                          </span>
+                          <span className="text-xs font-bold truncate">{theme.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Single Slim Sticky Bottom CTA — Always in the Natural Thumb Zone */}
+          <div
+            className="shrink-0 px-4 pt-2.5 border-t border-white/10 bg-[#080e18]"
+            style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+          >
+            <button
+              type="button"
+              onClick={onStartSailing}
+              className="w-full min-h-[52px] px-5 rounded-2xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-extrabold text-[15px] tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-sky-400/15 active:scale-[0.98] transition-transform cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-slate-950 shrink-0" aria-hidden="true" />
+              <span className="truncate">Rouler · {activeCourseLabel}</span>
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // DESKTOP / PC VERSION — Left Docked Panel over Live 3D Orbiting Yacht
+  // =========================================================================
   return (
     <div
       className="fixed inset-0 z-30 pointer-events-none flex items-stretch p-2.5 sm:p-5"
@@ -202,11 +1053,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeUiMode('pc')}
-                className={`py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                  uiMode === 'pc'
-                    ? 'bg-sky-400 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
+                className="py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer bg-sky-400 text-slate-950"
               >
                 <Monitor className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 Version PC
@@ -214,11 +1061,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeUiMode('mobile')}
-                className={`py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                  uiMode === 'mobile'
-                    ? 'bg-sky-400 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
+                className="py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-slate-300 hover:text-white"
               >
                 <Smartphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 Version Mobile
@@ -536,36 +1379,6 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
               3. Options de pilotage
             </h2>
 
-            {/* Smartphone Gyro / Touch selector when in Mobile Mode */}
-            {uiMode === 'mobile' && (
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'gyro_full', title: 'Gyro complet', desc: 'Tourner + lever' },
-                    { id: 'gyro_steer', title: 'Gyro + Pouce', desc: 'Tourner + écoute' },
-                    { id: 'touch', title: '100% Tactile', desc: 'Deux pouces' },
-                  ] as Array<{ id: MobileControlMode; title: string; desc: string }>
-                ).map((opt) => {
-                  const active = mobileControlMode === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => onChangeMobileControlMode(opt.id)}
-                      className={`text-left px-2.5 py-2 rounded-xl border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-sky-500/20 border-sky-400 text-white'
-                          : 'bg-slate-900/80 border-white/10 text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      <div className="text-[11px] font-bold leading-tight">{opt.title}</div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
             {/* Style / Difficulty & Stability */}
             <div className="grid grid-cols-3 gap-1.5">
               {(
@@ -838,7 +1651,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
             className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-bold text-sm tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <Play className="w-4 h-4 fill-slate-950" aria-hidden="true" />
-            {uiMode === 'mobile' ? 'Rouler en Version Mobile' : 'Prendre le départ (Version PC)'}
+            Prendre le départ (Version PC)
           </button>
           <button
             type="button"
