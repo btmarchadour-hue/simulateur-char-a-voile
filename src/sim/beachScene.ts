@@ -272,14 +272,14 @@ function buildWindArrowGeometry(): THREE.BufferGeometry {
     indices.push(base, base + 1, base + 2);
   };
 
-  // Streamlined elongated proportions (~1.95 m total length, razor-clean silhouette)
-  const tipZ = 0.94;
-  const wingZ = 0.28;
-  const notchZ = 0.34;
-  const tailZ = -1.02;
-  const wingW = 0.145;
-  const neckW = 0.028;
-  const tailW = 0.015;
+  // Streamlined elongated proportions (~2.42 m total length, crisp daylight legibility on mobile & PC)
+  const tipZ = 1.18;
+  const wingZ = 0.30;
+  const notchZ = 0.38;
+  const tailZ = -1.24;
+  const wingW = 0.235;
+  const neckW = 0.056;
+  const tailW = 0.032;
 
   // 1. Horizontal sleek arrowhead + tapered shaft
   pushTri(0, 0, tipZ, -wingW, 0, wingZ, 0, 0, notchZ, 0, 1, 0);
@@ -287,10 +287,10 @@ function buildWindArrowGeometry(): THREE.BufferGeometry {
   pushTri(-neckW, 0, notchZ, -tailW, 0, tailZ, tailW, 0, tailZ, 0, 1, 0);
   pushTri(-neckW, 0, notchZ, tailW, 0, tailZ, neckW, 0, notchZ, 0, 1, 0);
 
-  // 2. Delicate vertical crossed fin (keeps every arrow crisp at Pilote eye-level!)
-  const finH = 0.115;
-  const neckH = 0.022;
-  const tailH = 0.012;
+  // 2. Vertical crossed fin (keeps every arrow bold & sharp at Pilote / Chase eye-level!)
+  const finH = 0.195;
+  const neckH = 0.046;
+  const tailH = 0.026;
   pushTri(0, 0, tipZ, 0, finH, wingZ, 0, 0, notchZ, 1, 0, 0);
   pushTri(0, 0, tipZ, 0, 0, notchZ, 0, -finH, wingZ, 1, 0, 0);
   pushTri(0, neckH, notchZ, 0, tailH, tailZ, 0, -tailH, tailZ, 1, 0, 0);
@@ -322,12 +322,12 @@ function buildWindLineGeometry(): THREE.BufferGeometry {
     indices.push(base, base + 1, base + 2);
   };
 
-  const headZ = 2.15;
-  const midF = 0.72;
-  const midB = -0.78;
-  const tailZ = -2.15;
-  const w = 0.024;
-  const h = 0.019;
+  const headZ = 2.45;
+  const midF = 0.82;
+  const midB = -0.88;
+  const tailZ = -2.45;
+  const w = 0.042;
+  const h = 0.034;
 
   // Horizontal tapered wind ribbon (pointed nose -> slim body -> pointed tail)
   pushTri(0, 0, headZ, -w, 0, midF, w, 0, midF, 0, 1, 0);
@@ -1208,9 +1208,10 @@ export class BeachSceneController {
     const arrowMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.94,
       side: THREE.DoubleSide,
       depthWrite: false,
+      fog: false,
     });
     this.windArrowMesh = new THREE.InstancedMesh(arrowGeo, arrowMat, count);
     this.windArrowMesh.frustumCulled = false;
@@ -1245,9 +1246,10 @@ export class BeachSceneController {
     const lineMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
+      fog: false,
     });
     this.windLineMesh = new THREE.InstancedMesh(lineGeo, lineMat, lineCount);
     this.windLineMesh.frustumCulled = false;
@@ -2644,7 +2646,7 @@ export class BeachSceneController {
       const yachtFwdZ = -Math.cos(this.sim.headingRad);
       const isTopView = this.cameraMode === 'dessus' || this.forceMapView;
       const isCockpitView = this.cameraMode === 'pilote';
-      const viewSizeMul = isTopView ? 1.72 : isCockpitView ? 0.94 : 1.04;
+      const viewSizeMul = isTopView ? 1.95 : isCockpitView ? 1.18 : 1.28;
       const minX = terrain === 'karting' ? -95 : -106;
       const maxX = terrain === 'karting' ? 95 : 108;
       const spanX = maxX - minX;
@@ -2691,18 +2693,19 @@ export class BeachSceneController {
         p.z += local.dirZ * glideSpeedMs * dt;
 
         const lifeFrac = THREE.MathUtils.clamp(p.age / p.maxLife, 0, 1);
-        const envelope = Math.sin(lifeFrac * Math.PI);
-        const smoothEnv = envelope * envelope * (3 - 2 * envelope);
+        const smoothEnv =
+          THREE.MathUtils.smoothstep(lifeFrac, 0.0, 0.14) *
+          (1 - THREE.MathUtils.smoothstep(lifeFrac, 0.84, 1.0));
 
         const distToYacht = Math.hypot(p.x - this.sim.x, p.z - this.sim.z);
         const distToCam = Math.hypot(p.x - camX, p.z - camZ);
 
-        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 4.0, 9.8);
+        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 3.6, 8.5);
         const farFade =
-          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 165 : 102, isTopView ? 245 : 162);
+          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 175 : 122, isTopView ? 260 : 185);
 
         const baseScale = viewSizeMul * p.sizeJitter * smoothEnv * clearOfYacht * farFade;
-        const lenScale = THREE.MathUtils.clamp(0.70 + local.speedKts * 0.036, 0.74, 1.68);
+        const lenScale = THREE.MathUtils.clamp(0.78 + local.speedKts * 0.04, 0.82, 1.82);
 
         const yPos = isTopView
           ? 0.55 + p.heightNorm * 0.65
@@ -2747,21 +2750,22 @@ export class BeachSceneController {
         p.z += local.dirZ * lineSpeedMs * dt;
 
         const lifeFrac = THREE.MathUtils.clamp(p.age / p.maxLife, 0, 1);
-        const envelope = Math.sin(lifeFrac * Math.PI);
-        const smoothEnv = envelope * envelope * (3 - 2 * envelope);
+        const smoothEnv =
+          THREE.MathUtils.smoothstep(lifeFrac, 0.0, 0.14) *
+          (1 - THREE.MathUtils.smoothstep(lifeFrac, 0.84, 1.0));
 
         const distToYacht = Math.hypot(p.x - this.sim.x, p.z - this.sim.z);
         const distToCam = Math.hypot(p.x - camX, p.z - camZ);
 
-        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 3.6, 8.8);
+        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 3.4, 8.2);
         const farFade =
-          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 170 : 108, isTopView ? 250 : 170);
+          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 180 : 128, isTopView ? 265 : 192);
 
-        const thicknessScale = (isTopView ? 1.55 : 0.95) * smoothEnv * clearOfYacht * farFade;
+        const thicknessScale = (isTopView ? 1.75 : 1.18) * smoothEnv * clearOfYacht * farFade;
         const lengthScale =
-          (isTopView ? 1.55 : 1.0) *
+          (isTopView ? 1.72 : 1.15) *
           p.sizeJitter *
-          THREE.MathUtils.clamp(0.75 + local.speedKts * 0.055, 0.8, 2.2) *
+          THREE.MathUtils.clamp(0.8 + local.speedKts * 0.055, 0.85, 2.3) *
           smoothEnv *
           clearOfYacht *
           farFade;

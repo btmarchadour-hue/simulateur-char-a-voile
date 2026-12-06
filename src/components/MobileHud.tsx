@@ -3,7 +3,6 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
-  Compass,
   Crosshair,
   Home,
   MapPin,
@@ -178,11 +177,11 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
           <div className="flex items-center gap-1.5">
             <span
-              className="w-6 h-6 rounded-full bg-sky-500/20 border border-sky-400/40 flex items-center justify-center shrink-0"
-              title="Direction du vent"
+              className="w-7 h-7 rounded-full bg-sky-500/25 border border-sky-300/60 flex items-center justify-center shrink-0"
+              title="Sens dans lequel souffle le vent"
             >
-              <Compass
-                className="w-3.5 h-3.5 text-sky-300 transition-transform duration-150"
+              <Navigation
+                className="w-4 h-4 text-sky-200 fill-sky-300/35 transition-transform duration-150"
                 style={{ transform: `rotate(${windArrowDeg}deg)` }}
                 aria-hidden="true"
               />
