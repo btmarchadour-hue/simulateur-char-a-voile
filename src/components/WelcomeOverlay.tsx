@@ -624,9 +624,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                   <div className="grid grid-cols-3 gap-2">
                     {(
                       [
-                        { id: 'touch', title: 'Tactile', desc: 'Par défaut' },
+                        { id: 'gyro_full', title: 'Gyro complet', desc: 'Tourner + voile' },
                         { id: 'gyro_steer', title: 'Gyro + Pouce', desc: 'Direction gyro' },
-                        { id: 'gyro_full', title: 'Gyro complet', desc: 'Tourner + lever' },
+                        { id: 'touch', title: 'Tactile', desc: 'Deux pouces' },
                       ] as Array<{ id: MobileControlMode; title: string; desc: string }>
                     ).map((opt) => {
                       const active = mobileControlMode === opt.id;

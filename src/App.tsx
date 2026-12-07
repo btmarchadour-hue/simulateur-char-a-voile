@@ -47,7 +47,6 @@ import {
   type MobileControlMode,
   MobileGyroController,
   saveGyroCalibrationSettings,
-  shapeGyroSteerForSpeed,
 } from './sim/mobileMotion';
 import { MultiplayerRaceClient } from './sim/multiplayerClient';
 import {
@@ -365,7 +364,7 @@ export function App(): React.ReactElement {
   const [panoramaStorageNotice, setPanoramaStorageNotice] = useState<string | null>(null);
 
   const [uiMode, setUiMode] = useState<AppUiMode>(() => loadSavedUiMode());
-  const [mobileControlMode, setMobileControlMode] = useState<MobileControlMode>('touch');
+  const [mobileControlMode, setMobileControlMode] = useState<MobileControlMode>('gyro_full');
   const [assistSheet, setAssistSheet] = useState<boolean>(false);
   const [windChoice, setWindChoice] = useState<WindChoicePreset>('live');
   const [rideStyle, setRideStyle] = useState<RideStylePreset>('normal');
@@ -612,10 +611,6 @@ export function App(): React.ReactElement {
         invertSteer: gyroSettingsRef.current.invertSteer,
         onStatusChange: (status) => {
           setGyroStatus(status);
-          // Seamless silent fallback to Touch if phone blocks or lacks motion sensor
-          if (status === 'no_sensor' || status === 'denied') {
-            setMobileControlMode('touch');
-          }
         },
         onReading: (r) => {
           setGyroSteerDisplay(r.steer);
@@ -1355,7 +1350,7 @@ export function App(): React.ReactElement {
         } else if (dragSteerRef.current !== null) {
           s.input.steer = dragSteerRef.current;
         } else if (gyroReading?.hasSignal) {
-          s.input.steer = shapeGyroSteerForSpeed(gyroReading.steer, s.speedMs * 3.6);
+          s.input.steer = gyroReading.steer;
         } else if (!s.brakingToWind) {
           s.input.steer = keySteerRef.current;
         }
@@ -2262,6 +2257,7 @@ export function App(): React.ReactElement {
               gyroInvertSteer={gyroSettings.invertSteer}
               onChangeControlMode={setMobileControlMode}
               onActivateGyro={handleActivateGyro}
+              onCalibrateGyro={handleCalibrateGyro}
               onChangeGyroSensitivity={handleChangeGyroSensitivity}
               onToggleGyroInvert={handleToggleGyroInvert}
               onTouchSteer={(val) => {
@@ -2271,9 +2267,6 @@ export function App(): React.ReactElement {
                 directSteerRef.current = val;
               }}
               onSheetChange={(val) => {
-                if (mobileControlModeRef.current === 'gyro_full') {
-                  setMobileControlMode('gyro_steer');
-                }
                 if (simRef.current) {
                   simRef.current.assistSheet = false;
                   simRef.current.brakingToWind = false;

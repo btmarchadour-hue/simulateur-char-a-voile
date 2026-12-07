@@ -51,6 +51,7 @@ interface MobileHudProps {
   gyroInvertSteer: boolean;
   onChangeControlMode: (mode: MobileControlMode) => void;
   onActivateGyro: () => void;
+  onCalibrateGyro: () => void;
   onChangeGyroSensitivity: (preset: GyroSensitivityPreset) => void;
   onToggleGyroInvert: () => void;
   onTouchSteer: (steer: number | null) => void;
@@ -96,6 +97,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   gyroInvertSteer,
   onChangeControlMode,
   onActivateGyro,
+  onCalibrateGyro,
   onChangeGyroSensitivity,
   onToggleGyroInvert,
   onTouchSteer,
@@ -121,11 +123,18 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   remoteRacers,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [zeroFlash, setZeroFlash] = useState(false);
   const [touchSteerVal, setTouchSteerVal] = useState<number | null>(null);
   const steerTrackRef = useRef<HTMLDivElement | null>(null);
   const sheetTrackRef = useRef<HTMLDivElement | null>(null);
   const steerPointerIdRef = useRef<number | null>(null);
   const sheetPointerIdRef = useRef<number | null>(null);
+
+  const handleQuickZero = () => {
+    onCalibrateGyro();
+    setZeroFlash(true);
+    window.setTimeout(() => setZeroFlash(false), 1200);
+  };
 
   const speedVal = speedUnit === 'kmh' ? telemetry.speedKmh : telemetry.speedKts;
   const speedLabel = speedUnit === 'kmh' ? 'km/h' : 'kts';
@@ -220,17 +229,33 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           </div>
         </div>
 
-        {/* Right: Essential 44px+ Thumb Actions (Gyro permission if needed, Camera, Home, Menu) */}
+        {/* Right: Essential 44px+ Thumb Actions (Gyro/Zero, Camera, Home, Menu) */}
         <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
-          {usesGyroSteer && gyroStatus === 'needs_permission' && (
+          {usesGyroSteer && (
             <button
               type="button"
-              onClick={onActivateGyro}
-              className="min-h-[44px] px-2.5 sm:px-3 rounded-2xl border text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap active:scale-95 transition-transform bg-amber-400 text-slate-950 border-amber-300"
-              title="Autoriser le gyroscope sur iPhone"
+              onClick={gyroStatus === 'active' ? handleQuickZero : onActivateGyro}
+              className={`min-h-[44px] px-2.5 sm:px-3 rounded-2xl border text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap active:scale-95 transition-transform ${
+                gyroStatus === 'active'
+                  ? zeroFlash
+                    ? 'bg-emerald-400 border-emerald-300 text-slate-950'
+                    : 'bg-emerald-500/22 border-emerald-400/50 text-emerald-200'
+                  : 'bg-amber-400 text-slate-950 border-amber-300'
+              }`}
+              title={
+                gyroStatus === 'active'
+                  ? 'Recaler la position neutre du téléphone (Zéro)'
+                  : 'Activer le gyroscope du téléphone'
+              }
             >
               <Crosshair className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Activer Gyro</span>
+              <span>
+                {gyroStatus === 'active'
+                  ? zeroFlash
+                    ? 'Zéro ✓'
+                    : 'Zéro'
+                  : 'Gyro'}
+              </span>
             </button>
           )}
 
@@ -344,18 +369,25 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         </div>
       )}
 
-      {/* Single 1-Tap Prompt ONLY when iOS requires explicit sensor permission */}
-      {usesGyroSteer && gyroStatus === 'needs_permission' && (
-        <div className="fixed top-[106px] left-1/2 -translate-x-1/2 z-20 pointer-events-auto px-3 w-full max-w-xs">
-          <button
-            type="button"
-            onClick={onActivateGyro}
-            className="w-full bg-[#0b121e]/94 border border-amber-400/55 rounded-xl px-3 py-2 text-[11px] font-semibold text-amber-200 text-center shadow-lg active:scale-[0.98] transition-transform cursor-pointer"
-          >
-            Touche ici pour autoriser l&apos;inclinaison iPhone (ou glisse en bas à gauche).
-          </button>
-        </div>
-      )}
+      {/* Subtle Sensor Prompt if user chose Gyro on iOS before permission or on device without sensor */}
+      {usesGyroSteer &&
+        (gyroStatus === 'no_sensor' ||
+          gyroStatus === 'needs_permission' ||
+          gyroStatus === 'denied') && (
+          <div className="fixed top-[106px] left-1/2 -translate-x-1/2 z-20 pointer-events-auto px-3 w-full max-w-xs">
+            <button
+              type="button"
+              onClick={onActivateGyro}
+              className="w-full bg-[#0b121e]/94 border border-amber-400/55 rounded-xl px-3 py-2 text-[11px] font-semibold text-amber-200 text-center shadow-lg active:scale-[0.98] transition-transform cursor-pointer"
+            >
+              {gyroStatus === 'needs_permission'
+                ? 'Touche ici ou « Gyro » en haut pour autoriser les capteurs iPhone.'
+                : gyroStatus === 'denied'
+                  ? 'Capteurs refusés sur iPhone : ferme puis rouvre Safari (ou pilote au doigt ci-dessous).'
+                  : 'Capteur gyroscope indisponible — pilote librement au toucher ci-dessous.'}
+            </button>
+          </div>
+        )}
 
       {/* Bottom-Left Thumb Zone: Steering Pad (always touch-usable + shows live Gyro tilt!) */}
       <div
@@ -538,9 +570,9 @@ export const MobileHud: React.FC<MobileHudProps> = ({
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
-                    { id: 'touch', label: 'Tactile', hint: 'Par défaut' },
+                    { id: 'gyro_full', label: 'Gyro complet', hint: 'Tourner + voile' },
                     { id: 'gyro_steer', label: 'Gyro + Pouce', hint: 'Direction gyro' },
-                    { id: 'gyro_full', label: 'Gyro complet', hint: 'Tourner + lever' },
+                    { id: 'touch', label: 'Tactile', hint: '2 pouces' },
                   ] as Array<{ id: MobileControlMode; label: string; hint: string }>
                 ).map((opt) => {
                   const active = controlMode === opt.id;

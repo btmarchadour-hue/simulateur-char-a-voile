@@ -29,32 +29,29 @@ interface DeviceOrientationEventWithPermission {
   requestPermission?: () => Promise<'granted' | 'denied'>;
 }
 
-const GYRO_SETTINGS_KEY = 'cvbm_gyro_settings_v3';
+const GYRO_SETTINGS_KEY = 'cvbm_gyro_settings_v4';
 
 export const GYRO_SENSITIVITY_SPECS: Record<
   GyroSensitivityPreset,
-  { label: string; hint: string; fullLockDeg: number; deadzoneDeg: number; linearMix: number }
+  { label: string; hint: string; rangeDeg: number; deadzoneDeg: number }
 > = {
   doux: {
     label: 'Doux',
     hint: 'Calme',
-    fullLockDeg: 28,
-    deadzoneDeg: 2.0,
-    linearMix: 0.58,
+    rangeDeg: 34,
+    deadzoneDeg: 3.0,
   },
   precis: {
-    label: 'Précis',
-    hint: 'Équilibré',
-    fullLockDeg: 21,
-    deadzoneDeg: 1.5,
-    linearMix: 0.7,
+    label: 'Normal',
+    hint: 'V1 origine',
+    rangeDeg: 26,
+    deadzoneDeg: 2.5,
   },
   vif: {
     label: 'Vif',
     hint: 'Sport',
-    fullLockDeg: 15,
-    deadzoneDeg: 1.1,
-    linearMix: 0.8,
+    rangeDeg: 18,
+    deadzoneDeg: 1.5,
   },
 };
 
@@ -109,7 +106,7 @@ export function supportsDeviceOrientation(): boolean {
   return typeof window !== 'undefined' && 'DeviceOrientationEvent' in window;
 }
 
-export function getScreenAngle(): number {
+function getScreenAngle(): number {
   if (typeof window === 'undefined') return 0;
   const screenAngle = window.screen?.orientation?.angle;
   if (typeof screenAngle === 'number') return ((screenAngle % 360) + 360) % 360;
@@ -119,109 +116,22 @@ export function getScreenAngle(): number {
 }
 
 /**
- * Computes true, full-gain steering tilt relative to Earth's natural horizontal (0° = level!),
- * across BOTH Portrait and Landscape holds at any pitch angle (flat, 45°, or upright 90°).
- *
- * - Landscape (90° / 270°): 3D gravity vector gives exact 1:1 steering-wheel angle with zero gimbal lock.
- * - Portrait (0° / 180°): uses un-attenuated wrist roll (gamma) up to 60° pitch so tilting at a natural
- *   45°–65° hold never loses gain, then smoothly blends into the gimbal-lock-free 3D gravity roll
- *   between 60° and 78° pitch so vertical holds never jump or flip.
- */
-function computeNaturalTiltDegrees(
-  betaDeg: number,
-  gammaDeg: number,
-  screenAngle: number,
-): { steerDeg: number; pitchDeg: number } {
-  const b = (betaDeg * Math.PI) / 180;
-  const g = (gammaDeg * Math.PI) / 180;
-
-  // Earth +Z (UP) expressed in Device frame (W3C Z-X'-Y'' convention)
-  const upX = -Math.cos(b) * Math.sin(g);
-  const upY = Math.sin(b);
-  const upZ = Math.cos(b) * Math.cos(g);
-
-  let sx = upX;
-  let sy = upY;
-  const sz = upZ;
-
-  if (screenAngle === 90) {
-    sx = -upY;
-    sy = upX;
-  } else if (screenAngle === 270) {
-    sx = upY;
-    sy = -upX;
-  } else if (screenAngle === 180) {
-    sx = -upX;
-    sy = -upY;
-  }
-
-  // Gimbal-lock-free gravity roll in screen plane (level = 0°, right tilt = +)
-  const gravitySteerDeg = (Math.atan2(-sx, Math.hypot(sy, sz)) * 180) / Math.PI;
-  const pitchDeg = (Math.atan2(sy, sz) * 180) / Math.PI;
-
-  // Landscape: gravity roll is already exact 1:1 at every pitch angle
-  if (screenAngle === 90 || screenAngle === 270) {
-    return { steerDeg: gravitySteerDeg, pitchDeg };
-  }
-
-  // Portrait: avoid cos(beta) shrinkage during natural 35°–70° wrist banking
-  // while smoothly handing off to gimbal-lock-free gravity roll near vertical (60°–78°).
-  const absBeta = Math.abs(betaDeg);
-  const bankSteerDeg = screenAngle === 180 ? -gammaDeg : gammaDeg;
-  if (absBeta <= 60) {
-    return { steerDeg: bankSteerDeg, pitchDeg };
-  }
-  if (absBeta >= 78) {
-    return { steerDeg: gravitySteerDeg, pitchDeg };
-  }
-  const t = (absBeta - 60) / 18;
-  // Blend safely only when both share sign; otherwise trust gravitySteerDeg
-  const blended =
-    Math.sign(bankSteerDeg) === Math.sign(gravitySteerDeg) || Math.abs(gravitySteerDeg) < 4
-      ? bankSteerDeg * (1 - t) + gravitySteerDeg * t
-      : gravitySteerDeg;
-  return { steerDeg: blended, pitchDeg };
-}
-
-function angleDeltaDeg(current: number, reference: number): number {
-  let d = current - reference;
-  while (d > 180) d -= 360;
-  while (d < -180) d += 360;
-  return d;
-}
-
-/**
- * Speed-adaptive precision shaping: keeps full snappy turn authority at low speeds
- * (buoy roundings & restarts) while softening small center movements at high speeds
- * (> 32 km/h) so straight reaches feel rock-steady.
- */
-export function shapeGyroSteerForSpeed(rawSteer: number, speedKmh: number): number {
-  const abs = Math.abs(rawSteer);
-  if (abs < 0.001) return 0;
-  // 0 at <= 18 km/h (full agility), smoothly up to 1 at >= 52 km/h (high-speed stability)
-  const highSpeedFactor = Math.max(0, Math.min(1, (speedKmh - 18) / 34));
-  const exponent = 1 + highSpeedFactor * 0.65; // 1.0 (agile) -> 1.65 (fine center at high speed)
-  return Math.sign(rawSteer) * Math.pow(abs, exponent);
-}
-
-/**
- * Zero-calibration smartphone tilt controller (iOS + Android, Portrait + Landscape).
- * Steering is ALWAYS anchored to Earth's true horizontal (0° = phone level), so the pilot
- * never needs to press "Zero" or go through a calibration screen!
+ * Restored V1 smartphone tilt controller (DeviceOrientationEvent) across Portrait and Landscape:
+ * - Tilt left/right -> steer (-1..+1)
+ * - Tilt/lift top of phone toward pilot -> border (sheet in), lower away -> choquer (ease out)
+ * - Automatic neutral calibration on start & screen rotation + one-tap Zéro recenter
  */
 export class MobileGyroController {
   private listening = false;
   private listeningAbsolute = false;
-  private neutralSteerOffsetDeg = 0;
-  private neutralPitchDeg = 48;
-  private pitchCalibSamples: number[] = [];
-  private needsAutoPitch = true;
+  private neutralSteerDeg = 0;
+  private neutralPitchDeg = 42;
+  private needsAutoCalibrate = true;
   private smoothSteer = 0;
   private smoothSheet = 0.5;
   private lastRawSteerDeg = 0;
-  private lastRawPitchDeg = 48;
+  private lastRawPitchDeg = 42;
   private lastScreenAngle = 0;
-  private lastEventTimeMs = 0;
   private signalCount = 0;
   private sensitivity: GyroSensitivityPreset = 'precis';
   private invertSteer = false;
@@ -283,15 +193,14 @@ export class MobileGyroController {
     if (!this.listening) {
       this.listening = true;
       this.signalCount = 0;
-      this.lastEventTimeMs = 0;
       this.lastScreenAngle = getScreenAngle();
-      this.needsAutoPitch = true;
-      this.pitchCalibSamples = [];
+      this.needsAutoCalibrate = true;
 
       window.addEventListener('deviceorientation', this.handleOrientation, true);
       window.addEventListener('orientationchange', this.handleScreenRotate);
       window.screen?.orientation?.addEventListener?.('change', this.handleScreenRotate);
 
+      // Android fallback for browsers emitting deviceorientationabsolute
       window.clearTimeout(this.absoluteFallbackTimer);
       this.absoluteFallbackTimer = window.setTimeout(() => {
         if (this.listening && this.signalCount === 0 && !this.listeningAbsolute) {
@@ -302,14 +211,14 @@ export class MobileGyroController {
             true,
           );
         }
-      }, 750);
+      }, 900);
 
       window.clearTimeout(this.noSignalTimer);
       this.noSignalTimer = window.setTimeout(() => {
         if (this.listening && this.signalCount === 0) {
           this.onStatusChange?.('no_sensor');
         }
-      }, 1900);
+      }, 2400);
     }
 
     this.onStatusChange?.(this.signalCount > 0 ? 'active' : 'idle');
@@ -341,25 +250,18 @@ export class MobileGyroController {
     window.screen?.orientation?.removeEventListener?.('change', this.handleScreenRotate);
   }
 
-  /**
-   * Optional manual calibration from Settings (captures current tilt as 0°).
-   */
   public calibrateNeutral(): void {
-    this.neutralSteerOffsetDeg = this.lastRawSteerDeg;
+    this.neutralSteerDeg = this.lastRawSteerDeg;
     this.neutralPitchDeg = this.lastRawPitchDeg;
-    this.needsAutoPitch = false;
-    this.pitchCalibSamples = [];
+    this.needsAutoCalibrate = false;
     this.smoothSteer = 0;
     this.onReading?.(this.getReading());
   }
 
-  /**
-   * Resets steering back to Earth's natural horizontal (0°).
-   */
   public resetNeutralToHorizontal(): void {
-    this.neutralSteerOffsetDeg = 0;
-    this.needsAutoPitch = true;
-    this.pitchCalibSamples = [];
+    this.neutralSteerDeg = 0;
+    this.neutralPitchDeg = this.lastRawPitchDeg;
+    this.needsAutoCalibrate = false;
     this.smoothSteer = 0;
     this.onReading?.(this.getReading());
   }
@@ -377,30 +279,38 @@ export class MobileGyroController {
 
   private handleScreenRotate = (): void => {
     this.lastScreenAngle = getScreenAngle();
-    this.needsAutoPitch = true;
-    this.pitchCalibSamples = [];
+    this.needsAutoCalibrate = true;
     this.smoothSteer = 0;
   };
 
   private handleOrientation = (ev: DeviceOrientationEvent): void => {
     if (ev.beta === null || ev.gamma === null) return;
-    if (!Number.isFinite(ev.beta) || !Number.isFinite(ev.gamma)) return;
 
-    const now = performance.now();
-    const dt =
-      this.lastEventTimeMs > 0
-        ? Math.max(0.004, Math.min(0.12, (now - this.lastEventTimeMs) / 1000))
-        : 0.016;
-    this.lastEventTimeMs = now;
-
+    const beta = ev.beta; // front-back tilt [-180, 180]
+    const gamma = ev.gamma; // left-right tilt [-90, 90]
     const angle = getScreenAngle();
+
     if (angle !== this.lastScreenAngle) {
       this.lastScreenAngle = angle;
-      this.needsAutoPitch = true;
-      this.pitchCalibSamples = [];
+      this.needsAutoCalibrate = true;
     }
 
-    const { steerDeg, pitchDeg } = computeNaturalTiltDegrees(ev.beta, ev.gamma, angle);
+    // Exact V1 screen-relative axis mapping: turn phone right -> +, lift toward pilot -> border +
+    let steerDeg = gamma;
+    let pitchDeg = beta;
+
+    if (angle === 90) {
+      // Landscape-left (home/USB on right): beta tilts steering wheel, -gamma pitches screen
+      steerDeg = beta;
+      pitchDeg = -gamma;
+    } else if (angle === 270) {
+      // Landscape-right (home/USB on left)
+      steerDeg = -beta;
+      pitchDeg = gamma;
+    } else if (angle === 180) {
+      steerDeg = -gamma;
+      pitchDeg = -beta;
+    }
 
     this.lastRawSteerDeg = steerDeg;
     this.lastRawPitchDeg = pitchDeg;
@@ -411,47 +321,39 @@ export class MobileGyroController {
     }
     this.signalCount++;
 
-    // Silently settle neutral viewing pitch for optional gyro_full sail control
-    if (this.needsAutoPitch) {
-      this.pitchCalibSamples.push(pitchDeg);
-      let sum = 0;
-      for (let i = 0; i < this.pitchCalibSamples.length; i++) {
-        sum += this.pitchCalibSamples[i];
-      }
-      this.neutralPitchDeg = sum / this.pitchCalibSamples.length;
-      if (this.pitchCalibSamples.length >= 6) {
-        this.needsAutoPitch = false;
-      }
+    if (this.needsAutoCalibrate) {
+      this.neutralSteerDeg = steerDeg;
+      this.neutralPitchDeg = pitchDeg;
+      this.needsAutoCalibrate = false;
     }
 
-    // Steering defaults to natural gravity horizontal (0°), with optional manual offset from Settings
+    // Steering: V1 feel (±28° from neutral = full steer, calm 2.5° deadzone in Normal)
     const spec = GYRO_SENSITIVITY_SPECS[this.sensitivity];
-    const deltaSteer = angleDeltaDeg(steerDeg, this.neutralSteerOffsetDeg);
-    const signedSteerDeg = this.invertSteer ? -deltaSteer : deltaSteer;
-    const absSteer = Math.abs(signedSteerDeg);
-
+    const rawDeltaSteer = steerDeg - this.neutralSteerDeg;
+    const deltaSteer = this.invertSteer ? -rawDeltaSteer : rawDeltaSteer;
     let targetSteer = 0;
-    if (absSteer > spec.deadzoneDeg) {
-      const effectiveRange = Math.max(8, spec.fullLockDeg - spec.deadzoneDeg);
-      const clamped = Math.min(1, (absSteer - spec.deadzoneDeg) / effectiveRange);
-      const curved = clamped * spec.linearMix + clamped * clamped * (1 - spec.linearMix);
-      targetSteer = Math.sign(signedSteerDeg) * curved;
+    if (Math.abs(deltaSteer) > spec.deadzoneDeg) {
+      const mag = (Math.abs(deltaSteer) - spec.deadzoneDeg) / spec.rangeDeg;
+      const clamped = Math.min(1, mag);
+      targetSteer = Math.sign(deltaSteer) * (clamped * 0.45 + clamped * clamped * 0.55);
     }
 
-    // Optional sheet trim (when user explicitly selects gyro_full + manual sail)
-    const deltaPitch = angleDeltaDeg(pitchDeg, this.neutralPitchDeg);
-    const targetSheet = Math.max(0, Math.min(1, 0.5 + deltaPitch / 40));
+    // Sheet trim: tilting/lifting phone toward pilot (+22°) -> border (1.0),
+    // tilting away (-22°) -> choquer (0.0)
+    const deltaPitch = pitchDeg - this.neutralPitchDeg;
+    const targetSheet = Math.max(0, Math.min(1, 0.5 + deltaPitch / 44));
 
-    // Crisp dt-normalized filter (48ms steer response across 20Hz..120Hz phones)
-    const steerAlpha = 1 - Math.exp(-dt / 0.048);
-    const sheetAlpha = 1 - Math.exp(-dt / 0.085);
+    // Smooth V1 low-pass filter to eliminate micro hand shake
+    this.smoothSteer += (targetSteer - this.smoothSteer) * 0.24;
+    this.smoothSheet += (targetSheet - this.smoothSheet) * 0.18;
 
-    this.smoothSteer += (targetSteer - this.smoothSteer) * steerAlpha;
-    if (Math.abs(this.smoothSteer) < 0.004 && targetSteer === 0) {
-      this.smoothSteer = 0;
-    }
-    this.smoothSheet += (targetSheet - this.smoothSheet) * sheetAlpha;
-
-    this.onReading?.(this.getReading());
+    this.onReading?.({
+      steer: this.smoothSteer,
+      sheetTrim: this.smoothSheet,
+      rawSteerDeg: steerDeg,
+      rawPitchDeg: pitchDeg,
+      screenAngle: angle,
+      hasSignal: true,
+    });
   };
 }
