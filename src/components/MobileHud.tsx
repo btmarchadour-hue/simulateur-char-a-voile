@@ -48,6 +48,7 @@ interface MobileHudProps {
   onChangeControlMode: (mode: MobileControlMode) => void;
   onActivateGyro: () => void;
   onCalibrateGyro: () => void;
+  onOpenGyroCalibration: () => void;
   onTouchSteer: (steer: number | null) => void;
   onSheetChange: (trim: number) => void;
   onToggleAssistSheet: () => void;
@@ -90,6 +91,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   onChangeControlMode,
   onActivateGyro,
   onCalibrateGyro,
+  onOpenGyroCalibration,
   onTouchSteer,
   onSheetChange,
   onToggleAssistSheet,
@@ -113,9 +115,16 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   remoteRacers,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [zeroFlash, setZeroFlash] = useState(false);
   const [touchSteerVal, setTouchSteerVal] = useState<number | null>(null);
   const steerTrackRef = useRef<HTMLDivElement | null>(null);
   const sheetTrackRef = useRef<HTMLDivElement | null>(null);
+
+  const handleQuickZero = () => {
+    onCalibrateGyro();
+    setZeroFlash(true);
+    window.setTimeout(() => setZeroFlash(false), 1200);
+  };
 
   const speedVal = speedUnit === 'kmh' ? telemetry.speedKmh : telemetry.speedKts;
   const speedLabel = speedUnit === 'kmh' ? 'km/h' : 'kts';
@@ -203,25 +212,33 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           </div>
         </div>
 
-        {/* Right: 3 Essential 44px+ Thumb Actions (Gyro/Zero, Camera, Menu) */}
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        {/* Right: Essential 44px+ Thumb Actions (Gyro/Zero, Home, Camera, Menu) */}
+        <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
           {usesGyroSteer && (
             <button
               type="button"
-              onClick={gyroStatus === 'active' ? onCalibrateGyro : onActivateGyro}
-              className={`min-h-[44px] px-3 rounded-2xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              onClick={gyroStatus === 'active' ? handleQuickZero : onOpenGyroCalibration}
+              className={`min-h-[44px] px-2.5 sm:px-3 rounded-2xl border text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap active:scale-95 transition-transform ${
                 gyroStatus === 'active'
-                  ? 'bg-emerald-500/22 border-emerald-400/50 text-emerald-200'
+                  ? zeroFlash
+                    ? 'bg-emerald-400 border-emerald-300 text-slate-950'
+                    : 'bg-emerald-500/22 border-emerald-400/50 text-emerald-200'
                   : 'bg-amber-400 text-slate-950 border-amber-300'
               }`}
               title={
                 gyroStatus === 'active'
                   ? 'Calibrer la position neutre du téléphone'
-                  : 'Activer le gyroscope du téléphone'
+                  : 'Ouvrir le guide de calibration du gyroscope'
               }
             >
               <Crosshair className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{gyroStatus === 'active' ? 'Zéro' : 'Activer Gyro'}</span>
+              <span>
+                {gyroStatus === 'active'
+                  ? zeroFlash
+                    ? 'Zéro ✓'
+                    : 'Zéro'
+                  : 'Gyro'}
+              </span>
             </button>
           )}
 
@@ -229,7 +246,9 @@ export const MobileHud: React.FC<MobileHudProps> = ({
             type="button"
             onClick={onOpenRaceLobby}
             aria-label="Mode Course Multijoueur"
-            className={`min-h-[44px] px-2.5 rounded-2xl border text-xs font-bold flex items-center gap-1 cursor-pointer active:scale-95 transition-transform ${
+            className={`${
+              multiplayerRoomCode ? 'flex' : 'hidden sm:flex'
+            } min-h-[44px] px-2.5 rounded-2xl border text-xs font-bold items-center gap-1 cursor-pointer active:scale-95 transition-transform ${
               multiplayerRoomCode
                 ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
                 : 'bg-[#0b121e]/88 border-white/15 text-emerald-300'
@@ -248,6 +267,16 @@ export const MobileHud: React.FC<MobileHudProps> = ({
             className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#0b121e]/88 border border-white/15 text-slate-100 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
           >
             <Camera className="w-4 h-4" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenWelcome}
+            aria-label="Revenir au menu principal"
+            title="Revenir au menu principal"
+            className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#0b121e]/88 border border-white/15 text-sky-200 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+          >
+            <Home className="w-4 h-4" aria-hidden="true" />
           </button>
 
           <button
@@ -323,19 +352,23 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         </div>
       )}
 
-      {/* Subtle Sensor Prompt if user chose Gyro on iOS before permission or on device without sensor */}
+      {/* Interactive Sensor Prompt if user chose Gyro before permission or on device without sensor */}
       {usesGyroSteer &&
         (gyroStatus === 'no_sensor' ||
           gyroStatus === 'needs_permission' ||
           gyroStatus === 'denied') && (
-          <div className="fixed top-[106px] left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3 w-full max-w-xs">
-            <div className="bg-[#0b121e]/92 border border-amber-400/40 rounded-xl px-3 py-1.5 text-[11px] text-amber-200 text-center">
+          <div className="fixed top-[106px] left-1/2 -translate-x-1/2 z-20 pointer-events-auto px-3 w-full max-w-xs">
+            <button
+              type="button"
+              onClick={onOpenGyroCalibration}
+              className="w-full bg-[#0b121e]/94 border border-amber-400/55 rounded-xl px-3 py-2 text-[11px] font-semibold text-amber-200 text-center shadow-lg active:scale-[0.98] transition-transform cursor-pointer"
+            >
               {gyroStatus === 'needs_permission'
-                ? 'Touchez « Activer Gyro » en haut à droite pour autoriser les capteurs iPhone.'
+                ? 'Gyroscope à autoriser — touche ici pour ouvrir le guide de calibration.'
                 : gyroStatus === 'denied'
-                  ? 'Capteurs refusés sur iPhone : fermez puis rouvrez Safari (ou pilotez au doigt ci-dessous).'
-                  : 'Capteur gyroscope indisponible — pilotez librement au toucher ci-dessous.'}
-            </div>
+                  ? 'Capteurs refusés — touche ici pour débloquer ou passer en Tactile.'
+                  : 'Capteur non détecté — touche ici pour tester ou passer en Tactile.'}
+            </button>
           </div>
         )}
 
@@ -540,23 +573,30 @@ export const MobileHud: React.FC<MobileHudProps> = ({
               </div>
 
               {usesGyroSteer && (
-                <div className="mt-2.5 flex items-center gap-2">
+                <div className="mt-2.5 grid grid-cols-1 gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      if (gyroStatus === 'active') {
-                        onCalibrateGyro();
-                      } else {
-                        onActivateGyro();
-                      }
+                      setMenuOpen(false);
+                      onOpenGyroCalibration();
                     }}
-                    className="flex-1 min-h-[44px] px-3 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="w-full min-h-[46px] px-3 rounded-xl bg-sky-500/20 border border-sky-400/45 text-sky-100 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Crosshair className="w-4 h-4" aria-hidden="true" />
-                    {gyroStatus === 'active'
-                      ? 'Calibrer la position neutre (Zéro)'
-                      : 'Autoriser / Activer le gyroscope'}
+                    <Crosshair className="w-4 h-4 text-sky-300" aria-hidden="true" />
+                    Guide &amp; calibration gyroscope (Test en direct)
                   </button>
+                  {gyroStatus === 'active' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleQuickZero();
+                        setMenuOpen(false);
+                      }}
+                      className="w-full min-h-[44px] px-3 rounded-xl bg-emerald-500/18 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      Recaler le Zéro maintenant
+                    </button>
+                  )}
                 </div>
               )}
             </div>

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Compass,
+  Crosshair,
   Flag,
   Gauge,
   LogIn,
@@ -102,6 +103,8 @@ interface WelcomeOverlayProps {
   onStartSpeedRun30: () => void;
   onAcceptIncomingChallenge: () => void;
   onOpenLeaderboard: () => void;
+  onOpenGyroCalibration: () => void;
+  gyroSensitivityLabel?: string;
 }
 
 const TEST_COURSE_OPTIONS: Array<{ id: QuickCourseMode; label: string; hint: string }> = [
@@ -176,6 +179,8 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   onStartSpeedRun30,
   onAcceptIncomingChallenge,
   onOpenLeaderboard,
+  onOpenGyroCalibration,
+  gyroSensitivityLabel = 'Précis',
 }) => {
   const [mobileTab, setMobileTab] = useState<MobileWelcomeTab>('play');
   const mobileScrollRef = useRef<HTMLDivElement | null>(null);
@@ -565,23 +570,48 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* One-Tap Active Config Summary Row -> jumps directly to Réglages */}
-                <button
-                  type="button"
-                  onClick={() => handleSelectMobileTab('settings')}
-                  className="w-full min-h-[52px] px-3.5 py-2.5 rounded-2xl bg-slate-900/65 border border-white/8 flex items-center justify-between gap-2 text-left active:scale-[0.99] transition-transform cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-slate-400">
-                      Réglages actifs
+                {/* One-Tap Gyro Calibration Guide Shortcut + Active Config Summary */}
+                <div className="space-y-2">
+                  {mobileControlMode !== 'touch' && (
+                    <button
+                      type="button"
+                      onClick={onOpenGyroCalibration}
+                      className="w-full min-h-[52px] px-3.5 py-2.5 rounded-2xl bg-sky-500/14 border border-sky-400/40 flex items-center justify-between gap-2 text-left active:scale-[0.99] transition-transform cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-xl bg-sky-400/20 text-sky-300 flex items-center justify-center shrink-0">
+                          <Crosshair className="w-4 h-4" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white leading-tight truncate">
+                            Calibrer &amp; tester le gyroscope
+                          </div>
+                          <div className="text-[11px] text-sky-200/85 truncate mt-0.5">
+                            Position zéro · Sensibilité {gyroSensitivityLabel}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMobileTab('settings')}
+                    className="w-full min-h-[52px] px-3.5 py-2.5 rounded-2xl bg-slate-900/65 border border-white/8 flex items-center justify-between gap-2 text-left active:scale-[0.99] transition-transform cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-slate-400">
+                        Réglages actifs
+                      </div>
+                      <div className="text-xs font-bold text-slate-100 truncate mt-0.5">
+                        {MOBILE_CONTROL_LABELS[mobileControlMode]} · {activeSail?.shortLabel ?? '4.5'}{' '}
+                        m² · {assistSheet ? 'Voile auto' : 'Voile manuelle'}
+                      </div>
                     </div>
-                    <div className="text-xs font-bold text-slate-100 truncate mt-0.5">
-                      {MOBILE_CONTROL_LABELS[mobileControlMode]} · {activeSail?.shortLabel ?? '4.5'}{' '}
-                      m² · {assistSheet ? 'Voile auto' : 'Voile manuelle'}
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-                </button>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -623,6 +653,20 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                       );
                     })}
                   </div>
+
+                  {mobileControlMode !== 'touch' && (
+                    <button
+                      type="button"
+                      onClick={onOpenGyroCalibration}
+                      className="w-full min-h-[48px] px-3.5 rounded-2xl bg-sky-500/16 border border-sky-400/45 text-sky-100 text-xs font-bold flex items-center justify-between gap-2 active:scale-[0.98] transition-transform cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Crosshair className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                        Guide &amp; calibration gyroscope ({gyroSensitivityLabel})
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                    </button>
+                  )}
 
                   {/* Style */}
                   <div className="grid grid-cols-3 gap-2">

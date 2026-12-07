@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { BeachMinimap } from './components/BeachMinimap';
 import { GaragePanel } from './components/GaragePanel';
+import { GyroCalibrationModal } from './components/GyroCalibrationModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { MobileHud } from './components/MobileHud';
 import { MultiplayerHud } from './components/MultiplayerHud';
@@ -40,9 +41,15 @@ import { BeachSceneController } from './sim/beachScene';
 import {
   type AppUiMode,
   detectDefaultUiMode,
+  GYRO_SENSITIVITY_SPECS,
+  type GyroCalibrationSettings,
+  type GyroReading,
+  type GyroSensitivityPreset,
   type GyroStatus,
+  loadGyroCalibrationSettings,
   type MobileControlMode,
   MobileGyroController,
+  saveGyroCalibrationSettings,
 } from './sim/mobileMotion';
 import { MultiplayerRaceClient } from './sim/multiplayerClient';
 import {
@@ -65,6 +72,7 @@ import {
   vibrateTwoWheelRecord,
 } from './sim/haptics';
 import {
+  completePendingGoogleRedirect,
   computeChronoMedal,
   computeSpeed30Medal,
   computeTwoWheelMedal,
@@ -368,6 +376,13 @@ export function App(): React.ReactElement {
   );
   const [gyroStatus, setGyroStatus] = useState<GyroStatus>('idle');
   const [gyroSteerDisplay, setGyroSteerDisplay] = useState<number>(0);
+  const [gyroSettings, setGyroSettings] = useState<GyroCalibrationSettings>(() =>
+    loadGyroCalibrationSettings(),
+  );
+  const [gyroGuideOpen, setGyroGuideOpen] = useState<boolean>(false);
+  const [gyroLiveReading, setGyroLiveReading] = useState<GyroReading | null>(null);
+  const gyroSettingsRef = useRef<GyroCalibrationSettings>(gyroSettings);
+  const gyroGuideOpenRef = useRef<boolean>(false);
   const wakeLockRef = useRef<ScreenWakeLockManager | null>(null);
 
   // Multiplayer Race Mode state
@@ -415,6 +430,7 @@ export function App(): React.ReactElement {
 
   // Subscribe to Firebase Club Auth state & automatically flush any queued scores on login!
   useEffect(() => {
+    void completePendingGoogleRedirect();
     const unsub = subscribeClubAuth((user) => {
       clubUserRef.current = user;
       setClubUser(user);
@@ -425,15 +441,19 @@ export function App(): React.ReactElement {
         setPilotName(clean);
       }
       if (user && user.emailVerified) {
-        void flushPendingClubScores(resolvedName).then((res) => {
-          if (res.publishedCount > 0) {
-            const rankPart =
-              res.lastRank !== null && res.lastTotal > 0
-                ? ` · #${res.lastRank}/${res.lastTotal} au club !`
-                : ' !';
-            setClubPublishStatus(`Publié automatiquement${rankPart}`);
-          }
-        });
+        void flushPendingClubScores(resolvedName)
+          .then((res) => {
+            if (res.publishedCount > 0) {
+              const rankPart =
+                res.lastRank !== null && res.lastTotal > 0
+                  ? ` · #${res.lastRank}/${res.lastTotal} au club !`
+                  : ' !';
+              setClubPublishStatus(`Publié automatiquement${rankPart}`);
+            }
+          })
+          .catch(() => {
+            // Non-blocking background flush; scores remain queued for retry
+          });
       }
     });
     return unsub;
@@ -480,7 +500,46 @@ export function App(): React.ReactElement {
       setClubAuthBusy(true);
       setClubAuthError(null);
       try {
-        const user = await signInClubWithGoogle();
+        let user: User | null = null;
+        try {
+          user = await signInClubWithGoogle();
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code ?? '')
+              : '';
+          const msg = err instanceof Error ? err.message : '';
+          const combined = `${code} ${msg}`;
+
+          if (combined.includes('unauthorized-domain')) {
+            const host = window.location.hostname || 'ce domaine';
+            setClubAuthError(
+              `Domaine « ${host} » non autorisé par Firebase : ajoute-le dans Firebase Console → Authentication → Paramètres → Domaines autorisés.`,
+            );
+          } else if (combined.includes('popup-blocked')) {
+            setClubAuthError(
+              'Pop-up bloquée : autorise les pop-ups ou ouvre l’appli directement dans Safari/Chrome.',
+            );
+          } else if (combined.includes('operation-not-supported-in-this-environment')) {
+            setClubAuthError(
+              'Ouvre le lien dans Safari ou Chrome (hors navigateur intégré WhatsApp/Messenger) pour te connecter avec Google.',
+            );
+          } else if (combined.includes('network-request-failed')) {
+            setClubAuthError('Erreur réseau : vérifie ta connexion internet et réessaie.');
+          } else if (
+            !combined.includes('popup-closed-by-user') &&
+            !combined.includes('cancelled-popup-request')
+          ) {
+            setClubAuthError(
+              `Connexion Google impossible (${code || 'bloquée par le navigateur'}).`,
+            );
+          }
+          return;
+        }
+
+        // Redirect fallback initiated — page is navigating to Google Sign-In
+        if (!user) return;
+
         clubUserRef.current = user;
         setClubUser(user);
         const resolvedName =
@@ -491,27 +550,24 @@ export function App(): React.ReactElement {
           setPilotName(resolvedName);
         }
 
-        const flushed = await flushPendingClubScores(resolvedName);
-        if (flushed.publishedCount > 0) {
-          pendingClubSubmitRef.current = null;
-          const rankSuffix =
-            flushed.lastRank !== null && flushed.lastTotal > 0
-              ? ` · #${flushed.lastRank}/${flushed.lastTotal} au club !`
-              : ' !';
-          setClubPublishStatus(`Publié automatiquement${rankSuffix}`);
-        } else if (publishPending && pendingClubSubmitRef.current) {
-          const pending = pendingClubSubmitRef.current;
-          await publishScoreToClub({
-            ...pending,
-            pilotName: resolvedName,
-          });
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.includes('popup-blocked')) {
-          setClubAuthError('Pop-up bloquée : autorise les fenêtres pop-up pour te connecter.');
-        } else if (!msg.includes('popup-closed-by-user')) {
-          setClubAuthError('Connexion Google annulée ou bloquée par le navigateur.');
+        try {
+          const flushed = await flushPendingClubScores(resolvedName);
+          if (flushed.publishedCount > 0) {
+            pendingClubSubmitRef.current = null;
+            const rankSuffix =
+              flushed.lastRank !== null && flushed.lastTotal > 0
+                ? ` · #${flushed.lastRank}/${flushed.lastTotal} au club !`
+                : ' !';
+            setClubPublishStatus(`Publié automatiquement${rankSuffix}`);
+          } else if (publishPending && pendingClubSubmitRef.current) {
+            const pending = pendingClubSubmitRef.current;
+            await publishScoreToClub({
+              ...pending,
+              pilotName: resolvedName,
+            });
+          }
+        } catch {
+          setClubPublishStatus('Connecté ! Erreur d’envoi — réessaie au prochain tour.');
         }
       } finally {
         setClubAuthBusy(false);
@@ -545,11 +601,39 @@ export function App(): React.ReactElement {
     mobileControlModeRef.current = mobileControlMode;
   }, [mobileControlMode]);
 
+  useEffect(() => {
+    gyroSettingsRef.current = gyroSettings;
+    saveGyroCalibrationSettings(gyroSettings);
+    gyroRef.current?.setSettings({
+      sensitivity: gyroSettings.sensitivity,
+      invertSteer: gyroSettings.invertSteer,
+    });
+  }, [gyroSettings]);
+
+  useEffect(() => {
+    gyroGuideOpenRef.current = gyroGuideOpen;
+    if (gyroGuideOpen && gyroRef.current) {
+      setGyroLiveReading(gyroRef.current.getReading());
+    }
+  }, [gyroGuideOpen]);
+
   const handleActivateGyro = useCallback(() => {
     if (!gyroRef.current) {
       gyroRef.current = new MobileGyroController({
+        sensitivity: gyroSettingsRef.current.sensitivity,
+        invertSteer: gyroSettingsRef.current.invertSteer,
         onStatusChange: (status) => setGyroStatus(status),
-        onReading: (r) => setGyroSteerDisplay(r.steer),
+        onReading: (r) => {
+          setGyroSteerDisplay(r.steer);
+          if (gyroGuideOpenRef.current) {
+            setGyroLiveReading(r);
+          }
+        },
+      });
+    } else {
+      gyroRef.current.setSettings({
+        sensitivity: gyroSettingsRef.current.sensitivity,
+        invertSteer: gyroSettingsRef.current.invertSteer,
       });
     }
     // CRITICAL FOR iOS SAFARI: requestPermission() MUST run synchronously first
@@ -563,6 +647,28 @@ export function App(): React.ReactElement {
 
   const handleCalibrateGyro = useCallback(() => {
     gyroRef.current?.calibrateNeutral();
+    if (gyroRef.current) {
+      setGyroLiveReading(gyroRef.current.getReading());
+    }
+  }, []);
+
+  const handleOpenGyroCalibration = useCallback(() => {
+    // Trigger sensor permission synchronously inside tap gesture for iOS Safari
+    handleActivateGyro();
+    setGyroGuideOpen(true);
+  }, [handleActivateGyro]);
+
+  const handleFinishGyroCalibration = useCallback(() => {
+    setGyroGuideOpen(false);
+    setGyroSettings((prev) => (prev.calibratedOnce ? prev : { ...prev, calibratedOnce: true }));
+  }, []);
+
+  const handleChangeGyroSensitivity = useCallback((sensitivity: GyroSensitivityPreset) => {
+    setGyroSettings((prev) => ({ ...prev, sensitivity }));
+  }, []);
+
+  const handleToggleGyroInvert = useCallback(() => {
+    setGyroSettings((prev) => ({ ...prev, invertSteer: !prev.invertSteer }));
   }, []);
 
   // Keep screen awake whenever actively playing (prevents smartphone sleep during gyro driving!)
@@ -1519,6 +1625,9 @@ export function App(): React.ReactElement {
     // then arm Audio & Screen Wake Lock so iOS never drops the sensor prompt.
     if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
       handleActivateGyro();
+      if (!gyroSettingsRef.current.calibratedOnce) {
+        setGyroGuideOpen(true);
+      }
     } else {
       wakeLockRef.current?.setWanted(true, 150);
     }
@@ -2145,6 +2254,8 @@ export function App(): React.ReactElement {
             setLeaderboardLapsOverride(null);
             handleOpenLeaderboard(courseMode === 'free' ? 'daily' : 'chrono');
           }}
+          onOpenGyroCalibration={handleOpenGyroCalibration}
+          gyroSensitivityLabel={GYRO_SENSITIVITY_SPECS[gyroSettings.sensitivity].label}
         />
       )}
 
@@ -2165,6 +2276,7 @@ export function App(): React.ReactElement {
               onChangeControlMode={setMobileControlMode}
               onActivateGyro={handleActivateGyro}
               onCalibrateGyro={handleCalibrateGyro}
+              onOpenGyroCalibration={handleOpenGyroCalibration}
               onTouchSteer={(val) => {
                 directSteerRef.current = val;
               }}
@@ -2529,6 +2641,28 @@ export function App(): React.ReactElement {
             simRef.current?.stopRace();
           }}
           onClose={handleCloseRaceLobbyAndDrive}
+        />
+      )}
+
+      {/* Interactive Smartphone Gyroscope Calibration Guide */}
+      {gyroGuideOpen && (
+        <GyroCalibrationModal
+          gyroStatus={gyroStatus}
+          reading={gyroLiveReading}
+          controlMode={mobileControlMode}
+          assistSheet={assistSheet}
+          settings={gyroSettings}
+          onActivateGyro={handleActivateGyro}
+          onCalibrateNeutral={handleCalibrateGyro}
+          onChangeSensitivity={handleChangeGyroSensitivity}
+          onToggleInvertSteer={handleToggleGyroInvert}
+          onChangeControlMode={(mode) => {
+            setMobileControlMode(mode);
+            if (mode !== 'touch') {
+              handleActivateGyro();
+            }
+          }}
+          onFinish={handleFinishGyroCalibration}
         />
       )}
     </main>

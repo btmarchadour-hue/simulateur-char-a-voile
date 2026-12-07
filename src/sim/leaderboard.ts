@@ -1,6 +1,8 @@
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -234,9 +236,49 @@ export function subscribeClubAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
-export async function signInClubWithGoogle(): Promise<User> {
-  const res = await signInWithPopup(auth, googleProvider);
-  return res.user;
+/**
+ * Completes a pending Google signInWithRedirect flow (used as fallback on mobile browsers
+ * that block popups). Safe no-op when no redirect is pending.
+ */
+export async function completePendingGoogleRedirect(): Promise<User | null> {
+  try {
+    const res = await getRedirectResult(auth);
+    return res?.user ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function signInClubWithGoogle(): Promise<User | null> {
+  try {
+    const res = await signInWithPopup(auth, googleProvider);
+    return res.user;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    const isTopLevelWindow = (() => {
+      try {
+        return window.self === window.top;
+      } catch {
+        return false;
+      }
+    })();
+
+    // On standalone mobile browsers (Safari/Chrome), if popup is blocked or unsupported,
+    // automatically fall back to full-page redirect so sign-in still succeeds smoothly.
+    if (
+      isTopLevelWindow &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+
+    throw err;
+  }
 }
 
 export async function signOutClub(): Promise<void> {
@@ -447,6 +489,12 @@ export async function submitClubScore(
   }
 }
 
+let flushingPendingPromise: Promise<{
+  publishedCount: number;
+  lastRank: number | null;
+  lastTotal: number;
+}> | null = null;
+
 export async function flushPendingClubScores(
   pilotNameOverride?: string,
 ): Promise<{ publishedCount: number; lastRank: number | null; lastTotal: number }> {
@@ -459,22 +507,32 @@ export async function flushPendingClubScores(
     return { publishedCount: 0, lastRank: null, lastTotal: 0 };
   }
 
-  let publishedCount = 0;
-  let lastRank: number | null = null;
-  let lastTotal = 0;
-  for (const item of queue) {
-    const res = await submitClubScore({
-      ...item,
-      pilotName: pilotNameOverride || item.pilotName,
-    });
-    if (res.saved) {
-      publishedCount += 1;
-      lastRank = res.rank;
-      lastTotal = res.total;
+  if (flushingPendingPromise) {
+    return flushingPendingPromise;
+  }
+
+  flushingPendingPromise = (async () => {
+    let publishedCount = 0;
+    let lastRank: number | null = null;
+    let lastTotal = 0;
+    for (const item of queue) {
+      const res = await submitClubScore({
+        ...item,
+        pilotName: pilotNameOverride || item.pilotName,
+      });
+      if (res.saved) {
+        publishedCount += 1;
+        lastRank = res.rank;
+        lastTotal = res.total;
+      }
     }
-  }
-  if (publishedCount === queue.length) {
-    clearPendingClubScores();
-  }
-  return { publishedCount, lastRank, lastTotal };
+    if (publishedCount === queue.length) {
+      clearPendingClubScores();
+    }
+    return { publishedCount, lastRank, lastTotal };
+  })().finally(() => {
+    flushingPendingPromise = null;
+  });
+
+  return flushingPendingPromise;
 }
