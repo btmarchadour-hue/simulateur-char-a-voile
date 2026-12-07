@@ -251,6 +251,7 @@ export function App(): React.ReactElement {
   const keySteerRef = useRef<number>(0);
   const buttonSteerRef = useRef<-1 | 0 | 1>(0);
   const directSteerRef = useRef<number | null>(null);
+  const directSheetRef = useRef<number | null>(null);
   const dragSteerRef = useRef<number | null>(null);
   const prevDriveCamRef = useRef<CameraMode>('haute');
   const showWelcomeRef = useRef<boolean>(true);
@@ -1355,7 +1356,11 @@ export function App(): React.ReactElement {
           s.input.steer = keySteerRef.current;
         }
 
-        if (
+        if (directSheetRef.current !== null) {
+          s.assistSheet = false;
+          s.brakingToWind = false;
+          s.input.sheetTrim = directSheetRef.current;
+        } else if (
           gyroReading?.hasSignal &&
           mobileControlModeRef.current === 'gyro_full' &&
           !s.assistSheet
@@ -2267,6 +2272,15 @@ export function App(): React.ReactElement {
                 directSteerRef.current = val;
               }}
               onSheetChange={(val) => {
+                if (val === null) {
+                  if (directSheetRef.current !== null) {
+                    gyroRef.current?.syncSheetTrim(directSheetRef.current);
+                  }
+                  directSheetRef.current = null;
+                  return;
+                }
+                directSheetRef.current = val;
+                gyroRef.current?.syncSheetTrim(val);
                 if (simRef.current) {
                   simRef.current.assistSheet = false;
                   simRef.current.brakingToWind = false;
@@ -2274,6 +2288,7 @@ export function App(): React.ReactElement {
                 }
               }}
               onToggleAssistSheet={() => {
+                directSheetRef.current = null;
                 if (simRef.current) {
                   simRef.current.assistSheet = !simRef.current.assistSheet;
                 }

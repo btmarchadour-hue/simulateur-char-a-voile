@@ -55,7 +55,7 @@ interface MobileHudProps {
   onChangeGyroSensitivity: (preset: GyroSensitivityPreset) => void;
   onToggleGyroInvert: () => void;
   onTouchSteer: (steer: number | null) => void;
-  onSheetChange: (trim: number) => void;
+  onSheetChange: (trim: number | null) => void;
   onToggleAssistSheet: () => void;
   onCycleCamera: () => void;
   onResetPosition: () => void;
@@ -125,10 +125,14 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [zeroFlash, setZeroFlash] = useState(false);
   const [touchSteerVal, setTouchSteerVal] = useState<number | null>(null);
+  const [touchSheetVal, setTouchSheetVal] = useState<number | null>(null);
+  const [sheetDragging, setSheetDragging] = useState(false);
   const steerTrackRef = useRef<HTMLDivElement | null>(null);
   const sheetTrackRef = useRef<HTMLDivElement | null>(null);
   const steerPointerIdRef = useRef<number | null>(null);
   const sheetPointerIdRef = useRef<number | null>(null);
+  const sheetGrabOffsetPxRef = useRef<number>(0);
+  const sheetReleaseTimerRef = useRef<number>(0);
 
   const handleQuickZero = () => {
     onCalibrateGyro();
@@ -144,6 +148,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   const usesGyroSteer = controlMode === 'gyro_full' || controlMode === 'gyro_steer';
   const usesGyroSheet = controlMode === 'gyro_full';
   const displaySteer = touchSteerVal !== null ? touchSteerVal : usesGyroSteer ? gyroSteer : telemetry.steer;
+  const displaySheetTrim = touchSheetVal !== null ? touchSheetVal : telemetry.effectiveSheetTrim;
 
   const flowLabel =
     telemetry.sailFlow === 'optimal'
@@ -179,16 +184,52 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   const releaseSheet = (pointerId?: number) => {
     if (pointerId !== undefined && sheetPointerIdRef.current !== pointerId) return;
     sheetPointerIdRef.current = null;
+    sheetGrabOffsetPxRef.current = 0;
+    setSheetDragging(false);
+    onSheetChange(null);
+    window.clearTimeout(sheetReleaseTimerRef.current);
+    sheetReleaseTimerRef.current = window.setTimeout(() => {
+      setTouchSheetVal(null);
+    }, 180);
   };
 
-  const updateSheetFromPointer = (clientY: number) => {
+  const computeSheetFromClientY = (clientY: number, grabOffsetPx: number): number | null => {
+    const el = sheetTrackRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    // Exact match with handle visual travel: 14% top = Choquer (0), 86% bottom = Border (1)
+    const trackTop = rect.top + rect.height * 0.14;
+    const trackSpan = Math.max(1, rect.height * 0.72);
+    const norm = (clientY - grabOffsetPx - trackTop) / trackSpan;
+    return Math.max(0, Math.min(1, norm));
+  };
+
+  const beginSheetDrag = (clientY: number) => {
+    window.clearTimeout(sheetReleaseTimerRef.current);
     const el = sheetTrackRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    // Bottom = Border (1), Top = Choquer (0) — natural pulling motion toward pilot!
-    const norm = (clientY - rect.top) / Math.max(1, rect.height);
-    const clamped = Math.max(0, Math.min(1, norm));
-    onSheetChange(clamped);
+    const trackTop = rect.top + rect.height * 0.14;
+    const trackSpan = Math.max(1, rect.height * 0.72);
+    const currentTrim = touchSheetVal !== null ? touchSheetVal : telemetry.effectiveSheetTrim;
+    const handleCenterY = trackTop + currentTrim * trackSpan;
+    const diffPx = clientY - handleCenterY;
+    // Grabbing near the orange handle attaches with zero jump; tapping far moves directly
+    const grabOffset = Math.abs(diffPx) <= 36 ? diffPx : 0;
+    sheetGrabOffsetPxRef.current = grabOffset;
+    setSheetDragging(true);
+    const nextTrim = computeSheetFromClientY(clientY, grabOffset);
+    if (nextTrim !== null) {
+      setTouchSheetVal(nextTrim);
+      onSheetChange(nextTrim);
+    }
+  };
+
+  const updateSheetFromPointer = (clientY: number) => {
+    const nextTrim = computeSheetFromClientY(clientY, sheetGrabOffsetPxRef.current);
+    if (nextTrim === null) return;
+    setTouchSheetVal(nextTrim);
+    onSheetChange(nextTrim);
   };
 
   return (
@@ -449,7 +490,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
       {/* Bottom-Right Thumb Zone: Sail Sheet Control (Vertical Thumb Pull OR Live Gyro Pitch Gauge) */}
       <div
-        className="fixed right-3 z-20 flex flex-col items-end gap-2 pointer-events-auto select-none"
+        className="fixed right-3 z-20 flex flex-col items-end gap-2 pointer-events-auto select-none touch-none"
         style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
       >
         <button
@@ -471,40 +512,47 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           aria-label="Réglage de l'écoute de voile"
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={Math.round(telemetry.effectiveSheetTrim * 100)}
+          aria-valuenow={Math.round(displaySheetTrim * 100)}
           onPointerDown={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             sheetPointerIdRef.current = e.pointerId;
             try {
               e.currentTarget.setPointerCapture(e.pointerId);
             } catch {
               // ignore on browsers without pointer capture
             }
-            updateSheetFromPointer(e.clientY);
+            beginSheetDrag(e.clientY);
           }}
           onPointerMove={(e) => {
             if (sheetPointerIdRef.current === e.pointerId) {
+              e.preventDefault();
+              e.stopPropagation();
               updateSheetFromPointer(e.clientY);
             }
           }}
           onPointerUp={(e) => releaseSheet(e.pointerId)}
           onPointerCancel={(e) => releaseSheet(e.pointerId)}
           onLostPointerCapture={(e) => releaseSheet(e.pointerId)}
-          className="relative w-[64px] h-[176px] rounded-2xl bg-[#0b121e]/82 border border-white/18 flex flex-col items-center justify-between py-2.5 touch-none cursor-ns-resize"
+          className={`relative w-[72px] h-[192px] rounded-2xl bg-[#0b121e]/86 border flex flex-col items-center justify-between py-2.5 touch-none cursor-ns-resize ${
+            sheetDragging ? 'border-orange-400/75' : 'border-white/18'
+          }`}
         >
           <span className="text-[9px] font-bold text-sky-300 pointer-events-none">Choquer</span>
 
           {/* Vertical Sail Fill Bar */}
-          <div className="relative w-2.5 flex-1 my-1.5 rounded-full bg-slate-800 overflow-hidden pointer-events-none">
+          <div className="relative w-3 flex-1 my-1.5 rounded-full bg-slate-800 overflow-hidden pointer-events-none">
             <div
-              className={`absolute top-0 left-0 right-0 rounded-full transition-all duration-75 ${
+              className={`absolute top-0 left-0 right-0 rounded-full ${
+                sheetDragging ? '' : 'transition-[height] duration-75'
+              } ${
                 telemetry.sailFlow === 'optimal'
                   ? 'bg-emerald-400'
                   : telemetry.sailFlow === 'decroche'
                     ? 'bg-amber-400'
                     : 'bg-sky-400'
               }`}
-              style={{ height: `${Math.round(telemetry.effectiveSheetTrim * 100)}%` }}
+              style={{ height: `${Math.round(displaySheetTrim * 100)}%` }}
             />
           </div>
 
@@ -512,13 +560,15 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
           {/* Tactile Sheet Handle */}
           <div
-            className="absolute left-1/2 -ml-6 w-12 h-8 -mt-4 rounded-xl bg-orange-500 border-2 border-white shadow-lg flex items-center justify-center pointer-events-none transition-all duration-75"
+            className={`absolute left-1/2 -ml-6 w-12 h-8 -mt-4 rounded-xl bg-orange-500 border-2 border-white shadow-lg flex items-center justify-center pointer-events-none ${
+              sheetDragging ? 'scale-105' : 'transition-[top] duration-75'
+            }`}
             style={{
-              top: `${16 + telemetry.effectiveSheetTrim * 68}%`,
+              top: `${14 + displaySheetTrim * 72}%`,
             }}
           >
             <span className="font-mono-tabular text-[10px] font-extrabold text-white">
-              {Math.round(telemetry.effectiveSheetTrim * 100)}%
+              {Math.round(displaySheetTrim * 100)}%
             </span>
           </div>
         </div>

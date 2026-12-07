@@ -266,6 +266,17 @@ export class MobileGyroController {
     this.onReading?.(this.getReading());
   }
 
+  /**
+   * Re-anchors pitch neutral so the phone's current tilt matches a user-chosen touch sheetTrim.
+   * Prevents gyro_full from snapping the sail back when using the vertical touch sail slider.
+   */
+  public syncSheetTrim(trim: number): void {
+    const clamped = Math.max(0, Math.min(1, trim));
+    this.smoothSheet = clamped;
+    this.neutralPitchDeg = this.lastRawPitchDeg - (clamped - 0.5) * 44;
+    this.needsAutoCalibrate = false;
+  }
+
   public getReading(): GyroReading {
     return {
       steer: this.smoothSteer,
