@@ -519,6 +519,7 @@ export class BeachSceneController {
 
   // Camera gesture state
   private pointerDown = false;
+  private activePointerId: number | null = null;
   private pointerButton = 0;
   private dragStartX = 0;
   private dragStartY = 0;
@@ -709,6 +710,7 @@ export class BeachSceneController {
     dom.addEventListener('contextmenu', this.handleContextMenu);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
     dom.addEventListener('webglcontextlost', this.handleContextLost);
     dom.addEventListener('webglcontextrestored', this.handleContextRestored);
 
@@ -2296,14 +2298,16 @@ export class BeachSceneController {
       return;
     }
 
+    if (this.pointerDown) return;
     this.pointerDown = true;
+    this.activePointerId = e.pointerId;
     this.pointerButton = e.button;
     this.dragStartX = e.clientX;
     this.dragStartY = e.clientY;
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
-    if (!this.pointerDown) return;
+    if (!this.pointerDown || e.pointerId !== this.activePointerId) return;
     const dx = e.clientX - this.dragStartX;
     const dy = e.clientY - this.dragStartY;
 
@@ -2331,24 +2335,18 @@ export class BeachSceneController {
       );
       this.dragStartX = e.clientX;
       this.dragStartY = e.clientY;
-    } else if (!this.forceMapView && this.cameraMode !== 'dessus') {
+    } else if (!this.forceMapView) {
       const steerVal = THREE.MathUtils.clamp(dx / 110, -1, 1);
       this.onDragSteer?.(steerVal);
     }
   };
 
-  private handlePointerUp = (): void => {
+  private handlePointerUp = (e?: PointerEvent): void => {
     if (!this.pointerDown) return;
+    if (e && this.activePointerId !== null && e.pointerId !== this.activePointerId) return;
     this.pointerDown = false;
-    if (
-      this.cameraMode !== 'atelier' &&
-      this.cameraMode !== 'satellite' &&
-      this.cameraMode !== 'pieton' &&
-      this.cameraMode !== 'dessus' &&
-      !this.forceMapView
-    ) {
-      this.onDragSteer?.(null);
-    }
+    this.activePointerId = null;
+    this.onDragSteer?.(null);
   };
 
   private handleContextLost = (e: Event): void => {
@@ -3100,6 +3098,7 @@ export class BeachSceneController {
     dom.removeEventListener('contextmenu', this.handleContextMenu);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
     dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 

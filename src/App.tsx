@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { BeachMinimap } from './components/BeachMinimap';
 import { GaragePanel } from './components/GaragePanel';
-import { GyroCalibrationModal } from './components/GyroCalibrationModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { MobileHud } from './components/MobileHud';
 import { MultiplayerHud } from './components/MultiplayerHud';
@@ -41,15 +40,14 @@ import { BeachSceneController } from './sim/beachScene';
 import {
   type AppUiMode,
   detectDefaultUiMode,
-  GYRO_SENSITIVITY_SPECS,
   type GyroCalibrationSettings,
-  type GyroReading,
   type GyroSensitivityPreset,
   type GyroStatus,
   loadGyroCalibrationSettings,
   type MobileControlMode,
   MobileGyroController,
   saveGyroCalibrationSettings,
+  shapeGyroSteerForSpeed,
 } from './sim/mobileMotion';
 import { MultiplayerRaceClient } from './sim/multiplayerClient';
 import {
@@ -367,7 +365,7 @@ export function App(): React.ReactElement {
   const [panoramaStorageNotice, setPanoramaStorageNotice] = useState<string | null>(null);
 
   const [uiMode, setUiMode] = useState<AppUiMode>(() => loadSavedUiMode());
-  const [mobileControlMode, setMobileControlMode] = useState<MobileControlMode>('gyro_full');
+  const [mobileControlMode, setMobileControlMode] = useState<MobileControlMode>('touch');
   const [assistSheet, setAssistSheet] = useState<boolean>(false);
   const [windChoice, setWindChoice] = useState<WindChoicePreset>('live');
   const [rideStyle, setRideStyle] = useState<RideStylePreset>('normal');
@@ -379,10 +377,7 @@ export function App(): React.ReactElement {
   const [gyroSettings, setGyroSettings] = useState<GyroCalibrationSettings>(() =>
     loadGyroCalibrationSettings(),
   );
-  const [gyroGuideOpen, setGyroGuideOpen] = useState<boolean>(false);
-  const [gyroLiveReading, setGyroLiveReading] = useState<GyroReading | null>(null);
   const gyroSettingsRef = useRef<GyroCalibrationSettings>(gyroSettings);
-  const gyroGuideOpenRef = useRef<boolean>(false);
   const wakeLockRef = useRef<ScreenWakeLockManager | null>(null);
 
   // Multiplayer Race Mode state
@@ -610,24 +605,20 @@ export function App(): React.ReactElement {
     });
   }, [gyroSettings]);
 
-  useEffect(() => {
-    gyroGuideOpenRef.current = gyroGuideOpen;
-    if (gyroGuideOpen && gyroRef.current) {
-      setGyroLiveReading(gyroRef.current.getReading());
-    }
-  }, [gyroGuideOpen]);
-
   const handleActivateGyro = useCallback(() => {
     if (!gyroRef.current) {
       gyroRef.current = new MobileGyroController({
         sensitivity: gyroSettingsRef.current.sensitivity,
         invertSteer: gyroSettingsRef.current.invertSteer,
-        onStatusChange: (status) => setGyroStatus(status),
+        onStatusChange: (status) => {
+          setGyroStatus(status);
+          // Seamless silent fallback to Touch if phone blocks or lacks motion sensor
+          if (status === 'no_sensor' || status === 'denied') {
+            setMobileControlMode('touch');
+          }
+        },
         onReading: (r) => {
           setGyroSteerDisplay(r.steer);
-          if (gyroGuideOpenRef.current) {
-            setGyroLiveReading(r);
-          }
         },
       });
     } else {
@@ -647,20 +638,10 @@ export function App(): React.ReactElement {
 
   const handleCalibrateGyro = useCallback(() => {
     gyroRef.current?.calibrateNeutral();
-    if (gyroRef.current) {
-      setGyroLiveReading(gyroRef.current.getReading());
-    }
   }, []);
 
-  const handleOpenGyroCalibration = useCallback(() => {
-    // Trigger sensor permission synchronously inside tap gesture for iOS Safari
-    handleActivateGyro();
-    setGyroGuideOpen(true);
-  }, [handleActivateGyro]);
-
-  const handleFinishGyroCalibration = useCallback(() => {
-    setGyroGuideOpen(false);
-    setGyroSettings((prev) => (prev.calibratedOnce ? prev : { ...prev, calibratedOnce: true }));
+  const handleResetGyroHorizontal = useCallback(() => {
+    gyroRef.current?.resetNeutralToHorizontal();
   }, []);
 
   const handleChangeGyroSensitivity = useCallback((sensitivity: GyroSensitivityPreset) => {
@@ -1374,7 +1355,7 @@ export function App(): React.ReactElement {
         } else if (dragSteerRef.current !== null) {
           s.input.steer = dragSteerRef.current;
         } else if (gyroReading?.hasSignal) {
-          s.input.steer = gyroReading.steer;
+          s.input.steer = shapeGyroSteerForSpeed(gyroReading.steer, s.speedMs * 3.6);
         } else if (!s.brakingToWind) {
           s.input.steer = keySteerRef.current;
         }
@@ -1625,9 +1606,6 @@ export function App(): React.ReactElement {
     // then arm Audio & Screen Wake Lock so iOS never drops the sensor prompt.
     if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
       handleActivateGyro();
-      if (!gyroSettingsRef.current.calibratedOnce) {
-        setGyroGuideOpen(true);
-      }
     } else {
       wakeLockRef.current?.setWanted(true, 150);
     }
@@ -2254,8 +2232,15 @@ export function App(): React.ReactElement {
             setLeaderboardLapsOverride(null);
             handleOpenLeaderboard(courseMode === 'free' ? 'daily' : 'chrono');
           }}
-          onOpenGyroCalibration={handleOpenGyroCalibration}
-          gyroSensitivityLabel={GYRO_SENSITIVITY_SPECS[gyroSettings.sensitivity].label}
+          gyroStatus={gyroStatus}
+          gyroSteer={gyroSteerDisplay}
+          gyroSensitivity={gyroSettings.sensitivity}
+          gyroInvertSteer={gyroSettings.invertSteer}
+          onActivateGyro={handleActivateGyro}
+          onCalibrateGyro={handleCalibrateGyro}
+          onResetGyroHorizontal={handleResetGyroHorizontal}
+          onChangeGyroSensitivity={handleChangeGyroSensitivity}
+          onToggleGyroInvert={handleToggleGyroInvert}
         />
       )}
 
@@ -2273,14 +2258,22 @@ export function App(): React.ReactElement {
               controlMode={mobileControlMode}
               gyroStatus={gyroStatus}
               gyroSteer={gyroSteerDisplay}
+              gyroSensitivity={gyroSettings.sensitivity}
+              gyroInvertSteer={gyroSettings.invertSteer}
               onChangeControlMode={setMobileControlMode}
               onActivateGyro={handleActivateGyro}
-              onCalibrateGyro={handleCalibrateGyro}
-              onOpenGyroCalibration={handleOpenGyroCalibration}
+              onChangeGyroSensitivity={handleChangeGyroSensitivity}
+              onToggleGyroInvert={handleToggleGyroInvert}
               onTouchSteer={(val) => {
+                if (val !== null) {
+                  dragSteerRef.current = null;
+                }
                 directSteerRef.current = val;
               }}
               onSheetChange={(val) => {
+                if (mobileControlModeRef.current === 'gyro_full') {
+                  setMobileControlMode('gyro_steer');
+                }
                 if (simRef.current) {
                   simRef.current.assistSheet = false;
                   simRef.current.brakingToWind = false;
@@ -2641,28 +2634,6 @@ export function App(): React.ReactElement {
             simRef.current?.stopRace();
           }}
           onClose={handleCloseRaceLobbyAndDrive}
-        />
-      )}
-
-      {/* Interactive Smartphone Gyroscope Calibration Guide */}
-      {gyroGuideOpen && (
-        <GyroCalibrationModal
-          gyroStatus={gyroStatus}
-          reading={gyroLiveReading}
-          controlMode={mobileControlMode}
-          assistSheet={assistSheet}
-          settings={gyroSettings}
-          onActivateGyro={handleActivateGyro}
-          onCalibrateNeutral={handleCalibrateGyro}
-          onChangeSensitivity={handleChangeGyroSensitivity}
-          onToggleInvertSteer={handleToggleGyroInvert}
-          onChangeControlMode={(mode) => {
-            setMobileControlMode(mode);
-            if (mode !== 'touch') {
-              handleActivateGyro();
-            }
-          }}
-          onFinish={handleFinishGyroCalibration}
         />
       )}
     </main>
