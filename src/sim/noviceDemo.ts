@@ -379,33 +379,66 @@ export class NoviceVoiceOver {
     const voices = window.speechSynthesis.getVoices();
     if (!voices || voices.length === 0) return;
 
-    const frenchVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('fr'));
-    if (frenchVoices.length === 0) return;
+    const normLang = (lang: string): string => lang.toLowerCase().replace(/_/g, '-');
+    const isCanadian = (v: SpeechSynthesisVoice): boolean => {
+      const lang = normLang(v.lang);
+      const name = v.name.toLowerCase();
+      return (
+        lang.startsWith('fr-ca') ||
+        name.includes('canada') ||
+        name.includes('québec') ||
+        name.includes('quebec') ||
+        name.includes('amélie') ||
+        name.includes('amelie') ||
+        name.includes('chantal')
+      );
+    };
 
-    // Prefer natural French voices (Google français, Apple Thomas/Amélie/Audrey, Microsoft Denise/Henri)
+    const allFrench = voices.filter((v) => normLang(v.lang).startsWith('fr'));
+    if (allFrench.length === 0) return;
+
+    // Strictly prefer France (fr-FR) voices — fixes Android reporting "fr_FR" with underscore
+    // which previously fell back alphabetically to "fr-CA" (Québécois)!
+    const franceVoices = allFrench.filter(
+      (v) => normLang(v.lang).startsWith('fr-fr') && !isCanadian(v),
+    );
+    const pool =
+      franceVoices.length > 0
+        ? franceVoices
+        : allFrench.filter((v) => !isCanadian(v));
+    const candidates = pool.length > 0 ? pool : allFrench;
+
+    // Prefer natural France voices (Google fr-FR, Apple Thomas/Audrey/Aurélie/Marie, Microsoft Denise/Henri/Rémy)
     const priorityNames = [
       'google français',
+      'fr-fr-x-frd',
+      'fr-fr-x-frc',
+      'fr-fr-x-fra',
       'thomas',
-      'amélie',
-      'amelie',
       'audrey',
       'aurélie',
+      'aurelie',
+      'marie',
       'denise',
       'henri',
+      'vivienne',
+      'rémy',
+      'remy',
       'hortense',
       'natural',
+      'enhanced',
+      'premium',
     ];
     for (const key of priorityNames) {
-      const match = frenchVoices.find(
-        (v) => v.lang.toLowerCase().startsWith('fr-fr') && v.name.toLowerCase().includes(key),
-      );
+      const match = candidates.find((v) => v.name.toLowerCase().includes(key));
       if (match) {
         this.preferredVoice = match;
         return;
       }
     }
-    const frFr = frenchVoices.find((v) => v.lang.toLowerCase() === 'fr-fr');
-    this.preferredVoice = frFr ?? frenchVoices[0];
+
+    const exactFrFr = candidates.find((v) => normLang(v.lang) === 'fr-fr');
+    this.preferredVoice = exactFrFr ?? candidates[0];
   }
 
   public isSupported(): boolean {
