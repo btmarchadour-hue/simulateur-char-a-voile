@@ -259,19 +259,19 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
               </div>
             </div>
 
-            {/* Vector Color Legend */}
+            {/* Vector Color Legend (3 petites flèches sur la voile) */}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-300 pt-2 border-t border-white/8">
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-blue-500 shrink-0" aria-hidden="true" />
-                Vent réel
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-cyan-400 shrink-0" aria-hidden="true" />
-                Vent apparent (voile)
+                <span className="w-2.5 h-2.5 rounded-sm bg-sky-400 shrink-0" aria-hidden="true" />
+                Voile ouverte (faseye → border)
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400 shrink-0" aria-hidden="true" />
-                Poussée / Propulsion
+                Réglage optimal (poussée max)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-orange-500 shrink-0" aria-hidden="true" />
+                Trop bordée (décroche → choquer)
               </span>
             </div>
 

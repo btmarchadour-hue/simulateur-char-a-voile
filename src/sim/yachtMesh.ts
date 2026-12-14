@@ -52,10 +52,10 @@ export interface YachtRigHandles {
   ledGreenMat: THREE.MeshStandardMaterial;
   ledRedMat: THREE.MeshStandardMaterial;
   contactShadow: THREE.Mesh;
-  arrowTrueWind: SleekVectorArrow3D;
-  arrowApparentWind: SleekVectorArrow3D;
-  arrowDriveForce: SleekVectorArrow3D;
-  sailVectorOriginNode: THREE.Mesh;
+  sailWindArrows: SleekVectorArrow3D[];
+  sailArrowPins: THREE.Mesh[];
+  sailMastHeightM: number;
+  sailBoomLengthM: number;
   vectorsGroup: THREE.Group;
   dispose: () => void;
 }
@@ -66,6 +66,13 @@ const _segMid = new THREE.Vector3();
 const _segQuat = new THREE.Quaternion();
 const _vecDir = new THREE.Vector3();
 const _vecQuat = new THREE.Quaternion();
+const _sailArrowColor = new THREE.Color('#22c55e');
+
+const SAIL_ARROW_TIERS = [
+  { v: 0.27, lenScale: 1.0, phase: 0.0 },
+  { v: 0.51, lenScale: 1.08, phase: 2.1 },
+  { v: 0.74, lenScale: 0.90, phase: 4.2 },
+] as const;
 
 function buildSleekShaftGeometry(): THREE.BufferGeometry {
   // Ultra-sleek tapered crossed-fin blade matching the beach wind arrows (unit length 0..1 along +Y)
@@ -82,8 +89,8 @@ function buildSleekShaftGeometry(): THREE.BufferGeometry {
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
   };
 
-  const wTail = 0.018;
-  const wNeck = 0.036;
+  const wTail = 0.022;
+  const wNeck = 0.044;
   // Horizontal fin (XY plane) + orthogonal crossed fin (ZY plane) so razor-sharp from EVERY camera angle
   pushQuad(-wTail, 0, 0, wTail, 0, 0, wNeck, 1, 0, -wNeck, 1, 0);
   pushQuad(0, 0, -wTail, 0, 0, wTail, 0, 1, wNeck, 0, 1, -wNeck);
@@ -111,7 +118,7 @@ function buildSleekHeadGeometry(): THREE.BufferGeometry {
   const tipY = 0.38;
   const notchY = 0.06;
   const wingY = 0.0;
-  const wingW = 0.145;
+  const wingW = 0.165;
 
   // Horizontal swept wings (XY plane)
   pushTri(0, tipY, 0, -wingW, wingY, 0, 0, notchY, 0);
@@ -1472,19 +1479,28 @@ export function buildLandYachtMesh(
   contactShadow.position.set(0, 0.025, 0.2);
   root.add(contactShadow);
 
-  // 9. Clean, Compact 3-Arrow Sail Vectors directly on the sail:
-  //    1. Vent réel (bleu)  2. Vent apparent (cyan)  3. Poussée (vert)
+  // 9. Pedagogical 3-Arrow Sail Wind Vectors attached directly to boomPivot
+  //    (stays 100% locked onto the sail through heel, mast rake, mast bend & boom swing!):
+  //    3 compact arrows at 27% / 51% / 74% sail height arriving from the exact apparent wind
+  //    direction and colored dynamically by sail trim efficiency:
+  //    Sky blue = luffing (Border) | Emerald green = optimal | Orange = stalled (Choquer)
   const vectorsGroup = new THREE.Group();
   vectorsGroup.visible = false;
-  root.add(vectorsGroup);
+  boomPivot.add(vectorsGroup);
 
   const sleekShaftGeom = track(buildSleekShaftGeometry());
   const sleekHeadGeom = track(buildSleekHeadGeometry());
+  const pinGeo = track(new THREE.SphereGeometry(0.032, 10, 8));
+  const pinMat = track(
+    new THREE.MeshBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.92 }),
+  );
 
-  const makeSleekVectorArrow = (colorHex: string): SleekVectorArrow3D => {
+  const sailWindArrows: SleekVectorArrow3D[] = [];
+  const sailArrowPins: THREE.Mesh[] = [];
+  for (let i = 0; i < SAIL_ARROW_TIERS.length; i++) {
     const mat = track(
       new THREE.MeshBasicMaterial({
-        color: colorHex,
+        color: '#22c55e',
         transparent: true,
         opacity: 0.96,
         side: THREE.DoubleSide,
@@ -1494,24 +1510,17 @@ export function buildLandYachtMesh(
     const group = new THREE.Group();
     const shaft = new THREE.Mesh(sleekShaftGeom, mat);
     const head = new THREE.Mesh(sleekHeadGeom, mat);
-    shaft.renderOrder = 9;
-    head.renderOrder = 9;
+    shaft.renderOrder = 10;
+    head.renderOrder = 10;
     group.add(shaft, head);
     vectorsGroup.add(group);
-    return { group, shaft, head, mat };
-  };
+    sailWindArrows.push({ group, shaft, head, mat });
 
-  const arrowTrueWind = makeSleekVectorArrow('#3b82f6');
-  const arrowApparentWind = makeSleekVectorArrow('#22d3ee');
-  const arrowDriveForce = makeSleekVectorArrow('#22c55e');
-
-  const nodeGeo = track(new THREE.SphereGeometry(0.044, 12, 10));
-  const nodeMat = track(
-    new THREE.MeshBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.92 }),
-  );
-  const sailVectorOriginNode = new THREE.Mesh(nodeGeo, nodeMat);
-  sailVectorOriginNode.renderOrder = 10;
-  vectorsGroup.add(sailVectorOriginNode);
+    const pin = new THREE.Mesh(pinGeo, pinMat);
+    pin.renderOrder = 11;
+    vectorsGroup.add(pin);
+    sailArrowPins.push(pin);
+  }
 
   return {
     root,
@@ -1555,10 +1564,10 @@ export function buildLandYachtMesh(
     ledGreenMat,
     ledRedMat,
     contactShadow,
-    arrowTrueWind,
-    arrowApparentWind,
-    arrowDriveForce,
-    sailVectorOriginNode,
+    sailWindArrows,
+    sailArrowPins,
+    sailMastHeightM: mastHeightM,
+    sailBoomLengthM: boomLengthM,
     vectorsGroup,
     dispose: () => {
       for (const d of disposables) d.dispose();
@@ -1781,61 +1790,97 @@ export function updateYachtRigAnimation(
   handles.ledRedMat.emissiveIntensity =
     params.autoReleaseEnabled && params.autoRelease.ledRedOn ? 2.4 : 0.05;
 
-  // 3 compact, clean arrows anchored directly on the sail center of effort:
-  // 1. Vent réel (blue), 2. Vent apparent (cyan), 3. Poussée (green)
+  // 3 compact pedagogical wind-flow arrows locked directly onto the sail (inside boomPivot):
+  // - Position: anchored at 27% / 51% / 74% height along the sail's pressure center (u = 0.24)
+  // - Direction: exact incoming apparent wind transformed into boomPivot space (tail upwind -> tip downwind)
+  // - Color + motion: Sky blue (faseye / border), Emerald green (optimal), Orange (décroché / choquer)
   handles.vectorsGroup.visible = params.showVectors;
   if (params.showVectors) {
-    const boomSin = Math.sin(params.boomAngleRad);
-    const boomCos = Math.cos(params.boomAngleRad);
-    const ceX = boomSin * 0.86;
-    const ceY = 2.02;
-    const ceZ = -0.36 + boomCos * 0.86;
-    handles.sailVectorOriginNode.position.set(ceX, ceY, ceZ);
+    const flowState: SailFlowState =
+      params.sailFlow ?? (params.luffing ? 'faseye' : 'optimal');
+    if (flowState === 'optimal') {
+      _sailArrowColor.set('#22c55e');
+    } else if (flowState === 'faseye') {
+      _sailArrowColor.set('#38bdf8');
+    } else {
+      _sailArrowColor.set('#f97316');
+    }
 
-    const twDx = -Math.sin(params.trueWindRelRad);
-    const twDz = Math.cos(params.trueWindRelRad);
-    const twLen = THREE.MathUtils.clamp(0.45 + params.trueWindKts * 0.026, 0.48, 1.05);
-    updateSleekVectorArrow(
-      handles.arrowTrueWind,
-      ceX,
-      ceY + 0.02,
-      ceZ,
-      twDx,
-      0,
-      twDz,
-      twLen,
-      0.66,
-    );
+    // Apparent wind blow vector in yacht horizontal frame
+    const awBlowX = -Math.sin(params.apparentWindRelRad);
+    const awBlowZ = Math.cos(params.apparentWindRelRad);
 
-    const awDx = -Math.sin(params.apparentWindRelRad);
-    const awDz = Math.cos(params.apparentWindRelRad);
-    const awLen = THREE.MathUtils.clamp(0.48 + params.apparentWindKts * 0.025, 0.50, 1.15);
-    updateSleekVectorArrow(
-      handles.arrowApparentWind,
-      ceX,
-      ceY,
-      ceZ,
-      awDx,
-      0,
-      awDz,
-      awLen,
-      0.72,
-    );
+    // Transform into boomPivot local space via exact inverse (R_y(-boom) * R_x(-rake))
+    const rakeRad = THREE.MathUtils.degToRad(params.mastRakeDeg);
+    const mastLocalX = awBlowX;
+    const mastLocalY = awBlowZ * Math.sin(rakeRad);
+    const mastLocalZ = awBlowZ * Math.cos(rakeRad);
 
-    const driveLen =
-      params.driveForceN > 28
-        ? THREE.MathUtils.clamp(0.36 + params.driveForceN * 0.00145, 0.38, 1.15)
-        : 0;
-    updateSleekVectorArrow(
-      handles.arrowDriveForce,
-      ceX,
-      ceY - 0.02,
-      ceZ,
-      0,
-      0,
-      -1,
-      driveLen,
-      0.74,
-    );
+    const cosB = Math.cos(params.boomAngleRad);
+    const sinB = Math.sin(params.boomAngleRad);
+    const baseDirX = mastLocalX * cosB - mastLocalZ * sinB;
+    const baseDirY = mastLocalY;
+    const baseDirZ = mastLocalX * sinB + mastLocalZ * cosB;
+
+    const mastH = handles.sailMastHeightM;
+    const boomL = handles.sailBoomLengthM;
+    const billowAmp = params.sailCamber * 0.36 * (1 - params.mastBendRatio * 0.16);
+    const baseLen = THREE.MathUtils.clamp(0.54 + params.apparentWindKts * 0.022, 0.56, 1.02);
+    const uAnchor = 0.24;
+    const chordEnv = Math.sin(uAnchor * Math.PI) * (1 - uAnchor * 0.25);
+
+    for (let i = 0; i < SAIL_ARROW_TIERS.length; i++) {
+      const tier = SAIL_ARROW_TIERS[i];
+      const arrow = handles.sailWindArrows[i];
+      const pin = handles.sailArrowPins[i];
+      if (!arrow || !pin) continue;
+
+      arrow.mat.color.copy(_sailArrowColor);
+
+      const v = tier.v;
+      const sailY = v * (mastH - 0.46);
+      const taper = Math.pow(1 - v * 0.82, 0.64);
+      const roach = Math.sin(v * Math.PI) * 0.14 * boomL;
+      const chord = boomL * taper + roach + 0.18;
+      const luffZ = Math.pow(v, 2.05) * 0.28;
+      const luffBendZ = v * v * bendMag;
+      const verticalEnv = Math.sin(v * Math.PI * 0.92 + 0.12);
+
+      const sailX = sideSign * billowAmp * chordEnv * verticalEnv;
+      const sailZ = luffZ + uAnchor * chord + luffBendZ * (1 - uAnchor * 0.45);
+      pin.position.set(sailX, sailY, sailZ);
+
+      // Subtle pedagogical motion: flutter when luffing, turbulent jitter when stalled, steady when optimal
+      let dx = baseDirX;
+      const dy = baseDirY;
+      const dz = baseDirZ;
+      if (flowState === 'faseye') {
+        dx += Math.sin(params.timeSec * 15 + tier.phase) * 0.16;
+      } else if (flowState === 'decroche') {
+        dx += Math.sin(params.timeSec * 19 + tier.phase) * 0.09;
+      }
+
+      const dMag = Math.hypot(dx, dy, dz) || 1;
+      const ndx = dx / dMag;
+      const ndy = dy / dMag;
+      const ndz = dz / dMag;
+
+      const arrowLen = baseLen * tier.lenScale;
+      // Subtle forward pulse along wind direction so eye immediately reads "where the wind comes from"
+      const glide = Math.sin(params.timeSec * 4.2 - tier.phase) * 0.032;
+      const backOffset = arrowLen * 0.56 - glide;
+
+      updateSleekVectorArrow(
+        arrow,
+        sailX - ndx * backOffset,
+        sailY - ndy * backOffset,
+        sailZ - ndz * backOffset,
+        ndx,
+        ndy,
+        ndz,
+        arrowLen,
+        0.78,
+      );
+    }
   }
 }
