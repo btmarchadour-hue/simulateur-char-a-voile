@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Check,
   ChevronDown,
-  Copy,
   Link2,
   ListMusic,
   LogIn,
@@ -42,12 +40,7 @@ export const SPOTIFY_PRESETS: SpotifyTarget[] = [
   {
     type: 'track',
     id: '4ePP9So5xRzspjLFVVbj90',
-    label: 'Spin Doctors — Two Princes',
-  },
-  {
-    type: 'artist',
-    id: '31g5cibJfN5xNso5g4yn68',
-    label: 'Spin Doctors · Top titres',
+    label: 'Ambiance plage · Two Princes',
   },
 ];
 
@@ -162,7 +155,6 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
   const [showPlaylists, setShowPlaylists] = useState<boolean>(false);
   const [connecting, setConnecting] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [copiedCallback, setCopiedCallback] = useState<boolean>(false);
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -276,7 +268,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
         setConnecting(false);
         setAuthError(
           data.error ||
-            'Configurez SPOTIFY_CLIENT_ID et SPOTIFY_CLIENT_SECRET dans AI Studio (Settings > Secrets).',
+            'Connexion directe indisponible pour le moment : colle directement ton lien Spotify ci-dessous.',
         );
         return;
       }
@@ -285,7 +277,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
       const popup = window.open(data.url, 'spotify_oauth_popup', 'width=560,height=720');
       if (!popup) {
         setConnecting(false);
-        setAuthError('Autorisez les fenêtres pop-up dans votre navigateur pour vous connecter.');
+        setAuthError('Autorise les fenêtres pop-up dans ton navigateur pour te connecter.');
         return;
       }
 
@@ -320,31 +312,18 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
     setShowPlaylists(false);
   };
 
-  const handleCopyCallbackUrl = async () => {
-    const callbackUrl = `${window.location.origin}/auth/callback`;
-    try {
-      await navigator.clipboard.writeText(callbackUrl);
-      setCopiedCallback(true);
-      window.setTimeout(() => setCopiedCallback(false), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-
   if (!activeSession && !open) {
     return null;
   }
 
   const embedUrl = `https://open.spotify.com/embed/${target.type}/${target.id}?utm_source=generator&theme=0`;
   const iframeHeight = target.type === 'track' ? 152 : 232;
-  const callbackDisplayUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '/auth/callback';
 
   const handleApplyCustomUrl = (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = parseSpotifyInput(customUrl);
     if (!parsed) {
-      setUrlError('Collez un lien Spotify valide (titre, album, artiste ou playlist).');
+      setUrlError('Colle un lien Spotify valide (titre, album, artiste ou playlist).');
       return;
     }
     setUrlError(null);
@@ -458,7 +437,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-300">
-                  Connectez votre propre compte Spotify :
+                  Connecte ton compte Spotify :
                 </span>
                 <button
                   type="button"
@@ -480,7 +459,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-300 leading-snug">
-                  Écoutez votre propre Spotify en collant votre playlist ci-dessous :
+                  Écoute ton propre Spotify en collant ta playlist ou ton titre ci-dessous :
                 </span>
                 <a
                   href="https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
@@ -498,7 +477,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
                   type="url"
                   value={customUrl}
                   onChange={(e) => setCustomUrl(e.target.value)}
-                  placeholder="Collez le lien de votre playlist ou titre Spotify…"
+                  placeholder="Colle le lien de ta playlist ou de ton titre Spotify…"
                   className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#1DB954]"
                 />
                 <button
@@ -509,42 +488,6 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
                 </button>
               </form>
               {urlError && <p className="text-[11px] text-amber-300">{urlError}</p>}
-
-              <details className="text-[10px] text-slate-400">
-                <summary className="cursor-pointer hover:text-slate-200 select-none">
-                  Synchro auto des playlists perso (config club)
-                </summary>
-                <div className="mt-1.5 rounded-lg bg-slate-900/90 border border-white/10 p-2 space-y-1.5 text-slate-300">
-                  <p>
-                    Pour afficher la liste des playlists de chaque joueur directement ici, ajoutez
-                    <code className="text-sky-300 mx-1">SPOTIFY_CLIENT_ID</code> et
-                    <code className="text-sky-300 mx-1">SPOTIFY_CLIENT_SECRET</code> dans AI Studio
-                    (Settings &gt; Secrets) avec ce Redirect URI :
-                  </p>
-                  <div className="flex items-center gap-1.5">
-                    <code className="flex-1 truncate px-1.5 py-1 rounded bg-slate-950 text-[10px] text-sky-300 border border-white/10">
-                      {callbackDisplayUrl}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={handleCopyCallbackUrl}
-                      className="px-2 py-1 rounded bg-slate-800 border border-white/15 text-[10px] font-semibold text-white flex items-center gap-1 cursor-pointer shrink-0"
-                    >
-                      {copiedCallback ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
-                          Copié
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" aria-hidden="true" />
-                          Copier
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </details>
             </div>
           )}
 
@@ -553,7 +496,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
             <div className="mt-2 pt-2 border-t border-white/10">
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Vos playlists Spotify
+                  Tes playlists Spotify
                 </span>
                 <button
                   type="button"
@@ -570,7 +513,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
               </div>
 
               {loadingPlaylists && playlists.length === 0 ? (
-                <p className="text-[11px] text-slate-400 py-2">Chargement de vos playlists…</p>
+                <p className="text-[11px] text-slate-400 py-2">Chargement de tes playlists…</p>
               ) : playlists.length === 0 ? (
                 <p className="text-[11px] text-slate-400 py-1.5">
                   Aucune playlist trouvée sur ce compte.
@@ -625,7 +568,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
           )}
         </div>
 
-        {/* Presets Row */}
+        {/* Discreet 1-Click Beach Preset + Custom Link Toggle */}
         <div className="px-3.5 pt-2.5 pb-2 flex flex-wrap items-center gap-1.5">
           {SPOTIFY_PRESETS.map((preset) => {
             const selected = target.id === preset.id && target.type === preset.type;
@@ -643,7 +586,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
                     : 'bg-slate-900 border-white/10 text-slate-300 hover:text-white hover:border-white/25'
                 }`}
               >
-                {preset.type === 'track' ? 'Two Princes' : 'Top Spin Doctors'}
+                Ambiance plage (Two Princes)
               </button>
             );
           })}
@@ -693,7 +636,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
                 className="text-[11px] text-slate-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                Revenir à Spin Doctors — Two Princes
+                Revenir à l’ambiance plage (Two Princes)
               </button>
             )}
           </form>
@@ -713,7 +656,7 @@ export const SpotifyMiniPlayer: React.FC<SpotifyMiniPlayerProps> = ({
             className="rounded-xl bg-slate-950"
           />
           <p className="mt-1.5 text-[10px] text-slate-400 leading-snug">
-            Cliquez sur <strong className="text-slate-200">Réduire</strong> pour piloter sans
+            Clique sur <strong className="text-slate-200">Réduire</strong> pour piloter sans
             gêner les commandes : le bouton <strong className="text-[#1DB954]">Musique</strong>{' '}
             en haut permet de rouvrir le lecteur.
           </p>

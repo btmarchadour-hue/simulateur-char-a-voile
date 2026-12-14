@@ -1842,7 +1842,19 @@ export class BeachSceneController {
 
   public syncStopZone(stopZone: StopZoneConfig | null): void {
     while (this.stopZoneGroup.children.length > 0) {
-      this.stopZoneGroup.remove(this.stopZoneGroup.children[0]);
+      const child = this.stopZoneGroup.children[0];
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mat) => mat.dispose());
+          } else {
+            m.material?.dispose();
+          }
+        }
+      });
+      this.stopZoneGroup.remove(child);
     }
     if (!stopZone) return;
 
@@ -1850,38 +1862,91 @@ export class BeachSceneController {
     g.position.set(stopZone.x, 0, stopZone.z);
     g.rotation.y = -THREE.MathUtils.degToRad(stopZone.headingDeg);
 
-    const boxGeo = new THREE.PlaneGeometry(14, 18);
+    const boxW = 16;
+    const boxL = 20;
+    const halfW = boxW * 0.5;
+    const halfL = boxL * 0.5;
+
+    const boxGeo = new THREE.PlaneGeometry(boxW, boxL);
     boxGeo.rotateX(-Math.PI / 2);
     const box = new THREE.Mesh(
       boxGeo,
       new THREE.MeshBasicMaterial({
         color: '#10b981',
         transparent: true,
-        opacity: 0.2,
+        opacity: 0.24,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       }),
     );
-    box.position.y = 0.038;
+    box.position.y = 0.04;
     g.add(box);
 
+    // Crisp white perimeter sand border lines so the 4-cone "garage" reads from 100m away
+    const borderMat = new THREE.MeshBasicMaterial({
+      color: '#f8fafc',
+      transparent: true,
+      opacity: 0.75,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const borderEdges: Array<[number, number, number, number]> = [
+      [0, -halfL, boxW, 0.36],
+      [0, halfL, boxW, 0.36],
+      [-halfW, 0, 0.36, boxL],
+      [halfW, 0, 0.36, boxL],
+    ];
+    for (const [ex, ez, ew, el] of borderEdges) {
+      const eGeo = new THREE.PlaneGeometry(ew, el);
+      eGeo.rotateX(-Math.PI / 2);
+      const eMesh = new THREE.Mesh(eGeo, borderMat);
+      eMesh.position.set(ex, 0.05, ez);
+      g.add(eMesh);
+    }
+
+    const coneBaseGeo = new THREE.BoxGeometry(0.92, 0.12, 0.92);
+    const coneBodyGeo = new THREE.ConeGeometry(0.38, 1.05, 14);
+    const coneStripeGeo = new THREE.CylinderGeometry(0.18, 0.27, 0.26, 14, 1, true);
     const poleGeo = new THREE.CylinderGeometry(0.045, 0.055, 2.8, 8);
     const flagGeo = new THREE.PlaneGeometry(0.95, 0.52);
     flagGeo.translate(0.47, 0, 0);
+
+    const coneOrangeMat = new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.4 });
+    const coneWhiteMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      roughness: 0.3,
+      side: THREE.DoubleSide,
+    });
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.4 });
+
     const corners: Array<[number, number, string]> = [
-      [-7, -9, '#10b981'],
-      [7, -9, '#10b981'],
-      [-7, 9, '#ef4444'],
-      [7, 9, '#ef4444'],
+      [-halfW, -halfL, '#10b981'],
+      [halfW, -halfL, '#10b981'],
+      [-halfW, halfL, '#f97316'],
+      [halfW, halfL, '#f97316'],
     ];
 
     for (const [cx, cz, hex] of corners) {
-      const pole = new THREE.Mesh(
-        poleGeo,
-        new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.4 }),
-      );
+      // High-visibility school traffic cone ("plot d'école")
+      const cBase = new THREE.Mesh(coneBaseGeo, coneOrangeMat);
+      cBase.position.set(cx, 0.06, cz);
+      g.add(cBase);
+
+      const cBody = new THREE.Mesh(coneBodyGeo, coneOrangeMat);
+      cBody.position.set(cx, 0.58, cz);
+      cBody.castShadow = !this.isSoftwareGl;
+      g.add(cBody);
+
+      const cStripe = new THREE.Mesh(coneStripeGeo, coneWhiteMat);
+      cStripe.position.set(cx, 0.62, cz);
+      g.add(cStripe);
+
+      // Tall corner flag post for long-range approach visibility
+      const pole = new THREE.Mesh(poleGeo, poleMat);
       pole.position.set(cx, 1.4, cz);
       g.add(pole);
 
@@ -1893,13 +1958,14 @@ export class BeachSceneController {
       g.add(flag);
     }
 
+    // Ground upwind parking arrow indicating the nose direction to stop face au vent
     const arrow = new THREE.ArrowHelper(
       new THREE.Vector3(0, 0, -1),
-      new THREE.Vector3(0, 0.25, 5),
-      10,
+      new THREE.Vector3(0, 0.25, 5.5),
+      10.5,
       0x10b981,
-      2.2,
-      1.6,
+      2.3,
+      1.7,
     );
     g.add(arrow);
 

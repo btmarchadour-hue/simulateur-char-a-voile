@@ -41,7 +41,7 @@ export const WindScaleLegend: React.FC<WindScaleLegendProps> = ({
       {/* Header + Visibility Toggle */}
       <div className="flex items-center justify-between gap-1 pb-1.5 mb-1.5 border-b border-white/10">
         <span className="text-[10px] font-bold tracking-wide text-slate-200 whitespace-nowrap">
-          Vent <span className="text-slate-400 font-normal">kts</span>
+          Vent <span className="text-slate-400 font-normal">nds</span>
         </span>
         <button
           type="button"
@@ -106,7 +106,7 @@ export const WindScaleLegend: React.FC<WindScaleLegendProps> = ({
           className="font-mono-tabular font-bold"
           style={{ color: activeHex }}
         >
-          {currentWindKts.toFixed(0)} kts
+          {currentWindKts.toFixed(0)} nds
         </span>
       </div>
     </aside>

@@ -94,7 +94,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span>Char à Voile du Bout du Monde</span>
           </button>
           <span className="hidden xl:inline text-xs text-slate-400 whitespace-nowrap shrink-0">
-            · {spotName} ({Math.round(spotWindKts)} kts)
+            · {spotName} ({Math.round(spotWindKts)} nds)
           </span>
         </div>
 
@@ -167,17 +167,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </nav>
 
-        {/* Zone 3: Single Primary CTA */}
+        {/* Zone 3: Return CTA only when viewing Spots or Mon Ludic (no duplicate Personnaliser button) */}
         <div className="flex items-center shrink-0">
-          {activePanel === 'play' ? (
-            <button
-              type="button"
-              onClick={() => onSelectPanel('garage')}
-              className="px-3.5 py-1.5 rounded-md bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Personnaliser
-            </button>
-          ) : (
+          {activePanel !== 'play' && (
             <button
               type="button"
               onClick={() => onSelectPanel('play')}
@@ -227,7 +219,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onToggleSailVectors}
-            title="Afficher ou masquer les vecteurs de vent et de poussée sur la voile"
+            title="Afficher ou masquer les 3 flèches sur la voile (Bleu ciel : border · Vert : optimal · Orange : choquer)"
             className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showSailVectors
                 ? 'bg-sky-500/20 text-sky-300 border border-sky-400/35'
@@ -235,7 +227,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <Navigation className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            Vecteurs voile
+            Flèches voile
           </button>
 
           <button
@@ -269,7 +261,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onToggleSpotify}
-            title="Ouvrir le lecteur Spotify (Spin Doctors & playlists du club)"
+            title="Musique · Spotify"
             className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               spotifyOpen || spotifyActive
                 ? 'bg-[#1DB954]/20 text-emerald-300 border border-[#1DB954]/45'

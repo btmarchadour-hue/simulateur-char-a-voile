@@ -37,7 +37,7 @@ export const SAIL_SIZE_PRESETS: Record<SailSizeId, SailSizePreset> = {
     boomLengthM: 1.78,
     recommendedWindMinKts: 20,
     recommendedWindMaxKts: 35,
-    windLabel: 'Vent fort (20+ kts)',
+    windLabel: 'Vent fort (20+ nds)',
     hint: 'Compacte et très maniable dans les rafales fortes.',
   },
   '3.5': {
@@ -49,7 +49,7 @@ export const SAIL_SIZE_PRESETS: Record<SailSizeId, SailSizePreset> = {
     boomLengthM: 2.02,
     recommendedWindMinKts: 15,
     recommendedWindMaxKts: 21,
-    windLabel: 'Brise soutenue (15–21 kts)',
+    windLabel: 'Brise soutenue (15–21 nds)',
     hint: 'Idéale pour accélérer sereinement sans trop lever la roue.',
   },
   '4.5': {
@@ -61,7 +61,7 @@ export const SAIL_SIZE_PRESETS: Record<SailSizeId, SailSizePreset> = {
     boomLengthM: 2.28,
     recommendedWindMinKts: 10,
     recommendedWindMaxKts: 16,
-    windLabel: 'Vent médium (10–16 kts)',
+    windLabel: 'Vent médium (10–16 nds)',
     hint: 'Polyvalente et équilibrée : le meilleur choix pour débuter.',
   },
   '6.0': {
@@ -73,7 +73,7 @@ export const SAIL_SIZE_PRESETS: Record<SailSizeId, SailSizePreset> = {
     boomLengthM: 2.58,
     recommendedWindMinKts: 5,
     recommendedWindMaxKts: 12,
-    windLabel: 'Vent léger (6–12 kts)',
+    windLabel: 'Vent léger (6–12 nds)',
     hint: 'Grande puissance pour glisser vite même par petit temps.',
   },
 };
@@ -292,7 +292,7 @@ export const SCHOOL_SAIL_PRESETS: Record<SchoolSailId, SchoolSailPreset> = {
     accentHex: '#dc2626',
     mastRakeDeg: 11,
     mastFootOffsetCm: -2.5,
-    windHint: 'Vent léger à médium (8–16 kts)',
+    windHint: 'Vent léger à médium (8–16 nds)',
   },
   '4.2_blue': {
     id: '4.2_blue',
@@ -302,7 +302,7 @@ export const SCHOOL_SAIL_PRESETS: Record<SchoolSailId, SchoolSailPreset> = {
     accentHex: '#0284c7',
     mastRakeDeg: 12.5,
     mastFootOffsetCm: 4,
-    windHint: 'Brise soutenue (15–22 kts)',
+    windHint: 'Brise soutenue (15–22 nds)',
   },
   '2.4_yellow': {
     id: '2.4_yellow',
@@ -312,7 +312,7 @@ export const SCHOOL_SAIL_PRESETS: Record<SchoolSailId, SchoolSailPreset> = {
     accentHex: '#eab308',
     mastRakeDeg: 15,
     mastFootOffsetCm: 15,
-    windHint: 'Vent fort / grain (20–32 kts)',
+    windHint: 'Vent fort / grain (20–32 nds)',
   },
 };
 
@@ -504,7 +504,7 @@ export const WEATHER_SCENARIOS: Record<WeatherScenarioId, WeatherScenarioPreset>
   sea_breeze: {
     id: 'sea_breeze',
     label: 'Brise thermique',
-    subtitle: 'Mer 270° · 13 kts régulier',
+    subtitle: 'Mer 270° · 13 nds régulier',
     config: {
       scenarioId: 'sea_breeze',
       speedKts: 13,
@@ -519,7 +519,7 @@ export const WEATHER_SCENARIOS: Record<WeatherScenarioId, WeatherScenarioPreset>
   side_north: {
     id: 'side_north',
     label: 'Side Nord',
-    subtitle: 'Longue plage 10° · 16 kts',
+    subtitle: 'Longue plage 10° · 16 nds',
     config: {
       scenarioId: 'side_north',
       speedKts: 16,
@@ -534,7 +534,7 @@ export const WEATHER_SCENARIOS: Record<WeatherScenarioId, WeatherScenarioPreset>
   side_south: {
     id: 'side_south',
     label: 'Side Sud',
-    subtitle: 'Longue plage 190° · 16 kts',
+    subtitle: 'Longue plage 190° · 16 nds',
     config: {
       scenarioId: 'side_south',
       speedKts: 16,
@@ -564,7 +564,7 @@ export const WEATHER_SCENARIOS: Record<WeatherScenarioId, WeatherScenarioPreset>
   squall_rain: {
     id: 'squall_rain',
     label: 'Grain & pluie',
-    subtitle: 'Perturbé 245° · 22 kts + pluie 3D',
+    subtitle: 'Perturbé 245° · 22 nds + pluie 3D',
     config: {
       scenarioId: 'squall_rain',
       speedKts: 22,
@@ -912,7 +912,7 @@ export function validateInstructorSession(
     if (windSpeedKts > 27) {
       issues.push({
         severity: 'error',
-        message: `Vent ${Math.round(windSpeedKts)} kts supérieur à la limite CQP (6 Beaufort / 27 kts).`,
+        message: `Vent ${Math.round(windSpeedKts)} nds supérieur à la limite CQP (6 Beaufort / 27 nds).`,
       });
     }
     if (session.ffcvLevel > 3) {
@@ -990,7 +990,7 @@ export function validateInstructorSession(
   if (windSpeedKts >= 20 && sailAreaM2 > 5.0 && session.ffcvLevel <= 2) {
     issues.push({
       severity: 'warning',
-      message: `Voile ${sailAreaM2.toFixed(1)} m² surtoilée pour ${Math.round(windSpeedKts)} kts en Niv. ${session.ffcvLevel}.`,
+      message: `Voile ${sailAreaM2.toFixed(1)} m² surtoilée pour ${Math.round(windSpeedKts)} nds en Niv. ${session.ffcvLevel}.`,
     });
   }
 

@@ -56,13 +56,13 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
     title: '1. Lire le vent sur la plage',
     shortLabel: 'Le vent',
     caption:
-      'Le char à voile fonctionne avec le vent. Les flèches de couleurs sur la plage et sur la voile indiquent sa force et sa direction.',
+      'Le char à voile fonctionne avec le vent. Les flèches sur la plage montrent sa direction et sa force, et les 3 flèches sur la voile indiquent si elle est bien réglée.',
     voiceText:
-      'Bienvenue au Char à Voile du Bout du Monde ! Le char à voile fonctionne uniquement avec le vent. Dans ce jeu, il est illustré par des flèches de couleurs sur la plage et des vecteurs sur la voile, qui indiquent sa force et sa direction.',
-    tip: 'Bleu = vent réel · Cyan = vent apparent sur la voile · Vert = poussée',
+      'Bienvenue au Char à Voile du Bout du Monde ! Le char à voile fonctionne uniquement avec le vent. Sur la plage, les flèches te montrent sa force et sa direction, et sur la voile, trois petites flèches changent de couleur pour t’aider à bien la régler : bleu ciel si elle faseye, vert quand c’est parfait, et orange si elle est trop bordée.',
+    tip: 'Sur la voile : Bleu ciel = faseye (border) · Vert = optimal · Orange = trop bordée (choquer)',
     camera: 'dessus',
     minDurationSec: 8.5,
-    maxDurationSec: 13.5,
+    maxDurationSec: 14.5,
     highlightControl: 'none',
   },
   {
@@ -86,10 +86,10 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
     title: '3. Démarrer voile ouverte',
     shortLabel: 'Départ',
     caption:
-      'Démarrez avec une voile assez ouverte, l’écoute (la corde) assez relâchée pour lancer le char en douceur.',
+      'Démarre avec une voile assez ouverte, l’écoute (la corde) assez relâchée pour lancer le char en douceur.',
     voiceText:
-      'Vous devez démarrer avec une voile assez ouverte, l’écoute — la corde — assez relâchée. Regardez les vecteurs verts sur la voile : le char s’élance en douceur.',
-    tip: 'Écoute relâchée (~25-35 %) au démarrage pour laisser la voile gonfler sans freiner.',
+      'Tu dois démarrer avec une voile assez ouverte, l’écoute — la corde — assez relâchée. Regarde les trois flèches vertes sur la voile : le char s’élance en douceur.',
+    tip: 'Écoute relâchée (~25-35 %) au démarrage pour que les 3 flèches sur la voile passent au vert.',
     camera: 'char',
     minDurationSec: 7.5,
     maxDurationSec: 11.5,
@@ -101,10 +101,10 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
     title: '4. Border pour accélérer',
     shortLabel: 'Border',
     caption:
-      'Le char prend de la vitesse : venez border (tirer) progressivement sur votre écoute pour qu’il accélère.',
+      'Le char prend de la vitesse : viens border (tirer) progressivement sur ton écoute pour qu’il accélère.',
     voiceText:
-      'Votre char à voile prend de la vitesse ! Au fur et à mesure, venez border — c’est-à-dire tirer progressivement sur votre écoute — pour qu’il accélère.',
-    tip: 'Plus vous accélérez, plus le vent apparent (cyan) bascule vers l’avant : on tire sur l’écoute.',
+      'Ton char à voile prend de la vitesse ! Au fur et à mesure, viens border — c’est-à-dire tirer progressivement sur ton écoute — pour garder les trois flèches sur la voile bien vertes et accélérer.',
+    tip: 'Plus tu accélères, plus le vent arrive de l’avant : tire sur l’écoute pour garder les flèches vertes.',
     camera: 'char',
     minDurationSec: 7.5,
     maxDurationSec: 11.5,
@@ -116,9 +116,9 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
     title: '5. Premier virage : l’Empannage',
     shortLabel: 'Empannage',
     caption:
-      'Tournez avec le vent dans le dos, en courbe douce (jamais trop brusque), en relâchant légèrement l’écoute en milieu de virage, puis repassez travers vers le départ.',
+      'Tourne avec le vent dans le dos, en courbe douce (jamais trop brusque), en relâchant légèrement l’écoute en milieu de virage, puis repasse travers vers le départ.',
     voiceText:
-      'Lors de votre premier virage, vous allez tourner avec le vent dans le dos : c’est l’empannage. Votre virage ne doit pas être trop court ni trop brusque, et votre écoute doit être légèrement relâchée en milieu de virage. Terminez votre virage en repassant travers au vent vers votre point de départ.',
+      'Lors de ton premier virage, tu vas tourner avec le vent dans le dos : c’est l’empannage. Ton virage ne doit pas être trop court ni trop brusque, et ton écoute doit être légèrement relâchée en milieu de virage. Termine ton virage en repassant travers au vent vers ton point de départ.',
     tip: 'Courbe large vent dans le dos + écoute légèrement choquée au passage de la bôme.',
     camera: 'haute',
     minDurationSec: 11.5,
@@ -131,9 +131,9 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
     title: '6. S’arrêter face au vent',
     shortLabel: 'Arrêt',
     caption:
-      'De retour au départ, tournez sec face au vent et relâchez complètement votre écoute en fin de virage.',
+      'De retour au départ, tourne sec face au vent et relâche complètement ton écoute en fin de virage.',
     voiceText:
-      'Lorsque vous arrivez de nouveau au départ, tournez sec face au vent et relâchez votre écoute en fin de virage. La voile se vide et le char s’arrête en toute sécurité.',
+      'Lorsque tu arrives de nouveau au départ, tourne sec face au vent et relâche ton écoute en fin de virage. La voile se vide et le char s’arrête en toute sécurité.',
     tip: 'Virage franc face aux flèches de vent + écoute relâchée à 0 %.',
     camera: 'haute',
     minDurationSec: 8.5,
@@ -144,11 +144,11 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
     id: 'finale',
     index: 6,
     title: 'Premier tour virtuel réussi !',
-    shortLabel: 'À vous !',
+    shortLabel: 'À toi !',
     caption:
-      'Ça y est, vous avez effectué votre premier tour de char à voile virtuel ! Maintenant, à vous d’essayer — et on vous attend sur la plage pour les sensations !',
+      'Ça y est, tu as effectué ton premier tour de char à voile virtuel ! Maintenant, à toi d’essayer — et on t’attend sur la plage pour les vraies sensations !',
     voiceText:
-      'Ça y est, vous avez effectué votre premier tour de char à voile virtuel ! Maintenant, essayez à votre tour avec les deux commandes, et on vous attend sur la plage de Lestrevet pour les vraies sensations !',
+      'Ça y est, tu as effectué ton premier tour de char à voile virtuel ! Maintenant, essaie à ton tour avec les deux commandes, et on t’attend sur la plage de Lestrevet pour les vraies sensations !',
     tip: 'Seulement 2 commandes : Direction (gauche / droite) et Écoute (relâcher / tirer).',
     camera: 'char',
     minDurationSec: 7.0,
@@ -156,6 +156,8 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
     highlightControl: 'none',
   },
 ];
+
+export type NoviceActivityId = 'first_lap' | 'gust_reflex' | 'parking_garage';
 
 export type NovicePracticeStageId =
   | 'start_open'
@@ -178,14 +180,14 @@ export const NOVICE_PRACTICE_STAGES: Record<NovicePracticeStageId, NovicePractic
     stepNumber: 1,
     title: '1. Démarre voile ouverte',
     instruction: 'Garde le char droit (travers au vent) et place l’écoute vers 25–40 % pour t’élancer.',
-    voiceHint: 'À vous de jouer ! Gardez la voile ouverte, écoute relâchée autour de 30 pour cent, pour démarrer tout en douceur.',
+    voiceHint: 'À toi de jouer ! Garde la voile ouverte, écoute relâchée autour de 30 pour cent, pour démarrer tout en douceur.',
   },
   sheet_accel: {
     id: 'sheet_accel',
     stepNumber: 2,
     title: '2. Borde pour accélérer',
     instruction: 'Tire progressivement l’écoute vers le bas (Border) jusqu’à 65–80 % pour prendre de la vitesse !',
-    voiceHint: 'Super départ ! Maintenant, tirez progressivement sur l’écoute pour border la voile et accélérer.',
+    voiceHint: 'Super départ ! Maintenant, tire progressivement sur l’écoute pour garder les flèches vertes et accélérer.',
   },
   gybe_return: {
     id: 'gybe_return',
@@ -193,7 +195,7 @@ export const NOVICE_PRACTICE_STAGES: Record<NovicePracticeStageId, NovicePractic
     title: '3. Empanne vers la bouée',
     instruction:
       'À la bouée, tourne doucement à droite (vent dans le dos) en relâchant un peu l’écoute, puis reviens travers vers le départ.',
-    voiceHint: 'Bien joué ! À la bouée, faites un virage large vers la droite avec le vent dans le dos, en relâchant légèrement l’écoute, puis revenez vers le départ.',
+    voiceHint: 'Bien joué ! À la bouée, fais un virage large vers la droite avec le vent dans le dos, en relâchant légèrement l’écoute, puis reviens vers le départ.',
   },
   stop_upwind: {
     id: 'stop_upwind',
@@ -201,15 +203,88 @@ export const NOVICE_PRACTICE_STAGES: Record<NovicePracticeStageId, NovicePractic
     title: '4. Arrête-toi face au vent',
     instruction:
       'De retour près du départ, tourne sec vers la mer (face au vent) et relâche l’écoute tout en haut (Choquer 0 %).',
-    voiceHint: 'Parfait, vous revenez au départ ! Tournez sec face au vent vers la mer et relâchez complètement l’écoute pour vous arrêter.',
+    voiceHint: 'Parfait, tu reviens au départ ! Tourne sec face au vent vers la mer et relâche complètement l’écoute pour t’arrêter.',
   },
   completed: {
     id: 'completed',
     stepNumber: 5,
     title: 'Premier tour virtuel réussi !',
     instruction:
-      'Bravo ! Vous maîtrisez les bases : travers, border, empannage et arrêt face au vent. On vous attend sur la plage de Lestrevet !',
-    voiceHint: 'Bravo ! Ça y est, vous avez effectué votre premier tour de char à voile virtuel ! Maintenant, on vous attend sur la plage pour les vraies sensations !',
+      'Bravo ! Tu maîtrises les bases : travers, border, empannage et arrêt face au vent. On t’attend sur la plage de Lestrevet !',
+    voiceHint: 'Bravo ! Ça y est, tu as effectué ton premier tour de char à voile virtuel ! Maintenant, on t’attend sur la plage pour les vraies sensations !',
+  },
+};
+
+export type NoviceGustStageId = 'build_speed' | 'gust_alert' | 'saved' | 'capsized';
+
+export interface NoviceDrillStageSpec {
+  title: string;
+  instruction: string;
+  voiceHint: string;
+}
+
+export const NOVICE_GUST_STAGES: Record<NoviceGustStageId, NoviceDrillStageSpec> = {
+  build_speed: {
+    title: 'Atelier Rafale · 1. Prends de la vitesse',
+    instruction:
+      'Avance droit travers au vent et borde ton écoute vers 70–85 %. Une rafale va bientôt arriver…',
+    voiceHint:
+      'Atelier sécurité : le réflexe rafale ! Avance travers au vent et borde ton écoute pour accélérer. Tiens-toi prêt à relâcher la corde dès que la roue arrière décolle.',
+  },
+  gust_alert: {
+    title: 'RAFALE ! Relâche l’écoute maintenant !',
+    instruction:
+      'La roue arrière lève ! Remonte immédiatement l’écoute vers le haut (Relâcher 0 %) pour reposer le char.',
+    voiceHint:
+      'Attention, rafale ! La roue lève ! Relâche tout de suite ton écoute pour vider la voile et reposer la roue !',
+  },
+  saved: {
+    title: 'Super réflexe sécurité !',
+    instruction:
+      'Tu as relâché l’écoute au bon moment : la voile s’est vidée et la roue s’est reposée en douceur.',
+    voiceHint:
+      'Excellent réflexe ! En lâchant l’écoute, tu as vidé la voile et reposé la roue en toute sécurité. C’est exactement le bon geste sur la plage !',
+  },
+  capsized: {
+    title: 'Oups, tu es resté accroché à l’écoute !',
+    instruction:
+      'En rafale, ne te crispe jamais sur la corde : relâche l’écoute vers 0 % dès que le char penche.',
+    voiceHint:
+      'Oups, tu es resté accroché à l’écoute ! Sur la plage, dès que la roue lève, on relâche aussitôt la corde. Allez, on réessaie !',
+  },
+};
+
+export type NoviceParkingStageId = 'approach' | 'brake_in_box' | 'parked';
+
+export const NOVICE_PARKING_ZONE = {
+  x: 6,
+  z: -24,
+  headingDeg: 270, // Face au vent d'Ouest (mer)
+  halfWidthM: 10.5, // Tolérance X confortable dans le garage (plots à ±7 m, nez du char à l'intérieur)
+  halfLengthM: 12.0, // Tolérance Z confortable dans le garage
+};
+
+export const NOVICE_PARKING_STAGES: Record<NoviceParkingStageId, NoviceDrillStageSpec> = {
+  approach: {
+    title: 'Atelier Garage · 1. Vise les 4 plots devant toi',
+    instruction:
+      'Avance travers au vent vers le rectangle vert entre les 4 plots. Anticipe ton élan avant d’arriver !',
+    voiceHint:
+      'Atelier arrêt au parking ! Avance travers au vent vers le garage délimité par les quatre plots devant toi, puis prépare-toi à tourner sec face au vent pour t’arrêter à l’intérieur.',
+  },
+  brake_in_box: {
+    title: 'Atelier Garage · 2. Tourne face au vent & choque !',
+    instruction:
+      'Tu arrives dans le garage ! Tourne sec à gauche (face à la mer) et relâche l’écoute à 0 % pour t’immobiliser entre les plots.',
+    voiceHint:
+      'Tu arrives au garage ! Tourne sec à gauche face au vent et relâche complètement ton écoute pour t’arrêter entre les quatre plots !',
+  },
+  parked: {
+    title: 'Arrêt parfait dans le garage !',
+    instruction:
+      'Char immobilisé entre les 4 plots, nez face au vent et écoute relâchée : validation moniteur 100 % !',
+    voiceHint:
+      'Bravo ! Arrêt parfait en plein dans le garage, face au vent et écoute relâchée. Tu es prêt pour ta vraie séance sur la plage de Lestrevet !',
   },
 };
 

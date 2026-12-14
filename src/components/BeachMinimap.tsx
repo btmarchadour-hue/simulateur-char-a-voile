@@ -283,7 +283,7 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
             inGust ? 'text-emerald-300' : 'text-sky-300'
           }`}
         >
-          {formatCompassCardinal(telemetry.trueWindFromDeg)} · {telemetry.trueWindKts.toFixed(0)} kts
+          {formatCompassCardinal(telemetry.trueWindFromDeg)} · {telemetry.trueWindKts.toFixed(0)} nds
         </span>
       </div>
 
@@ -297,7 +297,7 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
         />
         {inGust && (
           <div className="absolute bottom-1 left-1 right-1 text-center text-[9px] font-bold text-emerald-200 bg-slate-950/75 rounded py-0.5">
-            Dans une risée (+{windDelta.toFixed(0)} kts)
+            Dans une risée (+{windDelta.toFixed(0)} nds)
           </div>
         )}
       </div>
@@ -395,7 +395,7 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
         <span aria-hidden="true">·</span>
         <span className="text-amber-400">20</span>
         <span aria-hidden="true">·</span>
-        <span className="text-rose-400 font-semibold">26+ kts</span>
+        <span className="text-rose-400 font-semibold">26+ nds</span>
       </div>
     </aside>
   );

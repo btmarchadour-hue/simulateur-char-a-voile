@@ -169,7 +169,7 @@ export const SpotsModal: React.FC<SpotsModalProps> = ({
               Spots, Météo & Décor réel
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Choisissez une plage, profitez de ses reliefs 3D dédiés ou importez votre propre panorama 360°.
+              Choisis une plage, profite de ses reliefs 3D dédiés ou importe ton propre panorama 360°.
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -211,7 +211,7 @@ export const SpotsModal: React.FC<SpotsModalProps> = ({
                   : 'bg-slate-900 text-slate-300 border-white/10 hover:text-white'
               }`}
             >
-              {usingTestBreeze ? 'Brise test 14 kts active' : 'Forcer une brise 14 kts'}
+              {usingTestBreeze ? 'Brise test 14 nds active' : 'Forcer une brise 14 nds'}
             </button>
           </div>
 
@@ -258,7 +258,7 @@ export const SpotsModal: React.FC<SpotsModalProps> = ({
                         className="font-mono-tabular text-base font-bold leading-none"
                         style={{ color: windHex }}
                       >
-                        {w.windKts.toFixed(0)} <span className="text-[11px]">kts</span>
+                        {w.windKts.toFixed(0)} <span className="text-[11px]">nds</span>
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5 flex items-center justify-end gap-1">
                         <Compass className="w-3 h-3" aria-hidden="true" />
@@ -539,27 +539,27 @@ export const SpotsModal: React.FC<SpotsModalProps> = ({
           {showGuide && (
             <div className="mt-2.5 p-3.5 rounded-xl bg-sky-950/35 border border-sky-400/30 space-y-2.5">
               <div className="text-xs font-bold text-sky-200">
-                Comment créer votre vrai panorama 360° de la plage en 2 minutes
+                Comment créer ton vrai panorama 360° de la plage en 2 minutes
               </div>
               <ol className="space-y-2 text-[11px] text-slate-300 leading-relaxed list-decimal list-inside">
                 <li>
-                  <span className="font-semibold text-white">Placez-vous au milieu de l&apos;estran à marée basse</span>{' '}
+                  <span className="font-semibold text-white">Place-toi au milieu de l&apos;estran à marée basse</span>{' '}
                   (dégagé de monde, par temps clair) pour capturer à la fois la mer, la côte et les reliefs en arrière-plan (ex. Ménez-Hom &amp; Pentrez à Lestrevet).
                 </li>
                 <li>
-                  <span className="font-semibold text-white">Prenez une photo 360° (idéal) ou un panorama smartphone :</span>{' '}
+                  <span className="font-semibold text-white">Prends une photo 360° (idéal) ou un panorama smartphone :</span>{' '}
                   avec une caméra 360° (Insta360 / Ricoh Theta), ou sur smartphone en mode{' '}
                   <span className="text-sky-200 font-medium">Photo Sphère / 360°</span> (appli gratuite{' '}
                   <em>Google Street View Studio / 360 Photo Cam / Panorama 360</em>), ou simplement le mode{' '}
                   <span className="text-sky-200 font-medium">Panorama</span> natif en faisant un tour complet bien à l&apos;horizontale.
                 </li>
                 <li>
-                  <span className="font-semibold text-white">Importez le fichier JPG/PNG ci-dessus :</span>{' '}
+                  <span className="font-semibold text-white">Importe le fichier JPG/PNG ci-dessus :</span>{' '}
                   le simulateur projette automatiquement l&apos;image à 360° autour de la plage 3D (les panoramas smartphone classiques sont fondus automatiquement avec le ciel).
                 </li>
                 <li>
-                  <span className="font-semibold text-white">Calez l&apos;horizon en 10 secondes :</span>{' '}
-                  tournez le curseur <em>Orientation</em> pour placer la mer de votre photo à gauche et la dune à droite, puis ajustez la <em>Hauteur d&apos;horizon</em>. Votre photo est mémorisée automatiquement pour ce spot sur votre appareil.
+                  <span className="font-semibold text-white">Cale l&apos;horizon en 10 secondes :</span>{' '}
+                  tourne le curseur <em>Orientation</em> pour placer la mer de ta photo à gauche et la dune à droite, puis ajuste la <em>Hauteur d&apos;horizon</em>. Ta photo est mémorisée automatiquement pour ce spot sur ton appareil.
                 </li>
               </ol>
             </div>

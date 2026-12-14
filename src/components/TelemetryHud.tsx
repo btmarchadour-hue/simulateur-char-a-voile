@@ -31,7 +31,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
 }) => {
   const speedValue =
     speedUnit === 'kmh' ? telemetry.speedKmh.toFixed(0) : telemetry.speedKts.toFixed(1);
-  const speedUnitLabel = speedUnit === 'kmh' ? 'km/h' : 'kts';
+  const speedUnitLabel = speedUnit === 'kmh' ? 'km/h' : 'nds';
 
   const twCompassRel = telemetry.trueWindFromDeg - telemetry.headingDeg;
   const awCompassRel = telemetry.apparentWindRelDeg;
@@ -68,7 +68,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
           <button
             type="button"
             onClick={onToggleUnit}
-            title="Cliquer pour basculer entre km/h et nœuds (kts)"
+            title="Cliquer pour basculer entre km/h et nœuds (nds)"
             className="text-left cursor-pointer group"
           >
             <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -122,7 +122,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
             <div className="font-mono-tabular text-sm font-bold text-white mt-0.5">
               {telemetry.trueWindKts.toFixed(1)}{' '}
               <span className="text-[10px] font-normal text-slate-400">
-                kts {formatCompassCardinal(telemetry.trueWindFromDeg)}
+                nds {formatCompassCardinal(telemetry.trueWindFromDeg)}
               </span>
             </div>
           </div>
@@ -134,7 +134,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
             </div>
             <div className="font-mono-tabular text-sm font-bold text-white mt-0.5">
               {telemetry.apparentWindKts.toFixed(1)}{' '}
-              <span className="text-[10px] font-normal text-slate-400">kts</span>
+              <span className="text-[10px] font-normal text-slate-400">nds</span>
             </div>
           </div>
         </div>
@@ -156,7 +156,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
           <div className="mt-2.5 p-2 rounded-lg bg-amber-500/15 border border-amber-400/35 text-[11px] text-amber-100 space-y-1.5">
             <div className="flex items-center gap-1.5 font-semibold text-amber-200">
               <Wind className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              Vent très faible ici ({spotWeather.windKts.toFixed(0)} kts)
+              Vent très faible ici ({spotWeather.windKts.toFixed(0)} nds)
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -171,7 +171,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
                 onClick={onEnableTestBreeze}
                 className="flex-1 py-1 px-2 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-[10px] cursor-pointer whitespace-nowrap"
               >
-                Brise 14 kts
+                Brise 14 nds
               </button>
             </div>
           </div>
@@ -182,7 +182,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
       {telemetry.surface === 'mer' && !telemetry.capsized && (
         <div className="fixed top-[106px] left-1/2 -translate-x-1/2 z-20 px-3.5 py-2 rounded-xl bg-sky-950/95 border border-sky-400/50 text-sky-100 text-xs font-semibold flex items-center gap-2 pointer-events-none">
           <Waves className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
-          Bord de mer : virez à droite pour revenir sur le sable
+          Bord de mer : vire à droite pour revenir sur le sable
         </div>
       )}
 
@@ -192,7 +192,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
           <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto mb-2" aria-hidden="true" />
           <h2 className="font-display text-base font-bold text-white">Le char a basculé</h2>
           <p className="text-xs text-slate-300 mt-1">
-            Dans une rafale, choquez la voile ou prenez une taille de voile plus petite.
+            Dans une rafale, choque la voile ou prends une surface de voile plus petite.
           </p>
           <button
             type="button"

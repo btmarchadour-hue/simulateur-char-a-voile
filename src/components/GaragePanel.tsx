@@ -42,7 +42,7 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
             Mon Ludic · CVBM
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Seagull Ludic (inox · mât alu). Glissez pour tourner autour.
+            Seagull Ludic (inox · mât alu). Glisse pour tourner autour.
           </p>
         </div>
         <button
@@ -63,7 +63,7 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
           </span>
           <span className="text-[11px] text-emerald-300 font-semibold flex items-center gap-1">
             <Wind className="w-3 h-3" aria-hidden="true" />
-            Vent : {Math.round(currentWindKts)} kts
+            Vent : {Math.round(currentWindKts)} nds
           </span>
         </div>
 
@@ -192,7 +192,7 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
           className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 focus:border-sky-400 focus:outline-none font-display font-bold tracking-wider text-sm text-white uppercase"
         />
         <p className="text-[10px] text-slate-400 mt-1">
-          Affiché directement sur votre voile en 3D (ex. FRA 44, BRE 29).
+          Affiché directement sur ta voile en 3D (ex. FRA 44, BRE 29).
         </p>
       </div>
 

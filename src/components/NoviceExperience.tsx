@@ -1,9 +1,11 @@
 import React, { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Compass,
+  Flag,
   Home,
   Monitor,
   Music,
@@ -21,7 +23,12 @@ import {
 import type { AppUiMode } from '../sim/mobileMotion';
 import {
   NOVICE_DEMO_STEPS,
+  NOVICE_GUST_STAGES,
+  NOVICE_PARKING_STAGES,
   NOVICE_PRACTICE_STAGES,
+  type NoviceActivityId,
+  type NoviceGustStageId,
+  type NoviceParkingStageId,
   type NovicePracticeStageId,
 } from '../sim/noviceDemo';
 import type { SimTelemetry } from '../sim/types';
@@ -31,6 +38,7 @@ export type NovicePhase = 'intro' | 'demo' | 'practice';
 
 interface NoviceExperienceProps {
   phase: NovicePhase;
+  activity: NoviceActivityId;
   telemetry: SimTelemetry | null;
   demoStepIndex: number;
   demoPaused: boolean;
@@ -38,10 +46,14 @@ interface NoviceExperienceProps {
   demoAutopilotSheet: number;
   voiceMuted: boolean;
   practiceStage: NovicePracticeStageId;
+  gustStage: NoviceGustStageId;
+  parkingStage: NoviceParkingStageId;
+  parkingDistM: number;
+  parkingFeedback: 'none' | 'short' | 'overshot';
   showSailVectors: boolean;
   spotifyActive: boolean;
   onStartDemo: () => void;
-  onStartPractice: () => void;
+  onStartPractice: (activity?: NoviceActivityId) => void;
   onJumpDemoStep: (index: number) => void;
   onToggleDemoPause: () => void;
   onToggleVoiceMuted: () => void;
@@ -56,6 +68,7 @@ interface NoviceExperienceProps {
 
 export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   phase,
+  activity,
   telemetry,
   demoStepIndex,
   demoPaused,
@@ -63,6 +76,10 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   demoAutopilotSheet,
   voiceMuted,
   practiceStage,
+  gustStage,
+  parkingStage,
+  parkingDistM,
+  parkingFeedback,
   showSailVectors,
   spotifyActive,
   onStartDemo,
@@ -92,6 +109,8 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
 
   const currentStep = NOVICE_DEMO_STEPS[demoStepIndex] ?? NOVICE_DEMO_STEPS[0];
   const currentPracticeSpec = NOVICE_PRACTICE_STAGES[practiceStage];
+  const currentGustSpec = NOVICE_GUST_STAGES[gustStage];
+  const currentParkingSpec = NOVICE_PARKING_STAGES[parkingStage];
   const isLastDemoStep = demoStepIndex >= NOVICE_DEMO_STEPS.length - 1;
 
   const displaySteer =
@@ -230,8 +249,8 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                 Comprendre le char à voile en 1 minute avant de monter dedans
               </h1>
               <p className="text-sm text-slate-300 leading-relaxed">
-                Un outil très simple pensé pour les débutants : regardez la démonstration animée
-                avec voix off, puis faites votre premier tour virtuel avec seulement deux commandes.
+                Un outil très simple pensé pour les débutants : regarde la démonstration animée
+                avec voix off, puis fais ton premier tour virtuel avec seulement deux commandes.
               </p>
             </div>
 
@@ -250,10 +269,10 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
               <div className="pt-3 space-y-1">
                 <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
                   <Wind className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  Vent &amp; vecteurs sur la voile
+                  Vent &amp; flèches sur la voile
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Les flèches sur la plage et les vecteurs en direct sur la voile montrent
+                  Les flèches sur la plage et les 3 flèches en direct sur la voile te montrent
                   immédiatement quand le char accélère.
                 </p>
               </div>
@@ -290,12 +309,37 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                 type="button"
                 onClick={() => {
                   setDismissedVictory(false);
-                  onStartPractice();
+                  onStartPractice('first_lap');
                 }}
                 className="w-full min-h-[48px] px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-white/14 text-white font-display font-bold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform cursor-pointer"
               >
                 Passer directement à mon 1er tour (2 commandes)
               </button>
+
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDismissedVictory(false);
+                    onStartPractice('gust_reflex');
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 border border-amber-400/35 text-amber-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Réflexe rafale
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDismissedVictory(false);
+                    onStartPractice('parking_garage');
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl bg-sky-500/12 hover:bg-sky-500/20 border border-sky-400/35 text-sky-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Flag className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Arrêt au garage
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -325,7 +369,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
               {speedKmh} km/h
             </span>
             <span className="hidden md:inline text-xs text-slate-300 whitespace-nowrap">
-              · Vent 15 nds · Bleu : réel · Cyan : apparent · Vert : poussée
+              · Vent 15 nds · Bleu : border · Vert : optimal · Orange : choquer
             </span>
           </div>
 
@@ -549,7 +593,10 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   // PHASE 3: HYPER-SIMPLE NOVICE PRACTICE MODE (ONLY 2 CONTROLS + GUIDED LAP)
   // =========================================================================
   const speedKmh = telemetry ? Math.round(telemetry.speedKmh) : 0;
-  const windArrowDeg = telemetry ? telemetry.trueWindRelDeg + 180 : 90;
+  // Signed relative wind arrow pointing where the wind pushes the yacht
+  const windArrowDeg = telemetry
+    ? telemetry.trueWindFromDeg - telemetry.headingDeg + 180
+    : 90;
   const sailHint =
     !telemetry
       ? 'Écoute'
@@ -621,7 +668,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
           <button
             type="button"
             onClick={onToggleSailVectors}
-            title="Afficher ou masquer les vecteurs sur la voile"
+            title="Afficher ou masquer les 3 flèches sur la voile"
             className={`hidden md:flex min-h-[44px] px-3 rounded-2xl border text-xs font-bold items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               showSailVectors
                 ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
@@ -629,7 +676,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             }`}
           >
             <Wind className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            Vecteurs voile
+            Flèches voile
           </button>
 
           <button
@@ -649,7 +696,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             type="button"
             onClick={onOpenSpotify}
             aria-label="Ouvrir la musique Spotify"
-            title="Musique Spotify (Spin Doctors & playlists)"
+            title="Musique · Spotify"
             className={`min-h-[44px] min-w-[44px] rounded-2xl border flex items-center justify-center cursor-pointer ${
               spotifyActive
                 ? 'bg-[#1DB954]/22 border-[#1DB954]/55 text-[#1DB954]'
@@ -684,84 +731,260 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
         </div>
       </header>
 
-      {/* Guided 1st-Lap Coach Banner (compact, unobstructed center!) */}
-      {practiceStage !== 'completed' && (
-        <div
-          className="fixed left-3 right-3 z-15 flex justify-center pointer-events-none"
-          style={{ top: 'max(4.2rem, calc(env(safe-area-inset-top) + 3.6rem))' }}
-        >
-          <div className="w-full max-w-md rounded-2xl bg-[#0b121e]/88 border border-sky-400/35 px-3.5 py-2 text-center shadow-lg">
-            <div className="text-xs font-display font-bold text-sky-300">
-              {currentPracticeSpec.title}
-            </div>
-            <p className="text-[11px] sm:text-xs text-slate-100 mt-0.5 leading-snug">
-              {currentPracticeSpec.instruction}
-            </p>
-          </div>
-        </div>
-      )}
+      {/* Compact Atelier Switcher + Coach Banner (1er tour / Réflexe Rafale / Arrêt au Garage) */}
+      {(() => {
+        const isVictory =
+          (activity === 'first_lap' && practiceStage === 'completed') ||
+          (activity === 'gust_reflex' && gustStage === 'saved') ||
+          (activity === 'parking_garage' && parkingStage === 'parked');
+        const isGustCapsized = activity === 'gust_reflex' && gustStage === 'capsized';
+        const isUrgentGust = activity === 'gust_reflex' && gustStage === 'gust_alert';
 
-      {/* First Virtual Lap Victory Modal (Jérôme's closing message!) */}
-      {practiceStage === 'completed' && !dismissedVictory && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#070d17]/68 pointer-events-auto">
-          <div className="w-full max-w-md rounded-3xl bg-[#0b1322] border border-emerald-400/45 p-6 text-center text-white shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-300 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-7 h-7" aria-hidden="true" />
-            </div>
-            <div className="space-y-1.5">
-              <h2 className="font-display text-xl font-bold text-white">
-                Premier tour de char à voile virtuel réussi !
-              </h2>
-              <p className="text-sm text-slate-200 leading-relaxed">
-                Ça y est, vous avez effectué votre premier tour de char à voile virtuel ! Maintenant,
-                on vous attend sur la plage de Lestrevet pour les vraies sensations.
-              </p>
-            </div>
-            <div className="space-y-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setDismissedVictory(true)}
-                className="w-full min-h-[48px] rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display font-extrabold text-sm cursor-pointer"
+        const bannerTitle =
+          activity === 'first_lap'
+            ? currentPracticeSpec.title
+            : activity === 'gust_reflex'
+              ? currentGustSpec.title
+              : currentParkingSpec.title;
+
+        let bannerInstruction =
+          activity === 'first_lap'
+            ? currentPracticeSpec.instruction
+            : activity === 'gust_reflex'
+              ? currentGustSpec.instruction
+              : currentParkingSpec.instruction;
+
+        if (activity === 'parking_garage' && parkingStage !== 'parked') {
+          if (parkingFeedback === 'overshot') {
+            bannerInstruction =
+              'Tu as dépassé les 4 plots ! Appuie sur Recommencer et tourne face au vent un peu plus tôt.';
+          } else if (parkingFeedback === 'short') {
+            bannerInstruction =
+              'Un peu trop court : repars quelques mètres au travers pour entrer dans le rectangle vert.';
+          }
+        }
+
+        return (
+          <>
+            {!isVictory && !isGustCapsized && (
+              <div
+                className="fixed left-3 right-3 z-15 flex flex-col items-center gap-1.5 pointer-events-none"
+                style={{ top: 'max(4.15rem, calc(env(safe-area-inset-top) + 3.55rem))' }}
               >
-                Continuer à rouler sur la plage
-              </button>
-              <div className="grid grid-cols-2 gap-2">
+                {/* Segmented 3-Atelier Selector */}
+                <div className="pointer-events-auto inline-flex items-center gap-1 p-1 rounded-xl bg-[#0b121e]/90 border border-white/14">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedVictory(false);
+                      onStartPractice('first_lap');
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      activity === 'first_lap'
+                        ? 'bg-emerald-400 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    1er tour
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedVictory(false);
+                      onStartPractice('gust_reflex');
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      activity === 'gust_reflex'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Réflexe rafale
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedVictory(false);
+                      onStartPractice('parking_garage');
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                      activity === 'parking_garage'
+                        ? 'bg-sky-400 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Arrêt garage
+                  </button>
+                </div>
+
+                {/* Active Coach Guidance Box */}
+                <div
+                  className={`w-full max-w-md rounded-2xl px-3.5 py-2 text-center shadow-lg border ${
+                    isUrgentGust
+                      ? 'bg-[#2a1208]/95 border-amber-400 text-amber-100'
+                      : 'bg-[#0b121e]/90 border-sky-400/35 text-slate-100'
+                  }`}
+                >
+                  <div
+                    className={`text-xs font-display font-bold flex items-center justify-center gap-2 ${
+                      isUrgentGust ? 'text-amber-300' : 'text-sky-300'
+                    }`}
+                  >
+                    <span>{bannerTitle}</span>
+                    {activity === 'parking_garage' && (
+                      <span className="font-mono-tabular text-emerald-300">
+                        · {parkingDistM} m
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-100 mt-0.5 leading-snug">
+                    {bannerInstruction}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Victory Modal (Progressive School Curriculum: 1er tour -> Réflexe Rafale -> Arrêt au Garage) */}
+            {isVictory && !dismissedVictory && (
+              <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#070d17]/68 pointer-events-auto">
+                <div className="w-full max-w-md rounded-3xl bg-[#0b1322] border border-emerald-400/45 p-6 text-center text-white shadow-2xl space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-300 flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-7 h-7" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="font-display text-xl font-bold text-white">
+                      {activity === 'first_lap'
+                        ? 'Premier tour de char à voile virtuel réussi !'
+                        : activity === 'gust_reflex'
+                          ? 'Réflexe rafale validé !'
+                          : 'Arrêt parfait dans le garage !'}
+                    </h2>
+                    <p className="text-sm text-slate-200 leading-relaxed">
+                      {activity === 'first_lap'
+                        ? 'Bravo ! Tu maîtrises les bases : travers, border, empannage et arrêt face au vent. Teste maintenant le réflexe sécurité en rafale ou l’arrêt au garage !'
+                        : activity === 'gust_reflex'
+                          ? 'Excellent réflexe : en relâchant l’écoute dès que la roue lève, tu gardes toujours le contrôle du char sur la plage.'
+                          : 'Char immobilisé entre les 4 plots, nez face au vent et écoute relâchée. On t’attend sur la plage de Lestrevet pour les vraies sensations !'}
+                    </p>
+                  </div>
+                  <div className="space-y-2 pt-1">
+                    {activity === 'first_lap' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDismissedVictory(false);
+                          onStartPractice('gust_reflex');
+                        }}
+                        className="w-full min-h-[48px] rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-display font-extrabold text-sm cursor-pointer"
+                      >
+                        Atelier suivant : Réflexe rafale
+                      </button>
+                    )}
+                    {activity === 'gust_reflex' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDismissedVictory(false);
+                          onStartPractice('parking_garage');
+                        }}
+                        className="w-full min-h-[48px] rounded-2xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-extrabold text-sm cursor-pointer"
+                      >
+                        Atelier suivant : Arrêt au garage (4 plots)
+                      </button>
+                    )}
+                    {activity === 'parking_garage' && (
+                      <button
+                        type="button"
+                        onClick={() => setDismissedVictory(true)}
+                        className="w-full min-h-[48px] rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display font-extrabold text-sm cursor-pointer"
+                      >
+                        Continuer à rouler sur la plage
+                      </button>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDismissedVictory(false);
+                          onResetPractice();
+                        }}
+                        className="min-h-[44px] rounded-xl bg-slate-900 border border-white/14 text-xs font-bold text-white cursor-pointer"
+                      >
+                        Refaire l’atelier
+                      </button>
+                      {activity === 'first_lap' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDismissedVictory(false);
+                            onStartPractice('parking_garage');
+                          }}
+                          className="min-h-[44px] rounded-xl bg-slate-900 border border-white/14 text-xs font-bold text-sky-300 cursor-pointer"
+                        >
+                          Arrêt au garage
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSwitchUiMode('mobile')}
+                          className="min-h-[44px] rounded-xl bg-slate-900 border border-white/14 text-xs font-bold text-sky-300 cursor-pointer"
+                        >
+                          Version complète
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Gust Reflex Capsize Coaching Modal */}
+            {isGustCapsized && (
+              <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#070d17]/68 pointer-events-auto">
+                <div className="w-full max-w-md rounded-3xl bg-[#0b1322] border border-amber-400/55 p-6 text-center text-white shadow-2xl space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/45 text-amber-300 flex items-center justify-center mx-auto">
+                    <AlertTriangle className="w-7 h-7" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="font-display text-xl font-bold text-white">
+                      {currentGustSpec.title}
+                    </h2>
+                    <p className="text-sm text-slate-200 leading-relaxed">
+                      {currentGustSpec.instruction}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedVictory(false);
+                      onResetPractice();
+                    }}
+                    className="w-full min-h-[48px] rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-display font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                    Réessayer la rafale
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Generic Capsize Recovery (outside Gust Drill modal) */}
+            {telemetry?.capsized && !isGustCapsized && (
+              <div className="fixed inset-x-0 top-36 z-20 flex justify-center px-4 pointer-events-none">
                 <button
                   type="button"
-                  onClick={() => {
-                    setDismissedVictory(false);
-                    onResetPractice();
-                  }}
-                  className="min-h-[44px] rounded-xl bg-slate-900 border border-white/14 text-xs font-bold text-white cursor-pointer"
+                  onClick={onResetPractice}
+                  className="pointer-events-auto min-h-[48px] px-5 rounded-2xl bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer"
                 >
-                  Refaire le tour
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSwitchUiMode('mobile')}
-                  className="min-h-[44px] rounded-xl bg-slate-900 border border-white/14 text-xs font-bold text-sky-300 cursor-pointer"
-                >
-                  Version complète
+                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                  Redresser le char
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Capsize Recovery */}
-      {telemetry?.capsized && (
-        <div className="fixed inset-x-0 top-32 z-20 flex justify-center px-4 pointer-events-none">
-          <button
-            type="button"
-            onClick={onResetPractice}
-            className="pointer-events-auto min-h-[48px] px-5 rounded-2xl bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" aria-hidden="true" />
-            Redresser le char
-          </button>
-        </div>
-      )}
+            )}
+          </>
+        );
+      })()}
 
       {/* ================================================================= */}
       {/* COMMAND 1 (Bottom-Left): DIRECTION (Gauche / Droite)              */}
@@ -864,11 +1087,23 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
           onPointerUp={(e) => releaseSheet(e.pointerId)}
           onPointerCancel={(e) => releaseSheet(e.pointerId)}
           onLostPointerCapture={(e) => releaseSheet(e.pointerId)}
-          className={`relative w-[84px] h-[204px] rounded-2xl bg-[#0b121e]/90 border flex flex-col items-center justify-between py-2.5 touch-none cursor-ns-resize ${
-            sheetDragging ? 'border-orange-400' : 'border-white/20'
+          className={`relative w-[84px] h-[204px] rounded-2xl bg-[#0b121e]/90 border-2 flex flex-col items-center justify-between py-2.5 touch-none cursor-ns-resize ${
+            activity === 'gust_reflex' && gustStage === 'gust_alert'
+              ? 'border-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.45)]'
+              : sheetDragging
+                ? 'border-orange-400'
+                : 'border-white/20'
           }`}
         >
-          <span className="text-[10px] font-bold text-sky-300 pointer-events-none">Relâcher</span>
+          <span
+            className={`text-[10px] font-extrabold pointer-events-none ${
+              activity === 'gust_reflex' && gustStage === 'gust_alert'
+                ? 'text-amber-300'
+                : 'text-sky-300'
+            }`}
+          >
+            {activity === 'gust_reflex' && gustStage === 'gust_alert' ? '↑ LÂCHE !' : 'Relâcher'}
+          </span>
 
           <div className="relative w-3.5 flex-1 my-1.5 rounded-full bg-slate-800 overflow-hidden pointer-events-none">
             <div

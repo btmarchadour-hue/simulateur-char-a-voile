@@ -152,10 +152,10 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   };
 
   const speedVal = speedUnit === 'kmh' ? telemetry.speedKmh : telemetry.speedKts;
-  const speedLabel = speedUnit === 'kmh' ? 'km/h' : 'kts';
+  const speedLabel = speedUnit === 'kmh' ? 'km/h' : 'nds';
 
-  // Relative true wind arrow pointing where the wind pushes the yacht
-  const windArrowDeg = telemetry.trueWindRelDeg + 180;
+  // Signed relative true wind arrow pointing where the wind pushes the yacht
+  const windArrowDeg = telemetry.trueWindFromDeg - telemetry.headingDeg + 180;
   const usesGyroSteer = controlMode === 'gyro_full' || controlMode === 'gyro_steer';
   const usesGyroSheet = controlMode === 'gyro_full';
   const displaySteer = touchSteerVal !== null ? touchSteerVal : usesGyroSteer ? gyroSteer : telemetry.steer;
@@ -274,7 +274,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
             </span>
             <div className="leading-tight">
               <div className="font-mono-tabular text-xs font-bold text-sky-200">
-                {Math.round(telemetry.trueWindKts)} kts
+                {Math.round(telemetry.trueWindKts)} nds
               </div>
               <div className={`text-[10px] font-semibold ${flowColor}`}>{flowLabel}</div>
             </div>
@@ -813,7 +813,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
                 }`}
               >
                 <Navigation className="w-4 h-4 shrink-0" aria-hidden="true" />
-                Vecteurs voile 3D
+                Flèches voile
               </button>
 
               <button
@@ -842,7 +842,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
                 }`}
               >
                 <Music className="w-4 h-4 text-[#1DB954] shrink-0" aria-hidden="true" />
-                Musique Spotify (Spin Doctors &amp; playlists)
+                Musique · Spotify
               </button>
 
               <button

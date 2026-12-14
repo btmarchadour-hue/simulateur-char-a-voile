@@ -1407,7 +1407,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                         className="font-mono-tabular text-[11px] font-bold shrink-0"
                         style={{ color: windHex }}
                       >
-                        {Math.round(w?.windKts ?? spot.fallbackWindKts)} kts
+                        {Math.round(w?.windKts ?? spot.fallbackWindKts)} nds
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[10px] text-slate-400 mt-0.5">
@@ -1641,7 +1641,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 <span className="text-[11px] text-slate-400">
                   Vent choisi :{' '}
                   <strong className="text-white font-mono-tabular">
-                    {Math.round(effectiveWindKts)} kts
+                    {Math.round(effectiveWindKts)} nds
                   </strong>
                 </span>
               </div>
@@ -1673,7 +1673,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                               : 'text-slate-400'
                         }`}
                       >
-                        {ideal ? 'Conseillée' : `${sail.recommendedWindMinKts}+ kts`}
+                        {ideal ? 'Conseillée' : `${sail.recommendedWindMinKts}+ nds`}
                       </div>
                     </button>
                   );

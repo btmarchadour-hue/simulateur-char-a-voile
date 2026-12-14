@@ -236,7 +236,7 @@ export async function generateResultCardBlob(payload: ShareCardPayload): Promise
   const stats = [
     { label: 'PILOTE', value: payload.pilotName.slice(0, 14) },
     { label: payload.secondaryLabel.toUpperCase(), value: payload.secondaryValue },
-    { label: 'VENT', value: `${Math.round(payload.windKts)} kts` },
+    { label: 'VENT', value: `${Math.round(payload.windKts)} nds` },
   ];
 
   stats.forEach((st, idx) => {

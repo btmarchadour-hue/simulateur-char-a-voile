@@ -493,7 +493,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                           <MedalChip medal={entry.medal} />
                         </div>
                         <div className="text-[10px] text-slate-400 truncate">
-                          {entry.sailNumber} · Vent {entry.windKts} kts
+                          {entry.sailNumber} · Vent {entry.windKts} nds
                           {tab !== 'speed30' && entry.peakSpeedKmh > 0
                             ? ` · Pointe ${Math.round(entry.peakSpeedKmh)} km/h`
                             : ''}

@@ -334,9 +334,9 @@ export class LandYachtSimulation {
     sheetTrim: 0.58,
   };
 
-  public realismLevel = 0.2;
+  public realismLevel = 0.45;
   public steerFeel: SteerFeel = 'fin';
-  public assistSheet = true;
+  public assistSheet = false;
   public brakingToWind = false;
   public noviceUpwindBrakeAssist = false;
   public paused = false;

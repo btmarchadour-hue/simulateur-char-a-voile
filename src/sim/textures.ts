@@ -417,14 +417,14 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
     bCtx.textBaseline = 'middle';
     bCtx.textAlign = 'center';
-    bCtx.font = '800 32px "Oxanium", "Plus Jakarta Sans", sans-serif';
+    bCtx.font = '800 26px "Oxanium", "Plus Jakarta Sans", sans-serif';
     bCtx.lineJoin = 'round';
-    bCtx.lineWidth = 6;
+    bCtx.lineWidth = 5;
     bCtx.strokeStyle = 'rgba(7, 15, 28, 0.78)';
-    bCtx.strokeText(`${rounded}kt`, 64, 29);
+    bCtx.strokeText(`${rounded} nds`, 64, 29);
 
     bCtx.fillStyle = TIER_COLORS[tier];
-    bCtx.fillText(`${rounded}kt`, 64, 29);
+    bCtx.fillText(`${rounded} nds`, 64, 29);
 
     const tex = new THREE.CanvasTexture(bCanvas);
     tex.colorSpace = THREE.SRGBColorSpace;

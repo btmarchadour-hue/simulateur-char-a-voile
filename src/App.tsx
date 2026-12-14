@@ -66,10 +66,16 @@ import {
   computeNoviceDemoAutopilot,
   NOVICE_COURSE_MARKS,
   NOVICE_DEMO_STEPS,
+  NOVICE_GUST_STAGES,
+  NOVICE_PARKING_STAGES,
+  NOVICE_PARKING_ZONE,
   NOVICE_PRACTICE_STAGES,
   NOVICE_START_POSE,
   NOVICE_WIND_FROM_DEG,
   NOVICE_WIND_KTS,
+  type NoviceActivityId,
+  type NoviceGustStageId,
+  type NoviceParkingStageId,
   type NovicePracticeStageId,
   NoviceVoiceOver,
 } from './sim/noviceDemo';
@@ -418,10 +424,19 @@ export function App(): React.ReactElement {
     sheet: 0.3,
   });
   const [noviceVoiceMuted, setNoviceVoiceMuted] = useState<boolean>(false);
+  const [noviceActivity, setNoviceActivity] = useState<NoviceActivityId>('first_lap');
   const [novicePracticeStage, setNovicePracticeStage] =
     useState<NovicePracticeStageId>('start_open');
+  const [noviceGustStage, setNoviceGustStage] = useState<NoviceGustStageId>('build_speed');
+  const [noviceParkingStage, setNoviceParkingStage] =
+    useState<NoviceParkingStageId>('approach');
+  const [noviceParkingDistM, setNoviceParkingDistM] = useState<number>(98);
+  const [noviceParkingFeedback, setNoviceParkingFeedback] = useState<
+    'none' | 'short' | 'overshot'
+  >('none');
 
   const novicePhaseRef = useRef<NovicePhase>(novicePhase);
+  const noviceActivityRef = useRef<NoviceActivityId>(noviceActivity);
   const noviceDemoStepRef = useRef<number>(noviceDemoStep);
   const noviceDemoPausedRef = useRef<boolean>(noviceDemoPaused);
   const noviceDemoStepStartMsRef = useRef<number>(0);
@@ -429,6 +444,13 @@ export function App(): React.ReactElement {
   const noviceDemoLastHudSyncMsRef = useRef<number>(0);
   const novicePracticeStageRef = useRef<NovicePracticeStageId>(novicePracticeStage);
   const novicePracticeReachedTurnRef = useRef<boolean>(false);
+  const noviceGustStageRef = useRef<NoviceGustStageId>(noviceGustStage);
+  const noviceGustStartMsRef = useRef<number>(0);
+  const noviceGustTriggeredMsRef = useRef<number>(0);
+  const noviceGustWheelLiftedRef = useRef<boolean>(false);
+  const noviceParkingStageRef = useRef<NoviceParkingStageId>(noviceParkingStage);
+  const noviceParkingFeedbackRef = useRef<'none' | 'short' | 'overshot'>('none');
+  const noviceParkingLastHudSyncMsRef = useRef<number>(0);
   const noviceVoiceRef = useRef<NoviceVoiceOver | null>(null);
 
   // Multiplayer Race Mode state
@@ -1475,51 +1497,155 @@ export function App(): React.ReactElement {
         }
 
         if (easeOut || sheetIn) {
-          s.assistSheet = false;
+          if (s.assistSheet) {
+            s.assistSheet = false;
+            setAssistSheet(false);
+          }
           s.brakingToWind = false;
           const delta = (sheetIn ? 1 : -1) * dt * 0.78;
           s.input.sheetTrim = Math.max(0, Math.min(1, s.input.sheetTrim + delta));
         }
 
-        // Evaluate Live Novice Guided 1st-Lap Milestones during Novice Practice
+        // Evaluate Live Novice Practice Activities (1er Tour, Réflexe Rafale, Arrêt au Garage)
         if (inNovicePractice) {
-          const stage = novicePracticeStageRef.current;
+          const activity = noviceActivityRef.current;
           const speedKmh = s.speedMs * 3.6;
-          if (s.z < -22) {
-            novicePracticeReachedTurnRef.current = true;
-          }
-          let nextStage: NovicePracticeStageId | null = null;
-          if (stage === 'start_open' && speedKmh >= 9) {
-            nextStage = 'sheet_accel';
-          } else if (
-            stage === 'sheet_accel' &&
-            s.input.sheetTrim >= 0.52 &&
-            speedKmh >= 20
-          ) {
-            nextStage = 'gybe_return';
-          } else if (stage === 'gybe_return') {
-            const headingSouth = Math.cos(s.headingRad) < -0.45; // returning toward Start (+Z)
-            if (headingSouth && (novicePracticeReachedTurnRef.current || s.z < 20)) {
-              nextStage = 'stop_upwind';
-            }
-          } else if (stage === 'stop_upwind') {
-            const onReturnHalf = s.z > -5;
-            const headingIntoWind = Math.abs(s.lastTrueWindRelDeg) < 52;
-            const sheetReleased = s.input.sheetTrim <= 0.28;
-            if (
-              onReturnHalf &&
-              ((speedKmh < 6.0 && headingIntoWind && sheetReleased) ||
-                (speedKmh < 2.8 && (headingIntoWind || sheetReleased)))
-            ) {
-              nextStage = 'completed';
-            }
-          }
 
-          if (nextStage) {
-            novicePracticeStageRef.current = nextStage;
-            setNovicePracticeStage(nextStage);
-            const spec = NOVICE_PRACTICE_STAGES[nextStage];
-            noviceVoiceRef.current?.speak(spec.voiceHint);
+          if (activity === 'first_lap') {
+            const stage = novicePracticeStageRef.current;
+            if (s.z < -22) {
+              novicePracticeReachedTurnRef.current = true;
+            }
+            let nextStage: NovicePracticeStageId | null = null;
+            if (stage === 'start_open' && speedKmh >= 9) {
+              nextStage = 'sheet_accel';
+            } else if (
+              stage === 'sheet_accel' &&
+              s.input.sheetTrim >= 0.52 &&
+              speedKmh >= 20
+            ) {
+              nextStage = 'gybe_return';
+            } else if (stage === 'gybe_return') {
+              const headingSouth = Math.cos(s.headingRad) < -0.45; // returning toward Start (+Z)
+              if (headingSouth && (novicePracticeReachedTurnRef.current || s.z < 20)) {
+                nextStage = 'stop_upwind';
+              }
+            } else if (stage === 'stop_upwind') {
+              const onReturnHalf = s.z > -5;
+              const headingIntoWind = Math.abs(s.lastTrueWindRelDeg) < 52;
+              const sheetReleased = s.input.sheetTrim <= 0.28;
+              if (
+                onReturnHalf &&
+                ((speedKmh < 6.0 && headingIntoWind && sheetReleased) ||
+                  (speedKmh < 2.8 && (headingIntoWind || sheetReleased)))
+              ) {
+                nextStage = 'completed';
+              }
+            }
+
+            if (nextStage) {
+              novicePracticeStageRef.current = nextStage;
+              setNovicePracticeStage(nextStage);
+              const spec = NOVICE_PRACTICE_STAGES[nextStage];
+              noviceVoiceRef.current?.speak(spec.voiceHint);
+            }
+          } else if (activity === 'gust_reflex') {
+            const gStage = noviceGustStageRef.current;
+            const absHeelDeg = Math.abs(s.heelRad) * (180 / Math.PI);
+
+            if (gStage === 'build_speed') {
+              const elapsedSec = (now - noviceGustStartMsRef.current) / 1000;
+              // Fire controlled surprise gust once rolling fast with sheet pulled in
+              if (
+                (elapsedSec >= 2.2 && speedKmh >= 19 && s.input.sheetTrim >= 0.52) ||
+                (elapsedSec >= 6.0 && speedKmh >= 15 && s.input.sheetTrim >= 0.42)
+              ) {
+                s.manualGustKts = 16;
+                noviceGustTriggeredMsRef.current = now;
+                noviceGustWheelLiftedRef.current = absHeelDeg >= 6;
+                noviceGustStageRef.current = 'gust_alert';
+                setNoviceGustStage('gust_alert');
+                noviceVoiceRef.current?.speak(NOVICE_GUST_STAGES.gust_alert.voiceHint);
+              }
+            } else if (gStage === 'gust_alert') {
+              const gustAgeSec = (now - noviceGustTriggeredMsRef.current) / 1000;
+              if (absHeelDeg >= 6 || gustAgeSec >= 0.45) {
+                noviceGustWheelLiftedRef.current = true;
+              }
+              if (s.capsized) {
+                s.manualGustKts = 0;
+                noviceGustStageRef.current = 'capsized';
+                setNoviceGustStage('capsized');
+                noviceVoiceRef.current?.speak(NOVICE_GUST_STAGES.capsized.voiceHint);
+              } else if (
+                noviceGustWheelLiftedRef.current &&
+                s.input.sheetTrim <= 0.28 &&
+                absHeelDeg <= 5.5
+              ) {
+                s.manualGustKts = 0;
+                noviceGustStageRef.current = 'saved';
+                setNoviceGustStage('saved');
+                noviceVoiceRef.current?.speak(NOVICE_GUST_STAGES.saved.voiceHint);
+              } else if (s.input.sheetTrim > 0.3) {
+                // Keep gust alive while student is still holding the sheet so the wheel lift stays unmistakable
+                s.manualGustKts = Math.max(s.manualGustKts, 14.5);
+              }
+            }
+          } else if (activity === 'parking_garage') {
+            const pStage = noviceParkingStageRef.current;
+            const dx = s.x - NOVICE_PARKING_ZONE.x;
+            const dz = s.z - NOVICE_PARKING_ZONE.z;
+            const distM = Math.hypot(dx, dz);
+
+            if (now - noviceParkingLastHudSyncMsRef.current > 110) {
+              noviceParkingLastHudSyncMsRef.current = now;
+              setNoviceParkingDistM(Math.round(distM));
+            }
+
+            if (pStage !== 'parked') {
+              if (pStage === 'approach' && distM <= 36) {
+                noviceParkingStageRef.current = 'brake_in_box';
+                setNoviceParkingStage('brake_in_box');
+                noviceVoiceRef.current?.speak(NOVICE_PARKING_STAGES.brake_in_box.voiceHint);
+              }
+
+              const inBox =
+                Math.abs(dx) <= NOVICE_PARKING_ZONE.halfWidthM &&
+                Math.abs(dz) <= NOVICE_PARKING_ZONE.halfLengthM;
+              const headingIntoWind = Math.abs(s.lastTrueWindRelDeg) < 56;
+              const sheetReleased = s.input.sheetTrim <= 0.3;
+
+              if (inBox && speedKmh < 3.2 && (headingIntoWind || sheetReleased)) {
+                noviceParkingStageRef.current = 'parked';
+                noviceParkingFeedbackRef.current = 'none';
+                setNoviceParkingStage('parked');
+                setNoviceParkingFeedback('none');
+                noviceVoiceRef.current?.speak(NOVICE_PARKING_STAGES.parked.voiceHint);
+              } else if (
+                s.z < NOVICE_PARKING_ZONE.z - 16 &&
+                noviceParkingFeedbackRef.current !== 'overshot'
+              ) {
+                noviceParkingFeedbackRef.current = 'overshot';
+                setNoviceParkingFeedback('overshot');
+                noviceVoiceRef.current?.speak(
+                  'Tu as dépassé le garage ! Appuie sur Recommencer et tourne face au vent un peu plus tôt pour anticiper l’élan.',
+                );
+              } else if (
+                speedKmh < 1.2 &&
+                s.z > NOVICE_PARKING_ZONE.z + 13 &&
+                s.z < 58 &&
+                noviceParkingFeedbackRef.current === 'none'
+              ) {
+                noviceParkingFeedbackRef.current = 'short';
+                setNoviceParkingFeedback('short');
+                noviceVoiceRef.current?.speak(
+                  'Un peu trop court ! Repars au travers quelques mètres pour entrer entre les quatre plots.',
+                );
+              } else if (speedKmh > 6 && noviceParkingFeedbackRef.current === 'short') {
+                noviceParkingFeedbackRef.current = 'none';
+                setNoviceParkingFeedback('none');
+              }
+            }
           }
         }
       }
@@ -1645,6 +1771,8 @@ export function App(): React.ReactElement {
       sim.realismLevel = 0.25;
       sim.assistSheet = false;
       sim.brakingToWind = false;
+      sim.manualGustKts = 0;
+      sim.autoReleaseConfig.enabled = true;
       sim.resetPosition(
         NOVICE_START_POSE.x,
         NOVICE_START_POSE.z,
@@ -1659,6 +1787,7 @@ export function App(): React.ReactElement {
     setShowSailVectors(true);
     sceneRef.current?.syncSpotLandscape('lestrevet');
     sceneRef.current?.syncCourseMarks(NOVICE_COURSE_MARKS, 1);
+    sceneRef.current?.syncStopZone(null);
   }, []);
 
   // If the user reloaded directly into Version Découverte, prepare the beginner beach scene immediately
@@ -1746,23 +1875,67 @@ export function App(): React.ReactElement {
     handleJumpNoviceDemoStep(0);
   }, [ensureAudioReadyOnGesture, handleJumpNoviceDemoStep]);
 
-  const handleStartNovicePractice = useCallback(() => {
-    noviceVoiceRef.current?.unlockOnGesture();
-    ensureAudioReadyOnGesture();
-    directSteerRef.current = null;
-    directSheetRef.current = null;
-    setShowWelcome(false);
-    setNovicePhase('practice');
-    novicePhaseRef.current = 'practice';
-    setNoviceDemoPaused(false);
-    noviceDemoPausedRef.current = false;
-    novicePracticeReachedTurnRef.current = false;
-    novicePracticeStageRef.current = 'start_open';
-    setNovicePracticeStage('start_open');
-    setCameraMode('haute');
-    prepareNoviceBeachScene(false);
-    noviceVoiceRef.current?.speak(NOVICE_PRACTICE_STAGES.start_open.voiceHint);
-  }, [ensureAudioReadyOnGesture, prepareNoviceBeachScene]);
+  const handleStartNovicePractice = useCallback(
+    (activity: NoviceActivityId = 'first_lap') => {
+      noviceVoiceRef.current?.unlockOnGesture();
+      ensureAudioReadyOnGesture();
+      directSteerRef.current = null;
+      directSheetRef.current = null;
+      setShowWelcome(false);
+      setNovicePhase('practice');
+      novicePhaseRef.current = 'practice';
+      setNoviceActivity(activity);
+      noviceActivityRef.current = activity;
+      setNoviceDemoPaused(false);
+      noviceDemoPausedRef.current = false;
+      setCameraMode('haute');
+      prepareNoviceBeachScene(false);
+
+      const sim = simRef.current;
+      if (activity === 'first_lap') {
+        novicePracticeReachedTurnRef.current = false;
+        novicePracticeStageRef.current = 'start_open';
+        setNovicePracticeStage('start_open');
+        noviceVoiceRef.current?.speak(NOVICE_PRACTICE_STAGES.start_open.voiceHint);
+      } else if (activity === 'gust_reflex') {
+        if (sim) {
+          // Disable automatic release during this safety drill so the student performs the manual sheet release!
+          sim.autoReleaseConfig.enabled = false;
+          sim.resetPosition(6, 94, 0, true);
+          sim.input.sheetTrim = 0.45;
+          sim.speedMs = 4.8;
+        }
+        noviceGustStartMsRef.current = performance.now();
+        noviceGustTriggeredMsRef.current = 0;
+        noviceGustWheelLiftedRef.current = false;
+        noviceGustStageRef.current = 'build_speed';
+        setNoviceGustStage('build_speed');
+        sceneRef.current?.syncCourseMarks([], 0);
+        sceneRef.current?.syncStopZone(null);
+        noviceVoiceRef.current?.speak(NOVICE_GUST_STAGES.build_speed.voiceHint);
+      } else if (activity === 'parking_garage') {
+        if (sim) {
+          sim.autoReleaseConfig.enabled = true;
+          sim.resetPosition(6, 74, 0, true);
+          sim.input.sheetTrim = 0.42;
+          sim.speedMs = 4.6;
+        }
+        noviceParkingStageRef.current = 'approach';
+        noviceParkingFeedbackRef.current = 'none';
+        setNoviceParkingStage('approach');
+        setNoviceParkingFeedback('none');
+        setNoviceParkingDistM(Math.round(Math.hypot(6 - NOVICE_PARKING_ZONE.x, 74 - NOVICE_PARKING_ZONE.z)));
+        sceneRef.current?.syncCourseMarks([], 0);
+        sceneRef.current?.syncStopZone({
+          x: NOVICE_PARKING_ZONE.x,
+          z: NOVICE_PARKING_ZONE.z,
+          headingDeg: NOVICE_PARKING_ZONE.headingDeg,
+        });
+        noviceVoiceRef.current?.speak(NOVICE_PARKING_STAGES.approach.voiceHint);
+      }
+    },
+    [ensureAudioReadyOnGesture, prepareNoviceBeachScene],
+  );
 
   const handleToggleNoviceDemoPause = useCallback(() => {
     setNoviceDemoPaused((prev) => {
@@ -1795,6 +1968,11 @@ export function App(): React.ReactElement {
     });
   }, []);
 
+  const startNovicePracticeRef = useRef(handleStartNovicePractice);
+  useEffect(() => {
+    startNovicePracticeRef.current = handleStartNovicePractice;
+  }, [handleStartNovicePractice]);
+
   const handleSwitchUiModeClean = useCallback(
     (target: AppUiMode) => {
       if (target === 'novice') {
@@ -1807,6 +1985,25 @@ export function App(): React.ReactElement {
       setUiMode(target);
       setStartCamera(target === 'mobile' ? 'haute' : 'pilote');
       if (uiModeRef.current === 'novice') {
+        const sim = simRef.current;
+        if (sim) {
+          sim.manualGustKts = 0;
+          sim.brakingToWind = false;
+          sim.autoReleaseConfig.enabled = true;
+          sim.assistSheet = assistSheet;
+          if (rideStyle === 'debutant') {
+            sim.realismLevel = 0.22;
+            sim.steerFeel = 'doux';
+          } else if (rideStyle === 'sport') {
+            sim.realismLevel = 0.82;
+            sim.steerFeel = 'direct';
+          } else {
+            sim.realismLevel = 0.45;
+            sim.steerFeel = 'fin';
+          }
+          sim.paused = true;
+        }
+        sceneRef.current?.syncStopZone(null);
         syncSpotConditionsToSim(
           activeSpotIdRef.current,
           weatherMap,
@@ -1814,6 +2011,9 @@ export function App(): React.ReactElement {
           autoSandBySpot,
           sandType,
         );
+        if (windChoice === 'sport_22' && simRef.current) {
+          simRef.current.wind.speedKts = 22;
+        }
         const marks = getMarksForCourseMode(courseModeRef.current);
         sceneRef.current?.syncCourseMarks(marks, marks.length > 1 ? 1 : 0);
         setShowWelcome(true);
@@ -1823,13 +2023,16 @@ export function App(): React.ReactElement {
       }
     },
     [
+      assistSheet,
       autoSandBySpot,
       handleActivateGyro,
       handleEnterNoviceMode,
+      rideStyle,
       sandType,
       syncSpotConditionsToSim,
       usingTestBreeze,
       weatherMap,
+      windChoice,
     ],
   );
 
@@ -1867,18 +2070,31 @@ export function App(): React.ReactElement {
       const sim = simRef.current;
       if (!sim) return;
 
+      const inNovice = uiModeRef.current === 'novice';
+
       if (e.code === 'KeyX') {
+        if (inNovice && novicePhaseRef.current !== 'practice') return;
         sim.assistSheet = false;
+        if (!inNovice) setAssistSheet(false);
         sim.input.sheetTrim = 0;
       } else if (e.code === 'KeyR') {
+        if (inNovice) {
+          if (novicePhaseRef.current === 'practice') {
+            startNovicePracticeRef.current(noviceActivityRef.current);
+          }
+          return;
+        }
         if (sim.capsized) {
           sim.rightYacht();
         } else {
           sim.resetForCurrentWind(true);
         }
       } else if (e.code === 'Space') {
+        // In Découverte drills, never auto-brake to wind so the student always steers upwind manually
+        if (inNovice) return;
         sim.brakingToWind = !sim.brakingToWind;
       } else if (e.code === 'KeyV') {
+        if (inNovice && novicePhaseRef.current !== 'practice') return;
         setCameraMode((prev) => {
           const idx = CAMERA_CYCLE.indexOf(prev);
           return CAMERA_CYCLE[(idx + 1) % CAMERA_CYCLE.length];
@@ -1898,8 +2114,12 @@ export function App(): React.ReactElement {
         !showWelcomeRef.current &&
         activePanelRef.current === 'play'
       ) {
+        if (uiModeRef.current === 'novice' && novicePhaseRef.current !== 'practice') return;
         // Tactile scroll-wheel sheet control in driving views: scroll down = border, scroll up = choquer
-        simRef.current.assistSheet = false;
+        if (simRef.current.assistSheet) {
+          simRef.current.assistSheet = false;
+          if (uiModeRef.current !== 'novice') setAssistSheet(false);
+        }
         simRef.current.brakingToWind = false;
         const delta = Math.sign(e.deltaY) * 0.045;
         simRef.current.input.sheetTrim = Math.max(
@@ -2555,6 +2775,7 @@ export function App(): React.ReactElement {
       {uiMode === 'novice' && (
         <NoviceExperience
           phase={novicePhase}
+          activity={noviceActivity}
           telemetry={telemetry}
           demoStepIndex={noviceDemoStep}
           demoPaused={noviceDemoPaused}
@@ -2562,6 +2783,10 @@ export function App(): React.ReactElement {
           demoAutopilotSheet={noviceDemoControls.sheet}
           voiceMuted={noviceVoiceMuted}
           practiceStage={novicePracticeStage}
+          gustStage={noviceGustStage}
+          parkingStage={noviceParkingStage}
+          parkingDistM={noviceParkingDistM}
+          parkingFeedback={noviceParkingFeedback}
           showSailVectors={showSailVectors}
           spotifyActive={spotifyActive}
           onStartDemo={handleStartNoviceDemo}
@@ -2571,7 +2796,7 @@ export function App(): React.ReactElement {
           onToggleVoiceMuted={handleToggleNoviceVoiceMuted}
           onToggleSailVectors={() => setShowSailVectors((v) => !v)}
           onOpenSpotify={handleOpenSpotify}
-          onResetPractice={handleStartNovicePractice}
+          onResetPractice={() => handleStartNovicePractice(noviceActivityRef.current)}
           onTouchSteer={(val) => {
             if (val !== null) {
               dragSteerRef.current = null;
@@ -2714,7 +2939,10 @@ export function App(): React.ReactElement {
                 directSheetRef.current = val;
                 gyroRef.current?.syncSheetTrim(val);
                 if (simRef.current) {
-                  simRef.current.assistSheet = false;
+                  if (simRef.current.assistSheet) {
+                    simRef.current.assistSheet = false;
+                    setAssistSheet(false);
+                  }
                   simRef.current.brakingToWind = false;
                   simRef.current.input.sheetTrim = val;
                 }
@@ -2722,7 +2950,9 @@ export function App(): React.ReactElement {
               onToggleAssistSheet={() => {
                 directSheetRef.current = null;
                 if (simRef.current) {
-                  simRef.current.assistSheet = !simRef.current.assistSheet;
+                  const next = !simRef.current.assistSheet;
+                  simRef.current.assistSheet = next;
+                  setAssistSheet(next);
                 }
               }}
               onCycleCamera={() => {
@@ -2854,13 +3084,15 @@ export function App(): React.ReactElement {
                 />
               )}
 
-              <SailProfileWidget
-                telemetry={telemetry}
-                sailSizeId={customization.sailSizeId}
-                onSelectSailSize={(id) =>
-                  setCustomization((prev) => ({ ...prev, sailSizeId: id }))
-                }
-              />
+              {activePanel !== 'garage' && (
+                <SailProfileWidget
+                  telemetry={telemetry}
+                  sailSizeId={customization.sailSizeId}
+                  onSelectSailSize={(id) =>
+                    setCustomization((prev) => ({ ...prev, sailSizeId: id }))
+                  }
+                />
+              )}
 
               {activePanel !== 'garage' && (
                 <>
@@ -2895,20 +3127,28 @@ export function App(): React.ReactElement {
                     simplified
                     onSheetChange={(val) => {
                       if (simRef.current) {
-                        simRef.current.assistSheet = false;
+                        if (simRef.current.assistSheet) {
+                          simRef.current.assistSheet = false;
+                          setAssistSheet(false);
+                        }
                         simRef.current.brakingToWind = false;
                         simRef.current.input.sheetTrim = val;
                       }
                     }}
                     onToggleAssist={() => {
                       if (simRef.current) {
-                        simRef.current.assistSheet = !simRef.current.assistSheet;
+                        const next = !simRef.current.assistSheet;
+                        simRef.current.assistSheet = next;
+                        setAssistSheet(next);
                       }
                     }}
                     onToggleMouseTracking={() => {}}
                     onDumpSheet={() => {
                       if (simRef.current) {
-                        simRef.current.assistSheet = false;
+                        if (simRef.current.assistSheet) {
+                          simRef.current.assistSheet = false;
+                          setAssistSheet(false);
+                        }
                         simRef.current.input.sheetTrim = 0;
                       }
                     }}
