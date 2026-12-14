@@ -1,4 +1,4 @@
-export type AppUiMode = 'pc' | 'mobile';
+export type AppUiMode = 'pc' | 'mobile' | 'novice';
 
 export type MobileControlMode = 'gyro_full' | 'gyro_steer' | 'touch';
 

@@ -993,9 +993,10 @@ export class LandYachtSimulation {
     const pressurePenalty = 1 + Math.abs(this.tuning.tirePressureBar - idealBar) * 0.18;
 
     const absSpeed = Math.max(0, this.speedMs);
+    const headwindMs = Math.max(0, awFwd);
     const rollingDragN =
       totalMassKg * 9.81 * spec.rollingResistance * surfaceInfo.rollingMultiplier * pressurePenalty;
-    const hullAeroDragN = 0.5 * AIR_DENSITY * aero.hullCdA * absSpeed * absSpeed;
+    const hullAeroDragN = 0.5 * AIR_DENSITY * aero.hullCdA * headwindMs * headwindMs;
 
     // Realistic hydrodynamic plowing drag: severe bogging in ocean surf ('mer'), realistic splash drag in shallow 'bache'
     let waterDragN = 0;
@@ -1006,16 +1007,29 @@ export class LandYachtSimulation {
       waterDragN = surfaceInfo.waterDepthM * 680 * absSpeed * absSpeed;
     }
 
+    const sharpCarveBoost = Math.abs(this.steerRad) > 0.32 ? 1.55 : 1.0;
     const steerScrubN =
-      Math.abs(this.steerRad) * absSpeed * (28 + absSpeed * 1.65 + this.realismLevel * 18);
-    const brakeDragN = this.brakingToWind ? 225 : 0;
+      Math.abs(this.steerRad) *
+      absSpeed *
+      (30 + absSpeed * 1.85 + this.realismLevel * 18) *
+      sharpCarveBoost;
+
+    // Authentic upwind stop braking ("arrêt face au vent"): carving into the headwind with eased/luffing sail
+    // brings the yacht to a crisp, safe halt in ~2-3 s instead of coasting across the beach.
+    const headwindAlign = clamp(1 - twRelDeg / 48, 0, 1);
+    const sheetReleaseFactor = luffing ? 1 : clamp(1 - effectiveSheet / 0.30, 0, 1);
+    const upwindStopDragN =
+      headwindAlign * sheetReleaseFactor * (260 + 26 * absSpeed + 16 * headwindMs);
+
+    const brakeDragN = this.brakingToWind ? 260 : 0;
 
     if (isStandingCountdown) {
       this.speedMs = 0;
     } else if (this.capsized) {
       this.speedMs = Math.max(0, this.speedMs - 6.5 * dt);
     } else {
-      const resistiveMag = rollingDragN + hullAeroDragN + waterDragN + steerScrubN + brakeDragN;
+      const resistiveMag =
+        rollingDragN + hullAeroDragN + waterDragN + steerScrubN + upwindStopDragN + brakeDragN;
       let netForceN = driveForceN;
 
       // Gentle pilot foot-push when starting from very low speed and steering off the wind

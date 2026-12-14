@@ -512,7 +512,7 @@ export class BeachSceneController {
   public cameraMode: CameraMode = 'haute';
   public appMode: AppMode = 'pilotage';
   public forceMapView = false;
-  public showVectors = false;
+  public showVectors = true;
   public showWindField = true;
   public glanceAtSail = false;
   public welcomeOrbit = false;
@@ -2995,6 +2995,7 @@ export class BeachSceneController {
       mastRakeDeg: this.sim.tuning.mastRakeDeg,
       sailCamber: this.sim.sailCamber,
       luffing: this.sim.lastLuffing,
+      sailFlow: this.sim.lastSailFlow,
       trueWindRelRad: fromTwRelRad,
       trueWindKts: this.sim.currentWindKts,
       apparentWindRelRad: THREE.MathUtils.degToRad(this.sim.lastApparentWindRelDeg),
@@ -3004,7 +3005,7 @@ export class BeachSceneController {
       autoRelease: this.sim.autoRelease,
       autoReleaseEnabled: this.sim.autoReleaseConfig.enabled,
       timeSec: this.sim.timeSec,
-      showVectors: this.showVectors,
+      showVectors: this.showVectors && !this.welcomeOrbit,
       hidePilotHead: this.cameraMode === 'pilote' && !this.forceMapView,
       mastHeightOverrideM: activeSail.mastHeightM,
     });

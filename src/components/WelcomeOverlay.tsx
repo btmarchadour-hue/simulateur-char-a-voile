@@ -260,15 +260,25 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onChangeUiMode('pc')}
-              className="min-h-[40px] px-3 rounded-xl bg-[#0b1322]/90 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer shrink-0"
-              aria-label="Basculer vers l'interface PC"
-            >
-              <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
-              PC
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onChangeUiMode('novice')}
+                className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer"
+                aria-label="Ouvrir la version Découverte pour novices"
+              >
+                Découverte
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeUiMode('pc')}
+                className="min-h-[40px] px-2.5 rounded-xl bg-[#0b1322]/90 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer"
+                aria-label="Basculer vers l'interface PC"
+              >
+                <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                PC
+              </button>
+            </div>
           </header>
         )}
 
@@ -306,15 +316,25 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => onChangeUiMode('pc')}
-                className="min-h-[40px] px-3 rounded-xl bg-slate-900 border border-white/12 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer shrink-0"
-                aria-label="Basculer vers l'interface PC"
-              >
-                <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
-                PC
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onChangeUiMode('novice')}
+                  className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer"
+                  aria-label="Ouvrir la version Découverte pour novices"
+                >
+                  Découverte
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeUiMode('pc')}
+                  className="min-h-[40px] px-2.5 rounded-xl bg-slate-900 border border-white/12 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer"
+                  aria-label="Basculer vers l'interface PC"
+                >
+                  <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                  PC
+                </button>
+              </div>
             </header>
           )}
 
@@ -624,9 +644,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                   <div className="grid grid-cols-3 gap-2">
                     {(
                       [
-                        { id: 'gyro_full', title: 'Gyro complet', desc: 'Tourner + voile' },
-                        { id: 'gyro_steer', title: 'Gyro + Pouce', desc: 'Direction gyro' },
-                        { id: 'touch', title: 'Tactile', desc: 'Deux pouces' },
+                        { id: 'touch', title: 'Tactile', desc: 'Par défaut' },
+                        { id: 'gyro_steer', title: 'Gyro + Pouce', desc: 'Option gyro' },
+                        { id: 'gyro_full', title: 'Gyro complet', desc: 'Option gyro' },
                       ] as Array<{ id: MobileControlMode; title: string; desc: string }>
                     ).map((opt) => {
                       const active = mobileControlMode === opt.id;
@@ -1195,25 +1215,33 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
             </span>
           </div>
 
-          {/* Version PC vs Version Mobile Mode Switcher */}
+          {/* 3-Version Mode Switcher: PC | Mobile | Découverte (Novices) */}
           <div className="bg-[#080e18] px-4 py-2 border-t border-white/10 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-300">Interface :</span>
-            <div className="grid grid-cols-2 gap-1 bg-slate-900 p-1 rounded-xl border border-white/10 flex-1 max-w-[260px]">
+            <span className="text-[11px] font-semibold text-slate-300 shrink-0">Version :</span>
+            <div className="grid grid-cols-3 gap-1 bg-slate-900 p-1 rounded-xl border border-white/10 flex-1 max-w-[330px]">
               <button
                 type="button"
                 onClick={() => onChangeUiMode('pc')}
-                className="py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer bg-sky-400 text-slate-950"
+                className="py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer bg-sky-400 text-slate-950 whitespace-nowrap"
               >
                 <Monitor className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                Version PC
+                PC
               </button>
               <button
                 type="button"
                 onClick={() => onChangeUiMode('mobile')}
-                className="py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer text-slate-300 hover:text-white"
+                className="py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer text-slate-300 hover:text-white whitespace-nowrap"
               >
                 <Smartphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                Version Mobile
+                Mobile
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeUiMode('novice')}
+                className="py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer text-emerald-300 hover:text-white hover:bg-emerald-500/15 whitespace-nowrap"
+              >
+                <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                Découverte
               </button>
             </div>
           </div>

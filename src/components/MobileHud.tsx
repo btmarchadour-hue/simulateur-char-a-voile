@@ -8,6 +8,7 @@ import {
   MapPin,
   Menu,
   Monitor,
+  Music,
   Navigation,
   Palette,
   RotateCcw,
@@ -44,6 +45,7 @@ interface MobileHudProps {
   cameraMode: CameraMode;
   soundEnabled: boolean;
   showWindField: boolean;
+  showSailVectors: boolean;
   controlMode: MobileControlMode;
   gyroStatus: GyroStatus;
   gyroSteer: number;
@@ -61,10 +63,14 @@ interface MobileHudProps {
   onResetPosition: () => void;
   onToggleSound: () => void;
   onToggleWindField: () => void;
+  onToggleSailVectors: () => void;
+  spotifyActive: boolean;
+  onOpenSpotify: () => void;
   onOpenSpots: () => void;
   onOpenGarage: () => void;
   onOpenWelcome: () => void;
   onSwitchToPc: () => void;
+  onSwitchToNovice: () => void;
   multiplayerRoomCode: string | null;
   multiplayerCount: number;
   onOpenRaceLobby: () => void;
@@ -90,6 +96,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   cameraMode,
   soundEnabled,
   showWindField,
+  showSailVectors,
   controlMode,
   gyroStatus,
   gyroSteer,
@@ -107,10 +114,14 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   onResetPosition,
   onToggleSound,
   onToggleWindField,
+  onToggleSailVectors,
+  spotifyActive,
+  onOpenSpotify,
   onOpenSpots,
   onOpenGarage,
   onOpenWelcome,
   onSwitchToPc,
+  onSwitchToNovice,
   multiplayerRoomCode,
   multiplayerCount,
   onOpenRaceLobby,
@@ -620,9 +631,9 @@ export const MobileHud: React.FC<MobileHudProps> = ({
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
-                    { id: 'gyro_full', label: 'Gyro complet', hint: 'Tourner + voile' },
-                    { id: 'gyro_steer', label: 'Gyro + Pouce', hint: 'Direction gyro' },
-                    { id: 'touch', label: 'Tactile', hint: '2 pouces' },
+                    { id: 'touch', label: 'Tactile', hint: 'Par défaut' },
+                    { id: 'gyro_steer', label: 'Gyro + Pouce', hint: 'Option gyro' },
+                    { id: 'gyro_full', label: 'Gyro complet', hint: 'Option gyro' },
                   ] as Array<{ id: MobileControlMode; label: string; hint: string }>
                 ).map((opt) => {
                   const active = controlMode === opt.id;
@@ -782,6 +793,19 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
               <button
                 type="button"
+                onClick={onToggleSailVectors}
+                className={`min-h-[46px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 cursor-pointer ${
+                  showSailVectors
+                    ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
+                    : 'bg-slate-900 border-white/10 text-slate-300'
+                }`}
+              >
+                <Navigation className="w-4 h-4 shrink-0" aria-hidden="true" />
+                Vecteurs voile 3D
+              </button>
+
+              <button
+                type="button"
                 onClick={onToggleSound}
                 className="min-h-[46px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer"
               >
@@ -797,27 +821,54 @@ export const MobileHud: React.FC<MobileHudProps> = ({
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
+                  onOpenSpotify();
+                }}
+                className={`col-span-2 min-h-[46px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                  spotifyActive
+                    ? 'bg-[#1DB954]/20 border-[#1DB954]/50 text-emerald-200'
+                    : 'bg-slate-900 border-white/10 text-white'
+                }`}
+              >
+                <Music className="w-4 h-4 text-[#1DB954] shrink-0" aria-hidden="true" />
+                Musique Spotify (Spin Doctors &amp; playlists)
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
                   onOpenWelcome();
                 }}
-                className="min-h-[46px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer"
+                className="col-span-2 min-h-[46px] px-3 rounded-xl bg-slate-900 border border-white/10 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Home className="w-4 h-4 text-slate-300 shrink-0" aria-hidden="true" />
                 Écran d&apos;accueil
               </button>
             </div>
 
-            {/* 3. One-Tap Switch to Full PC Version */}
-            <div className="mt-4 pt-4 border-t border-white/10">
+            {/* 3. One-Tap Switch to Découverte (Novices) or Full PC Version */}
+            <div className="mt-4 pt-4 border-t border-white/10 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onSwitchToNovice();
+                }}
+                className="min-h-[46px] px-3 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-xs font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                Découverte
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
                   onSwitchToPc();
                 }}
-                className="w-full min-h-[46px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer"
+                className="min-h-[46px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Monitor className="w-4 h-4 text-sky-300" aria-hidden="true" />
-                Passer en Version PC (complète)
+                <Monitor className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                Version PC
               </button>
             </div>
           </div>

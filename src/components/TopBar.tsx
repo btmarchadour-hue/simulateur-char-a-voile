@@ -1,8 +1,11 @@
 import React from 'react';
 import {
   Camera,
+  Compass,
   Home,
   MapPin,
+  Music,
+  Navigation,
   Palette,
   RotateCcw,
   Smartphone,
@@ -21,16 +24,22 @@ interface TopBarProps {
   activePanel: ActivePanel;
   cameraMode: CameraMode;
   showWindField: boolean;
+  showSailVectors: boolean;
   soundEnabled: boolean;
+  spotifyOpen: boolean;
+  spotifyActive: boolean;
   spotName: string;
   spotWindKts: number;
   onSelectPanel: (panel: ActivePanel) => void;
   onOpenWelcome: () => void;
   onSelectCamera: (cam: CameraMode) => void;
   onToggleWindField: () => void;
+  onToggleSailVectors: () => void;
   onResetPosition: () => void;
   onToggleSound: () => void;
+  onToggleSpotify: () => void;
   onSwitchToMobile: () => void;
+  onSwitchToNovice: () => void;
   multiplayerRoomCode: string | null;
   multiplayerCount: number;
   onOpenRaceLobby: () => void;
@@ -49,16 +58,22 @@ export const TopBar: React.FC<TopBarProps> = ({
   activePanel,
   cameraMode,
   showWindField,
+  showSailVectors,
   soundEnabled,
+  spotifyOpen,
+  spotifyActive,
   spotName,
   spotWindKts,
   onSelectPanel,
   onOpenWelcome,
   onSelectCamera,
   onToggleWindField,
+  onToggleSailVectors,
   onResetPosition,
   onToggleSound,
+  onToggleSpotify,
   onSwitchToMobile,
+  onSwitchToNovice,
   multiplayerRoomCode,
   multiplayerCount,
   onOpenRaceLobby,
@@ -198,7 +213,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onToggleWindField}
-            title="Afficher ou masquer les courants d'air 3D"
+            title="Afficher ou masquer les courants d'air 3D sur la plage"
             className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showWindField
                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
@@ -207,6 +222,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <Wind className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             Vent 3D
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSailVectors}
+            title="Afficher ou masquer les vecteurs de vent et de poussée sur la voile"
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showSailVectors
+                ? 'bg-sky-500/20 text-sky-300 border border-sky-400/35'
+                : 'text-slate-400 hover:text-white border border-transparent'
+            }`}
+          >
+            <Navigation className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            Vecteurs voile
           </button>
 
           <button
@@ -237,7 +266,31 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </button>
 
+          <button
+            type="button"
+            onClick={onToggleSpotify}
+            title="Ouvrir le lecteur Spotify (Spin Doctors & playlists du club)"
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              spotifyOpen || spotifyActive
+                ? 'bg-[#1DB954]/20 text-emerald-300 border border-[#1DB954]/45'
+                : 'text-slate-300 hover:text-white hover:bg-white/10 border border-transparent'
+            }`}
+          >
+            <Music className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            Musique
+          </button>
+
           <div className="w-px h-4 bg-white/12 mx-1 shrink-0" />
+
+          <button
+            type="button"
+            onClick={onSwitchToNovice}
+            title="Ouvrir la version Découverte (ultra-simple avec démo guidée en voix off)"
+            className="px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-300 hover:text-white hover:bg-emerald-500/20 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            Découverte
+          </button>
 
           <button
             type="button"
@@ -246,7 +299,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="px-2 py-1 rounded-lg text-[11px] font-semibold text-sky-300 hover:text-white hover:bg-sky-500/20 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Smartphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            Version Mobile
+            Mobile
           </button>
         </div>
       </div>

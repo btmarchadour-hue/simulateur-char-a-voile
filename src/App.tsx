@@ -5,6 +5,7 @@ import { GaragePanel } from './components/GaragePanel';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { MobileHud } from './components/MobileHud';
 import { MultiplayerHud } from './components/MultiplayerHud';
+import { NoviceExperience, type NovicePhase } from './components/NoviceExperience';
 import { PalonnierWidget } from './components/PalonnierWidget';
 import {
   formatChrono,
@@ -17,6 +18,7 @@ import {
 import { RaceLobbyModal } from './components/RaceLobbyModal';
 import { SailProfileWidget } from './components/SailProfileWidget';
 import { SheetRail } from './components/SheetRail';
+import { SpotifyMiniPlayer } from './components/SpotifyMiniPlayer';
 import { SpotsModal } from './components/SpotsModal';
 import { TelemetryHud } from './components/TelemetryHud';
 import { type ActivePanel, TopBar } from './components/TopBar';
@@ -60,6 +62,17 @@ import {
   sortRaceStandings,
 } from './sim/multiplayerTypes';
 import { LandYachtSimulation } from './sim/physics';
+import {
+  computeNoviceDemoAutopilot,
+  NOVICE_COURSE_MARKS,
+  NOVICE_DEMO_STEPS,
+  NOVICE_PRACTICE_STAGES,
+  NOVICE_START_POSE,
+  NOVICE_WIND_FROM_DEG,
+  NOVICE_WIND_KTS,
+  type NovicePracticeStageId,
+  NoviceVoiceOver,
+} from './sim/noviceDemo';
 import { ScreenWakeLockManager } from './sim/wakeLock';
 import {
   vibrateBuoy,
@@ -153,7 +166,7 @@ function getInviteCodeFromUrl(): string {
 function loadSavedUiMode(): AppUiMode {
   try {
     const raw = window.localStorage.getItem(UI_MODE_STORAGE_KEY);
-    if (raw === 'pc' || raw === 'mobile') return raw;
+    if (raw === 'pc' || raw === 'mobile' || raw === 'novice') return raw;
   } catch {
     // ignore storage access errors
   }
@@ -285,6 +298,21 @@ export function App(): React.ReactElement {
   const [leaderboardOpen, setLeaderboardOpen] = useState<boolean>(false);
   const [leaderboardTab, setLeaderboardTab] = useState<LeaderboardMode>('daily');
   const [leaderboardLapsOverride, setLeaderboardLapsOverride] = useState<number | null>(null);
+  const [spotifyOpen, setSpotifyOpen] = useState<boolean>(false);
+  const [spotifyActive, setSpotifyActive] = useState<boolean>(false);
+
+  const handleOpenSpotify = useCallback(() => {
+    setSpotifyActive(true);
+    setSpotifyOpen(true);
+  }, []);
+
+  const handleToggleSpotify = useCallback(() => {
+    setSpotifyOpen((prev) => {
+      const next = !prev;
+      if (next) setSpotifyActive(true);
+      return next;
+    });
+  }, []);
   const [localClubRecords, setLocalClubRecords] = useState<LocalClubRecords>(() =>
     loadLocalClubRecords(),
   );
@@ -356,6 +384,7 @@ export function App(): React.ReactElement {
   const [activePanel, setActivePanel] = useState<ActivePanel>('play');
   const [cameraMode, setCameraMode] = useState<CameraMode>('atelier');
   const [showWindField, setShowWindField] = useState<boolean>(true);
+  const [showSailVectors, setShowSailVectors] = useState<boolean>(true);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>('kmh');
   const [telemetry, setTelemetry] = useState<SimTelemetry | null>(null);
@@ -365,7 +394,7 @@ export function App(): React.ReactElement {
   const [panoramaStorageNotice, setPanoramaStorageNotice] = useState<string | null>(null);
 
   const [uiMode, setUiMode] = useState<AppUiMode>(() => loadSavedUiMode());
-  const [mobileControlMode, setMobileControlMode] = useState<MobileControlMode>('gyro_full');
+  const [mobileControlMode, setMobileControlMode] = useState<MobileControlMode>('touch');
   const [assistSheet, setAssistSheet] = useState<boolean>(false);
   const [windChoice, setWindChoice] = useState<WindChoicePreset>('live');
   const [rideStyle, setRideStyle] = useState<RideStylePreset>('normal');
@@ -379,6 +408,28 @@ export function App(): React.ReactElement {
   );
   const gyroSettingsRef = useRef<GyroCalibrationSettings>(gyroSettings);
   const wakeLockRef = useRef<ScreenWakeLockManager | null>(null);
+
+  // Version Découverte (Novice) state: Intro -> Live 3D Narrated Demo -> 2-Control Practice
+  const [novicePhase, setNovicePhase] = useState<NovicePhase>('intro');
+  const [noviceDemoStep, setNoviceDemoStep] = useState<number>(0);
+  const [noviceDemoPaused, setNoviceDemoPaused] = useState<boolean>(false);
+  const [noviceDemoControls, setNoviceDemoControls] = useState<{ steer: number; sheet: number }>({
+    steer: 0,
+    sheet: 0.3,
+  });
+  const [noviceVoiceMuted, setNoviceVoiceMuted] = useState<boolean>(false);
+  const [novicePracticeStage, setNovicePracticeStage] =
+    useState<NovicePracticeStageId>('start_open');
+
+  const novicePhaseRef = useRef<NovicePhase>(novicePhase);
+  const noviceDemoStepRef = useRef<number>(noviceDemoStep);
+  const noviceDemoPausedRef = useRef<boolean>(noviceDemoPaused);
+  const noviceDemoStepStartMsRef = useRef<number>(0);
+  const noviceDemoVoiceDoneRef = useRef<boolean>(false);
+  const noviceDemoLastHudSyncMsRef = useRef<number>(0);
+  const novicePracticeStageRef = useRef<NovicePracticeStageId>(novicePracticeStage);
+  const novicePracticeReachedTurnRef = useRef<boolean>(false);
+  const noviceVoiceRef = useRef<NoviceVoiceOver | null>(null);
 
   // Multiplayer Race Mode state
   const [pilotName, setPilotName] = useState<string>(() => loadSavedPilotName());
@@ -1292,7 +1343,7 @@ export function App(): React.ReactElement {
     controller.cameraMode = 'atelier';
     controller.welcomeOrbit = true;
     controller.showWindField = true;
-    controller.showVectors = false;
+    controller.showVectors = true;
     controller.syncSpotLandscape(activeSpotId);
     const initialPano = panoramasBySpot[activeSpotId];
     if (initialPano) {
@@ -1314,7 +1365,61 @@ export function App(): React.ReactElement {
       lastMs = now;
 
       const s = simRef.current;
-      if (s && !showWelcomeRef.current) {
+      const inNoviceDemo =
+        uiModeRef.current === 'novice' && novicePhaseRef.current === 'demo';
+      const inNovicePractice =
+        uiModeRef.current === 'novice' && novicePhaseRef.current === 'practice';
+
+      if (s && inNoviceDemo) {
+        if (noviceDemoPausedRef.current) {
+          s.paused = true;
+        } else {
+          const stepSpec =
+            NOVICE_DEMO_STEPS[noviceDemoStepRef.current] ?? NOVICE_DEMO_STEPS[0];
+          const stepElapsedSec = (now - noviceDemoStepStartMsRef.current) / 1000;
+          const auto = computeNoviceDemoAutopilot({
+            stepId: stepSpec.id,
+            stepElapsedSec,
+            x: s.x,
+            z: s.z,
+            headingRad: s.headingRad,
+            speedKmh: s.speedMs * 3.6,
+          });
+          s.paused = auto.paused;
+          s.assistSheet = false;
+          s.brakingToWind = false;
+          s.input.steer = auto.steer;
+          s.input.sheetTrim = auto.sheetTrim;
+
+          if (now - noviceDemoLastHudSyncMsRef.current > 65) {
+            noviceDemoLastHudSyncMsRef.current = now;
+            setNoviceDemoControls({ steer: auto.steer, sheet: auto.sheetTrim });
+          }
+
+          const readyToAdvance =
+            noviceDemoStepRef.current < NOVICE_DEMO_STEPS.length - 1 &&
+            stepElapsedSec >= stepSpec.minDurationSec &&
+            (noviceDemoVoiceDoneRef.current || stepElapsedSec >= stepSpec.maxDurationSec);
+
+          if (readyToAdvance) {
+            const nextIdx = noviceDemoStepRef.current + 1;
+            noviceDemoStepRef.current = nextIdx;
+            noviceDemoStepStartMsRef.current = now;
+            noviceDemoVoiceDoneRef.current = false;
+            setNoviceDemoStep(nextIdx);
+            const nextSpec = NOVICE_DEMO_STEPS[nextIdx];
+            if (nextSpec) {
+              setCameraMode(nextSpec.camera);
+              noviceVoiceRef.current?.speak(nextSpec.voiceText, {
+                fallbackMs: nextSpec.minDurationSec * 1000,
+                onEnd: () => {
+                  noviceDemoVoiceDoneRef.current = true;
+                },
+              });
+            }
+          }
+        }
+      } else if (s && (!showWelcomeRef.current || inNovicePractice)) {
         const keys = keysRef.current;
         const left = keys.has('KeyQ') || keys.has('KeyA') || keys.has('ArrowLeft');
         const right = keys.has('KeyD') || keys.has('ArrowRight');
@@ -1375,6 +1480,48 @@ export function App(): React.ReactElement {
           const delta = (sheetIn ? 1 : -1) * dt * 0.78;
           s.input.sheetTrim = Math.max(0, Math.min(1, s.input.sheetTrim + delta));
         }
+
+        // Evaluate Live Novice Guided 1st-Lap Milestones during Novice Practice
+        if (inNovicePractice) {
+          const stage = novicePracticeStageRef.current;
+          const speedKmh = s.speedMs * 3.6;
+          if (s.z < -22) {
+            novicePracticeReachedTurnRef.current = true;
+          }
+          let nextStage: NovicePracticeStageId | null = null;
+          if (stage === 'start_open' && speedKmh >= 9) {
+            nextStage = 'sheet_accel';
+          } else if (
+            stage === 'sheet_accel' &&
+            s.input.sheetTrim >= 0.52 &&
+            speedKmh >= 20
+          ) {
+            nextStage = 'gybe_return';
+          } else if (stage === 'gybe_return') {
+            const headingSouth = Math.cos(s.headingRad) < -0.45; // returning toward Start (+Z)
+            if (headingSouth && (novicePracticeReachedTurnRef.current || s.z < 20)) {
+              nextStage = 'stop_upwind';
+            }
+          } else if (stage === 'stop_upwind') {
+            const onReturnHalf = s.z > -5;
+            const headingIntoWind = Math.abs(s.lastTrueWindRelDeg) < 52;
+            const sheetReleased = s.input.sheetTrim <= 0.28;
+            if (
+              onReturnHalf &&
+              ((speedKmh < 6.0 && headingIntoWind && sheetReleased) ||
+                (speedKmh < 2.8 && (headingIntoWind || sheetReleased)))
+            ) {
+              nextStage = 'completed';
+            }
+          }
+
+          if (nextStage) {
+            novicePracticeStageRef.current = nextStage;
+            setNovicePracticeStage(nextStage);
+            const spec = NOVICE_PRACTICE_STAGES[nextStage];
+            noviceVoiceRef.current?.speak(spec.voiceHint);
+          }
+        }
       }
 
       inputRaf = requestAnimationFrame(stepInput);
@@ -1399,6 +1546,10 @@ export function App(): React.ReactElement {
       const fresh = await fetchAllSpotsLiveWeather();
       setWeatherMap(fresh);
       setLoadingWeather(false);
+
+      if (uiModeRef.current === 'novice') {
+        return;
+      }
 
       if (autoPickBest) {
         // Prefer Lestrevet if it has decent wind (>= 9 kts), otherwise pick windiest ideal spot
@@ -1435,23 +1586,259 @@ export function App(): React.ReactElement {
     sim.tuning.pilotSailNumber = customization.sailNumber;
   }, [customization]);
 
-  // Sync camera, welcome showcase orbit, and wind field settings to 3D scene
+  // Sync camera, welcome showcase orbit, wind field, and 3D sail vectors to scene
   useEffect(() => {
     if (sceneRef.current) {
       sceneRef.current.cameraMode = cameraMode;
-      sceneRef.current.welcomeOrbit = showWelcome;
+      const inNoviceIntro = uiMode === 'novice' && novicePhase === 'intro';
+      sceneRef.current.welcomeOrbit = (showWelcome && uiMode !== 'novice') || inNoviceIntro;
       sceneRef.current.showWindField = showWindField;
+      sceneRef.current.showVectors = showSailVectors;
     }
-  }, [cameraMode, showWelcome, showWindField]);
+  }, [cameraMode, novicePhase, showSailVectors, showWelcome, showWindField, uiMode]);
 
-  // Sync course buoys to 3D scene whenever courseMode changes
+  // Initialize & dispose French Voice-Over narrator for Version Découverte
   useEffect(() => {
+    const narrator = new NoviceVoiceOver();
+    noviceVoiceRef.current = narrator;
+    return () => {
+      narrator.dispose();
+      noviceVoiceRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    novicePhaseRef.current = novicePhase;
+  }, [novicePhase]);
+
+  useEffect(() => {
+    noviceDemoStepRef.current = noviceDemoStep;
+  }, [noviceDemoStep]);
+
+  useEffect(() => {
+    noviceDemoPausedRef.current = noviceDemoPaused;
+  }, [noviceDemoPaused]);
+
+  useEffect(() => {
+    novicePracticeStageRef.current = novicePracticeStage;
+  }, [novicePracticeStage]);
+
+  const prepareNoviceBeachScene = useCallback((pausedAtStart: boolean) => {
+    const sim = simRef.current;
+    if (sim) {
+      sim.stopRace();
+      sim.terrainId = 'beach_smooth';
+      sim.sandType = 'lisse';
+      sim.wind = {
+        ...sim.wind,
+        speedKts: NOVICE_WIND_KTS,
+        fromDeg: NOVICE_WIND_FROM_DEG,
+        mode: 'regulier',
+        turbulence: 0.08,
+        dirShiftDeg: 0,
+        offshoreShadow: false,
+        atmosphere: 'sunny',
+      };
+      sim.realismLevel = 0.25;
+      sim.assistSheet = false;
+      sim.brakingToWind = false;
+      sim.resetPosition(
+        NOVICE_START_POSE.x,
+        NOVICE_START_POSE.z,
+        NOVICE_START_POSE.headingRad,
+        !pausedAtStart,
+      );
+      sim.input.steer = 0;
+      sim.input.sheetTrim = 0.3;
+      sim.paused = pausedAtStart;
+    }
+    setShowWindField(true);
+    setShowSailVectors(true);
+    sceneRef.current?.syncSpotLandscape('lestrevet');
+    sceneRef.current?.syncCourseMarks(NOVICE_COURSE_MARKS, 1);
+  }, []);
+
+  // If the user reloaded directly into Version Découverte, prepare the beginner beach scene immediately
+  useEffect(() => {
+    if (uiModeRef.current === 'novice') {
+      setShowWelcome(false);
+      prepareNoviceBeachScene(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleEnterNoviceMode = useCallback(() => {
+    noviceVoiceRef.current?.stop();
+    directSteerRef.current = null;
+    directSheetRef.current = null;
+    setUiMode('novice');
+    setShowWelcome(false);
+    setActivePanel('play');
+    setNovicePhase('intro');
+    novicePhaseRef.current = 'intro';
+    setNoviceDemoPaused(false);
+    noviceDemoPausedRef.current = false;
+    setCameraMode('atelier');
+    prepareNoviceBeachScene(true);
+  }, [prepareNoviceBeachScene]);
+
+  const handleJumpNoviceDemoStep = useCallback(
+    (index: number) => {
+      const clamped = Math.max(0, Math.min(NOVICE_DEMO_STEPS.length - 1, index));
+      const spec = NOVICE_DEMO_STEPS[clamped];
+      noviceVoiceRef.current?.unlockOnGesture();
+
+      // Re-position yacht coherently when jumping backward or directly into a chapter
+      const sim = simRef.current;
+      if (sim) {
+        if (clamped <= 2) {
+          prepareNoviceBeachScene(clamped < 2);
+        } else if (clamped === 3) {
+          prepareNoviceBeachScene(false);
+          sim.resetPosition(6, 26, 0, true);
+          sim.speedMs = 4.2;
+          sim.input.sheetTrim = 0.38;
+        } else if (clamped === 4) {
+          prepareNoviceBeachScene(false);
+          sim.resetPosition(6, -54, 0, true);
+          sim.speedMs = 8.6;
+          sim.input.sheetTrim = 0.72;
+        } else if (clamped === 5) {
+          prepareNoviceBeachScene(false);
+          sim.resetPosition(46, 8, Math.PI, true);
+          sim.speedMs = 7.4;
+          sim.input.sheetTrim = 0.56;
+        } else if (clamped === 6) {
+          prepareNoviceBeachScene(false);
+          sim.resetPosition(24, 58, -Math.PI * 0.5, false);
+          sim.speedMs = 0;
+          sim.input.sheetTrim = 0;
+        }
+      }
+
+      noviceDemoStepRef.current = clamped;
+      noviceDemoStepStartMsRef.current = performance.now();
+      noviceDemoVoiceDoneRef.current = false;
+      setNoviceDemoStep(clamped);
+      setNoviceDemoPaused(false);
+      noviceDemoPausedRef.current = false;
+      setCameraMode(spec.camera);
+
+      noviceVoiceRef.current?.speak(spec.voiceText, {
+        fallbackMs: spec.minDurationSec * 1000,
+        onEnd: () => {
+          noviceDemoVoiceDoneRef.current = true;
+        },
+      });
+    },
+    [prepareNoviceBeachScene],
+  );
+
+  const handleStartNoviceDemo = useCallback(() => {
+    noviceVoiceRef.current?.unlockOnGesture();
+    ensureAudioReadyOnGesture();
+    setShowWelcome(false);
+    setNovicePhase('demo');
+    novicePhaseRef.current = 'demo';
+    handleJumpNoviceDemoStep(0);
+  }, [ensureAudioReadyOnGesture, handleJumpNoviceDemoStep]);
+
+  const handleStartNovicePractice = useCallback(() => {
+    noviceVoiceRef.current?.unlockOnGesture();
+    ensureAudioReadyOnGesture();
+    directSteerRef.current = null;
+    directSheetRef.current = null;
+    setShowWelcome(false);
+    setNovicePhase('practice');
+    novicePhaseRef.current = 'practice';
+    setNoviceDemoPaused(false);
+    noviceDemoPausedRef.current = false;
+    novicePracticeReachedTurnRef.current = false;
+    novicePracticeStageRef.current = 'start_open';
+    setNovicePracticeStage('start_open');
+    setCameraMode('haute');
+    prepareNoviceBeachScene(false);
+    noviceVoiceRef.current?.speak(NOVICE_PRACTICE_STAGES.start_open.voiceHint);
+  }, [ensureAudioReadyOnGesture, prepareNoviceBeachScene]);
+
+  const handleToggleNoviceDemoPause = useCallback(() => {
+    setNoviceDemoPaused((prev) => {
+      const next = !prev;
+      noviceDemoPausedRef.current = next;
+      if (next) {
+        noviceVoiceRef.current?.stop();
+      } else {
+        noviceDemoStepStartMsRef.current = performance.now();
+        noviceDemoVoiceDoneRef.current = false;
+        const spec = NOVICE_DEMO_STEPS[noviceDemoStepRef.current];
+        if (spec) {
+          noviceVoiceRef.current?.speak(spec.voiceText, {
+            fallbackMs: spec.minDurationSec * 1000,
+            onEnd: () => {
+              noviceDemoVoiceDoneRef.current = true;
+            },
+          });
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleNoviceVoiceMuted = useCallback(() => {
+    setNoviceVoiceMuted((prev) => {
+      const next = !prev;
+      noviceVoiceRef.current?.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handleSwitchUiModeClean = useCallback(
+    (target: AppUiMode) => {
+      if (target === 'novice') {
+        handleEnterNoviceMode();
+        return;
+      }
+      noviceVoiceRef.current?.stop();
+      directSteerRef.current = null;
+      directSheetRef.current = null;
+      setUiMode(target);
+      setStartCamera(target === 'mobile' ? 'haute' : 'pilote');
+      if (uiModeRef.current === 'novice') {
+        syncSpotConditionsToSim(
+          activeSpotIdRef.current,
+          weatherMap,
+          usingTestBreeze,
+          autoSandBySpot,
+          sandType,
+        );
+        const marks = getMarksForCourseMode(courseModeRef.current);
+        sceneRef.current?.syncCourseMarks(marks, marks.length > 1 ? 1 : 0);
+        setShowWelcome(true);
+        setCameraMode('atelier');
+      } else if (target === 'mobile' && mobileControlModeRef.current !== 'touch') {
+        handleActivateGyro();
+      }
+    },
+    [
+      autoSandBySpot,
+      handleActivateGyro,
+      handleEnterNoviceMode,
+      sandType,
+      syncSpotConditionsToSim,
+      usingTestBreeze,
+      weatherMap,
+    ],
+  );
+
+  // Sync course buoys to 3D scene whenever courseMode changes (skip if currently inside Novice loop)
+  useEffect(() => {
+    if (uiMode === 'novice') return;
     const marks = getMarksForCourseMode(courseMode);
     const startIdx = marks.length > 1 ? 1 : 0;
     setActiveMarkIdx(startIdx);
     activeMarkIdxRef.current = startIdx;
     sceneRef.current?.syncCourseMarks(marks, startIdx);
-  }, [courseMode]);
+  }, [courseMode, uiMode]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -2161,8 +2548,52 @@ export function App(): React.ReactElement {
         className="w-full h-full touch-none cursor-grab active:cursor-grabbing"
       />
 
+      {/* Version Découverte (Hyper-simple Novice Mode: Intro + Live 3D Demo Voix Off + 2-Control Practice) */}
+      {uiMode === 'novice' && (
+        <NoviceExperience
+          phase={novicePhase}
+          telemetry={telemetry}
+          demoStepIndex={noviceDemoStep}
+          demoPaused={noviceDemoPaused}
+          demoAutopilotSteer={noviceDemoControls.steer}
+          demoAutopilotSheet={noviceDemoControls.sheet}
+          voiceMuted={noviceVoiceMuted}
+          practiceStage={novicePracticeStage}
+          showSailVectors={showSailVectors}
+          spotifyActive={spotifyActive}
+          onStartDemo={handleStartNoviceDemo}
+          onStartPractice={handleStartNovicePractice}
+          onJumpDemoStep={handleJumpNoviceDemoStep}
+          onToggleDemoPause={handleToggleNoviceDemoPause}
+          onToggleVoiceMuted={handleToggleNoviceVoiceMuted}
+          onToggleSailVectors={() => setShowSailVectors((v) => !v)}
+          onOpenSpotify={handleOpenSpotify}
+          onResetPractice={handleStartNovicePractice}
+          onTouchSteer={(val) => {
+            if (val !== null) {
+              dragSteerRef.current = null;
+            }
+            directSteerRef.current = val;
+          }}
+          onSheetChange={(val) => {
+            if (val === null) {
+              directSheetRef.current = null;
+              return;
+            }
+            directSheetRef.current = val;
+            if (simRef.current) {
+              simRef.current.assistSheet = false;
+              simRef.current.brakingToWind = false;
+              simRef.current.input.sheetTrim = val;
+            }
+          }}
+          onSwitchUiMode={handleSwitchUiModeClean}
+          onOpenIntro={handleEnterNoviceMode}
+        />
+      )}
+
       {/* Virtual Regatta-Style Welcome Launch Screen over Live Orbiting 3D Yacht */}
-      {showWelcome && (
+      {showWelcome && uiMode !== 'novice' && (
         <WelcomeOverlay
           uiMode={uiMode}
           mobileControlMode={mobileControlMode}
@@ -2179,10 +2610,7 @@ export function App(): React.ReactElement {
           sandType={sandType}
           autoSandBySpot={autoSandBySpot}
           courseMode={courseMode}
-          onChangeUiMode={(mode) => {
-            setUiMode(mode);
-            setStartCamera(mode === 'mobile' ? 'haute' : 'pilote');
-          }}
+          onChangeUiMode={handleSwitchUiModeClean}
           onChangeMobileControlMode={setMobileControlMode}
           onToggleAssistSheet={() => setAssistSheet((v) => !v)}
           onChangeWindChoice={handleChangeWindChoice}
@@ -2244,8 +2672,8 @@ export function App(): React.ReactElement {
         />
       )}
 
-      {/* Active Driving Navigation & HUD (hidden cleanly during Welcome Screen) */}
-      {!showWelcome && (
+      {/* Active Driving Navigation & HUD (hidden cleanly during Welcome Screen & Novice Mode) */}
+      {!showWelcome && uiMode !== 'novice' && (
         <>
           {uiMode === 'mobile' && activePanel === 'play' && telemetry ? (
             <MobileHud
@@ -2255,6 +2683,7 @@ export function App(): React.ReactElement {
               cameraMode={cameraMode}
               soundEnabled={soundEnabled}
               showWindField={showWindField}
+              showSailVectors={showSailVectors}
               controlMode={mobileControlMode}
               gyroStatus={gyroStatus}
               gyroSteer={gyroSteerDisplay}
@@ -2301,10 +2730,14 @@ export function App(): React.ReactElement {
               onResetPosition={handleResetPosition}
               onToggleSound={handleToggleSound}
               onToggleWindField={() => setShowWindField((v) => !v)}
+              onToggleSailVectors={() => setShowSailVectors((v) => !v)}
+              spotifyActive={spotifyActive}
+              onOpenSpotify={handleOpenSpotify}
               onOpenSpots={() => handleSelectPanel('spots')}
               onOpenGarage={() => handleSelectPanel('garage')}
               onOpenWelcome={handleOpenWelcome}
-              onSwitchToPc={() => setUiMode('pc')}
+              onSwitchToPc={() => handleSwitchUiModeClean('pc')}
+              onSwitchToNovice={handleEnterNoviceMode}
               multiplayerRoomCode={mpRoom?.code ?? null}
               multiplayerCount={mpRoom?.players.length ?? 0}
               onOpenRaceLobby={() => setRaceLobbyOpen(true)}
@@ -2334,21 +2767,22 @@ export function App(): React.ReactElement {
                 activePanel={activePanel}
                 cameraMode={cameraMode}
                 showWindField={showWindField}
+                showSailVectors={showSailVectors}
                 soundEnabled={soundEnabled}
+                spotifyOpen={spotifyOpen}
+                spotifyActive={spotifyActive}
                 spotName={activeSpot.name}
                 spotWindKts={telemetry ? telemetry.trueWindKts : activeWeather.windKts}
                 onSelectPanel={handleSelectPanel}
                 onOpenWelcome={handleOpenWelcome}
                 onSelectCamera={(cam) => setCameraMode(cam)}
                 onToggleWindField={() => setShowWindField((v) => !v)}
+                onToggleSailVectors={() => setShowSailVectors((v) => !v)}
                 onResetPosition={handleResetPosition}
                 onToggleSound={handleToggleSound}
-                onSwitchToMobile={() => {
-                  setUiMode('mobile');
-                  if (mobileControlModeRef.current !== 'touch') {
-                    handleActivateGyro();
-                  }
-                }}
+                onToggleSpotify={handleToggleSpotify}
+                onSwitchToMobile={() => handleSwitchUiModeClean('mobile')}
+                onSwitchToNovice={handleEnterNoviceMode}
                 multiplayerRoomCode={mpRoom?.code ?? null}
                 multiplayerCount={mpRoom?.players.length ?? 0}
                 onOpenRaceLobby={() => setRaceLobbyOpen(true)}
@@ -2536,7 +2970,7 @@ export function App(): React.ReactElement {
             activePanel === 'play' &&
             (!mpRoom || telemetry.race.phase === 'running') && (
               <RaceChronoOverlay
-                uiMode={uiMode}
+                uiMode={uiMode === 'mobile' ? 'mobile' : 'pc'}
                 telemetry={telemetry}
                 courseMode={courseMode}
                 courseName={activeCoursePreset?.name ?? 'Parcours'}
@@ -2586,7 +3020,7 @@ export function App(): React.ReactElement {
           {/* Live Multiplayer Standings, Synchronized Countdown & Podium (PC + Mobile) */}
           {mpRoom && activePanel === 'play' && (
             <MultiplayerHud
-              uiMode={uiMode}
+              uiMode={uiMode === 'mobile' ? 'mobile' : 'pc'}
               room={mpRoom}
               localPlayerId={mpLocalId}
               syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
@@ -2644,6 +3078,18 @@ export function App(): React.ReactElement {
           onClose={handleCloseRaceLobbyAndDrive}
         />
       )}
+
+      {/* Non-intrusive Spotify Mini-Player (Spin Doctors + Custom Club Playlist URL) */}
+      <SpotifyMiniPlayer
+        open={spotifyOpen}
+        activeSession={spotifyActive}
+        onOpen={handleOpenSpotify}
+        onMinimize={() => setSpotifyOpen(false)}
+        onStopAndClose={() => {
+          setSpotifyOpen(false);
+          setSpotifyActive(false);
+        }}
+      />
     </main>
   );
 }
