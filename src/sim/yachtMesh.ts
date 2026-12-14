@@ -8,14 +8,6 @@ export interface SleekVectorArrow3D {
   shaft: THREE.Mesh;
   head: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
-  label?: THREE.Sprite;
-}
-
-export interface SailStreamlinesHandle {
-  mesh: THREE.Mesh;
-  mat: THREE.ShaderMaterial;
-  mastHeightM: number;
-  boomLengthM: number;
 }
 
 export interface YachtRigHandles {
@@ -63,8 +55,7 @@ export interface YachtRigHandles {
   arrowTrueWind: SleekVectorArrow3D;
   arrowApparentWind: SleekVectorArrow3D;
   arrowDriveForce: SleekVectorArrow3D;
-  arrowLateralForce: SleekVectorArrow3D;
-  sailStreamlines: SailStreamlinesHandle;
+  sailVectorOriginNode: THREE.Mesh;
   vectorsGroup: THREE.Group;
   dispose: () => void;
 }
@@ -75,66 +66,6 @@ const _segMid = new THREE.Vector3();
 const _segQuat = new THREE.Quaternion();
 const _vecDir = new THREE.Vector3();
 const _vecQuat = new THREE.Quaternion();
-const _flowColorMain = new THREE.Color('#10b981');
-const _flowColorCore = new THREE.Color('#a7f3d0');
-
-const STREAM_V_TIERS = [0.22, 0.44, 0.66, 0.85] as const;
-const STREAM_SEGS_U = 20;
-
-const SAIL_STREAMLINE_VERT = /* glsl */ `
-  attribute float aSide;
-  varying vec2 vUv;
-  varying float vSide;
-  void main() {
-    vUv = uv;
-    vSide = aSide;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`;
-
-const SAIL_STREAMLINE_FRAG = /* glsl */ `
-  uniform float uPhase;
-  uniform float uFlowMode;
-  uniform vec3 uColorMain;
-  uniform vec3 uColorCore;
-  varying vec2 vUv;
-  varying float vSide;
-
-  void main() {
-    // Soft entry before mast and clean trail fade past the leech
-    float endFade = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
-
-    // Crisp tapered aerodynamic chevron-ribbon streaks gliding along the sail curve
-    float speedMul = mix(0.92, 1.18, vSide);
-    float ribbonCoord = fract(vUv.x * 2.4 - uPhase * speedMul + vSide * 0.25);
-
-    // Arrowhead-like pointed leading tip + smooth tapered airflow tail
-    float widthFromCenter = abs(vUv.y - 0.5) * 2.0;
-    float headTaper = 1.0 - smoothstep(0.70, 0.96, ribbonCoord);
-    float tailTaper = smoothstep(0.08, 0.68, ribbonCoord);
-    float streakMask = tailTaper * headTaper;
-
-    // Pointed chevron profile across ribbon height
-    float halfWidth = mix(0.28, 0.96, smoothstep(0.45, 0.80, ribbonCoord)) * (1.0 - smoothstep(0.80, 0.96, ribbonCoord));
-    float crossProfile = 1.0 - smoothstep(max(0.02, halfWidth - 0.18), max(0.06, halfWidth), widthFromCenter);
-
-    // Subtle continuous thin guide line so the curved path around the sail always reads cleanly
-    float thinThread = (1.0 - smoothstep(0.06, 0.26, widthFromCenter)) * 0.26;
-
-    // Slight turbulent break-up on leeward side when stalled (uFlowMode > 1.5)
-    float stallRipple = uFlowMode > 1.5 ? (0.72 + 0.28 * sin(vUv.x * 26.0 - uPhase * 12.0)) : 1.0;
-
-    float alpha = (thinThread + streakMask * crossProfile * 0.88) * endFade * stallRipple;
-    if (alpha < 0.02) discard;
-
-    float coreMix = smoothstep(0.55, 0.86, ribbonCoord) * (1.0 - widthFromCenter);
-    vec3 col = mix(uColorMain, uColorCore, coreMix * 0.72);
-    // Slightly brighten leeward extrados suction streamlines
-    col *= mix(0.9, 1.12, vSide);
-
-    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
-  }
-`;
 
 function buildSleekShaftGeometry(): THREE.BufferGeometry {
   // Ultra-sleek tapered crossed-fin blade matching the beach wind arrows (unit length 0..1 along +Y)
@@ -196,88 +127,6 @@ function buildSleekHeadGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function createVectorTagSprite(
-  text: string,
-  accentHex: string,
-  track: <T extends { dispose: () => void }>(item: T) => T,
-): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, 256, 64);
-    ctx.font = '800 28px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = 7;
-    ctx.strokeStyle = 'rgba(7, 13, 24, 0.92)';
-    ctx.strokeText(text, 128, 34);
-    ctx.fillStyle = accentHex;
-    ctx.fillText(text, 128, 34);
-  }
-  const tex = track(new THREE.CanvasTexture(canvas));
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  const mat = track(
-    new THREE.SpriteMaterial({
-      map: tex,
-      transparent: true,
-      depthWrite: false,
-      depthTest: false,
-    }),
-  );
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(0.95, 0.24, 1);
-  sprite.renderOrder = 12;
-  return sprite;
-}
-
-function buildSailStreamlinesGeometry(): THREE.BufferGeometry {
-  const ribbonCount = STREAM_V_TIERS.length * 2; // 4 heights × (windward + leeward)
-  const vertsPerRibbon = (STREAM_SEGS_U + 1) * 2;
-  const totalVerts = ribbonCount * vertsPerRibbon;
-
-  const positions = new Float32Array(totalVerts * 3);
-  const uvs = new Float32Array(totalVerts * 2);
-  const sides = new Float32Array(totalVerts);
-  const indices: number[] = [];
-
-  let vOffset = 0;
-  for (let t = 0; t < STREAM_V_TIERS.length; t++) {
-    for (let s = 0; s < 2; s++) {
-      const sideVal = s; // 0 = windward intrados, 1 = leeward extrados
-      for (let iu = 0; iu <= STREAM_SEGS_U; iu++) {
-        const uNorm = iu / STREAM_SEGS_U;
-        const idx0 = vOffset + iu * 2;
-        const idx1 = idx0 + 1;
-        uvs[idx0 * 2] = uNorm;
-        uvs[idx0 * 2 + 1] = 0;
-        uvs[idx1 * 2] = uNorm;
-        uvs[idx1 * 2 + 1] = 1;
-        sides[idx0] = sideVal;
-        sides[idx1] = sideVal;
-      }
-      for (let iu = 0; iu < STREAM_SEGS_U; iu++) {
-        const a = vOffset + iu * 2;
-        const b = a + 1;
-        const c = a + 2;
-        const d = a + 3;
-        indices.push(a, c, b, b, c, d);
-      }
-      vOffset += vertsPerRibbon;
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setAttribute('aSide', new THREE.BufferAttribute(sides, 1));
-  geo.setIndex(indices);
-  return geo;
-}
-
 function updateSleekVectorArrow(
   arrow: SleekVectorArrow3D,
   ox: number,
@@ -287,13 +136,11 @@ function updateSleekVectorArrow(
   dy: number,
   dz: number,
   length: number,
-  widthScale = 1,
-  labelOffsetY = 0.24,
+  widthScale = 0.68,
 ): void {
   const mag = Math.hypot(dx, dy, dz);
-  if (mag < 1e-4 || length < 0.25) {
+  if (mag < 1e-4 || length < 0.18) {
     arrow.group.visible = false;
-    if (arrow.label) arrow.label.visible = false;
     return;
   }
   arrow.group.visible = true;
@@ -306,24 +153,14 @@ function updateSleekVectorArrow(
   _vecQuat.setFromUnitVectors(_upAxis, _vecDir);
   arrow.group.quaternion.copy(_vecQuat);
 
-  const headLen = Math.min(0.38 * widthScale, length * 0.42);
+  const headLen = Math.min(0.24 * widthScale, length * 0.44);
   const headScale = headLen / 0.38;
-  const shaftLen = Math.max(0.08, length - headLen + 0.05 * headScale);
+  const shaftLen = Math.max(0.06, length - headLen + 0.05 * headScale);
 
   arrow.shaft.scale.set(widthScale, shaftLen, widthScale);
   arrow.shaft.position.set(0, 0, 0);
   arrow.head.scale.set(headScale, headScale, headScale);
   arrow.head.position.set(0, shaftLen - 0.05 * headScale, 0);
-
-  if (arrow.label) {
-    arrow.label.visible = true;
-    // Position label cleanly slightly past the midpoint/tip in vectorsGroup local space
-    arrow.label.position.set(
-      ox + nx * (length * 0.62),
-      oy + ny * (length * 0.62) + labelOffsetY,
-      oz + nz * (length * 0.62),
-    );
-  }
 }
 
 function orientCylinderBetween(
@@ -1635,7 +1472,8 @@ export function buildLandYachtMesh(
   contactShadow.position.set(0, 0.025, 0.2);
   root.add(contactShadow);
 
-  // 9. Sleek Aerodynamic Wind & Force Vectors + Curved Sail Flow Streamlines ("Filets d'air")
+  // 9. Clean, Compact 3-Arrow Sail Vectors directly on the sail:
+  //    1. Vent réel (bleu)  2. Vent apparent (cyan)  3. Poussée (vert)
   const vectorsGroup = new THREE.Group();
   vectorsGroup.visible = false;
   root.add(vectorsGroup);
@@ -1643,15 +1481,12 @@ export function buildLandYachtMesh(
   const sleekShaftGeom = track(buildSleekShaftGeometry());
   const sleekHeadGeom = track(buildSleekHeadGeometry());
 
-  const makeSleekVectorArrow = (
-    colorHex: string,
-    labelText?: string,
-  ): SleekVectorArrow3D => {
+  const makeSleekVectorArrow = (colorHex: string): SleekVectorArrow3D => {
     const mat = track(
       new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
@@ -1659,55 +1494,24 @@ export function buildLandYachtMesh(
     const group = new THREE.Group();
     const shaft = new THREE.Mesh(sleekShaftGeom, mat);
     const head = new THREE.Mesh(sleekHeadGeom, mat);
-    shaft.renderOrder = 8;
-    head.renderOrder = 8;
+    shaft.renderOrder = 9;
+    head.renderOrder = 9;
     group.add(shaft, head);
     vectorsGroup.add(group);
-
-    let label: THREE.Sprite | undefined;
-    if (labelText && !isGhost) {
-      label = createVectorTagSprite(labelText, colorHex, track);
-      vectorsGroup.add(label);
-    }
-    return { group, shaft, head, mat, label };
+    return { group, shaft, head, mat };
   };
 
-  // True Wind (Blue above masthead), Apparent Wind (Cyan into sail luff), Thrust (Emerald), Lateral (Amber)
-  const arrowTrueWind = makeSleekVectorArrow('#60a5fa', 'Vent réel');
-  const arrowApparentWind = makeSleekVectorArrow('#22d3ee', 'Vent apparent');
-  const arrowDriveForce = makeSleekVectorArrow('#34d399', 'Poussée');
-  const arrowLateralForce = makeSleekVectorArrow('#fbbf24');
+  const arrowTrueWind = makeSleekVectorArrow('#3b82f6');
+  const arrowApparentWind = makeSleekVectorArrow('#22d3ee');
+  const arrowDriveForce = makeSleekVectorArrow('#22c55e');
 
-  // Curved Aerodynamic Streamlines ("filets d'air") attached directly to boomPivot so they hug the sail!
-  const streamlinesGeom = track(buildSailStreamlinesGeometry());
-  const streamlinesMat = track(
-    new THREE.ShaderMaterial({
-      vertexShader: SAIL_STREAMLINE_VERT,
-      fragmentShader: SAIL_STREAMLINE_FRAG,
-      uniforms: {
-        uPhase: { value: 0 },
-        uFlowMode: { value: 0 },
-        uColorMain: { value: new THREE.Color('#10b981') },
-        uColorCore: { value: new THREE.Color('#a7f3d0') },
-      },
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
+  const nodeGeo = track(new THREE.SphereGeometry(0.044, 12, 10));
+  const nodeMat = track(
+    new THREE.MeshBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.92 }),
   );
-  const streamlinesMesh = new THREE.Mesh(streamlinesGeom, streamlinesMat);
-  streamlinesMesh.visible = false;
-  streamlinesMesh.renderOrder = 7;
-  streamlinesMesh.frustumCulled = false;
-  if (!isGhost) {
-    boomPivot.add(streamlinesMesh);
-  }
-  const sailStreamlines: SailStreamlinesHandle = {
-    mesh: streamlinesMesh,
-    mat: streamlinesMat,
-    mastHeightM,
-    boomLengthM,
-  };
+  const sailVectorOriginNode = new THREE.Mesh(nodeGeo, nodeMat);
+  sailVectorOriginNode.renderOrder = 10;
+  vectorsGroup.add(sailVectorOriginNode);
 
   return {
     root,
@@ -1754,8 +1558,7 @@ export function buildLandYachtMesh(
     arrowTrueWind,
     arrowApparentWind,
     arrowDriveForce,
-    arrowLateralForce,
-    sailStreamlines,
+    sailVectorOriginNode,
     vectorsGroup,
     dispose: () => {
       for (const d of disposables) d.dispose();
@@ -1786,6 +1589,7 @@ export function updateYachtRigAnimation(
     sailFlow?: SailFlowState;
     trueWindRelRad: number;
     trueWindKts: number;
+    speedMs?: number;
     apparentWindRelRad: number;
     apparentWindKts: number;
     driveForceN: number;
@@ -1977,178 +1781,61 @@ export function updateYachtRigAnimation(
   handles.ledRedMat.emissiveIntensity =
     params.autoReleaseEnabled && params.autoRelease.ledRedOn ? 2.4 : 0.05;
 
-  // Sleek 3D Aerodynamic Vectors & Curved Sail Flow Streamlines (zero GC)
+  // 3 compact, clean arrows anchored directly on the sail center of effort:
+  // 1. Vent réel (blue), 2. Vent apparent (cyan), 3. Poussée (green)
   handles.vectorsGroup.visible = params.showVectors;
-  handles.sailStreamlines.mesh.visible = params.showVectors;
   if (params.showVectors) {
-    // 1. True Wind (Blue) — floating cleanly ABOVE the masthead so it never clashes with the sail
-    const twDirX = -Math.sin(params.trueWindRelRad);
-    const twDirZ = Math.cos(params.trueWindRelRad);
-    const twLen = THREE.MathUtils.clamp(0.95 + params.trueWindKts * 0.085, 1.05, 2.55);
-    const mastTopY = effectiveMastH + 0.92;
+    const boomSin = Math.sin(params.boomAngleRad);
+    const boomCos = Math.cos(params.boomAngleRad);
+    const ceX = boomSin * 0.86;
+    const ceY = 2.02;
+    const ceZ = -0.36 + boomCos * 0.86;
+    handles.sailVectorOriginNode.position.set(ceX, ceY, ceZ);
+
+    const twDx = -Math.sin(params.trueWindRelRad);
+    const twDz = Math.cos(params.trueWindRelRad);
+    const twLen = THREE.MathUtils.clamp(0.45 + params.trueWindKts * 0.026, 0.48, 1.05);
     updateSleekVectorArrow(
       handles.arrowTrueWind,
-      -twDirX * twLen * 0.5,
-      mastTopY,
-      -0.22 - twDirZ * twLen * 0.5,
-      twDirX,
+      ceX,
+      ceY + 0.02,
+      ceZ,
+      twDx,
       0,
-      twDirZ,
+      twDz,
       twLen,
-      1.05,
-      0.24,
+      0.66,
     );
 
-    // 2. Apparent Wind (Bright Cyan) — arrives cleanly from windward straight to the sail leading edge (luff)!
-    const awDirX = -Math.sin(params.apparentWindRelRad);
-    const awDirZ = Math.cos(params.apparentWindRelRad);
-    const awLen = THREE.MathUtils.clamp(1.0 + params.apparentWindKts * 0.085, 1.1, 2.95);
-    // Tip stops 0.24 m windward of the mast so it visibly pushes into the sail without piercing the cloth
-    const luffAnchorX = -awDirX * 0.24;
-    const luffAnchorZ = -0.36 - awDirZ * 0.24;
+    const awDx = -Math.sin(params.apparentWindRelRad);
+    const awDz = Math.cos(params.apparentWindRelRad);
+    const awLen = THREE.MathUtils.clamp(0.48 + params.apparentWindKts * 0.025, 0.50, 1.15);
     updateSleekVectorArrow(
       handles.arrowApparentWind,
-      luffAnchorX - awDirX * awLen,
-      2.28,
-      luffAnchorZ - awDirZ * awLen,
-      awDirX,
+      ceX,
+      ceY,
+      ceZ,
+      awDx,
       0,
-      awDirZ,
+      awDz,
       awLen,
-      1.15,
-      0.26,
+      0.72,
     );
 
-    // 3. Forward Propulsion Thrust (Emerald) — clean forward arrow from the mast/boom drive axis (-Z)
-    const driveMag = Math.abs(params.driveForceN);
-    const driveLen = driveMag > 20 ? THREE.MathUtils.clamp(0.55 + driveMag / 170, 0.65, 2.9) : 0;
-    const forceOriginY = 1.24;
-    const forceOriginZ = -0.62;
+    const driveLen =
+      params.driveForceN > 28
+        ? THREE.MathUtils.clamp(0.36 + params.driveForceN * 0.00145, 0.38, 1.15)
+        : 0;
     updateSleekVectorArrow(
       handles.arrowDriveForce,
+      ceX,
+      ceY - 0.02,
+      ceZ,
       0,
-      forceOriginY,
-      forceOriginZ,
       0,
-      0,
-      params.driveForceN >= 0 ? -1 : 1,
+      -1,
       driveLen,
-      1.12,
-      0.24,
+      0.74,
     );
-
-    // 4. Lateral / Heeling Force (Amber) — orthogonal sideways vector ONLY when load is meaningful
-    const latMag = Math.abs(params.lateralForceN);
-    const latLen = latMag > 110 ? THREE.MathUtils.clamp((latMag - 70) / 280, 0.45, 1.9) : 0;
-    updateSleekVectorArrow(
-      handles.arrowLateralForce,
-      0,
-      forceOriginY,
-      forceOriginZ,
-      params.lateralForceN >= 0 ? 1 : -1,
-      0,
-      0,
-      latLen,
-      0.88,
-      0.22,
-    );
-
-    // 5. Curved Aerodynamic Sail Streamlines ("filets d'air") hugging BOTH sides of the live sail camber!
-    const flowState: SailFlowState =
-      params.sailFlow ?? (params.luffing ? 'faseye' : 'optimal');
-    let flowModeNum = 0;
-    if (flowState === 'optimal') {
-      _flowColorMain.set('#10b981');
-      _flowColorCore.set('#a7f3d0');
-      flowModeNum = 0;
-    } else if (flowState === 'faseye') {
-      _flowColorMain.set('#38bdf8');
-      _flowColorCore.set('#e0f2fe');
-      flowModeNum = 1;
-    } else {
-      _flowColorMain.set('#f97316');
-      _flowColorCore.set('#fde68a');
-      flowModeNum = 2;
-    }
-
-    const sl = handles.sailStreamlines;
-    const flowRate = THREE.MathUtils.clamp(0.65 + params.apparentWindKts * 0.055, 0.7, 2.4);
-    sl.mat.uniforms.uPhase.value = (params.timeSec * flowRate) % 1000;
-    sl.mat.uniforms.uFlowMode.value = flowModeNum;
-    (sl.mat.uniforms.uColorMain.value as THREE.Color).copy(_flowColorMain);
-    (sl.mat.uniforms.uColorCore.value as THREE.Color).copy(_flowColorCore);
-
-    const posAttr = sl.mesh.geometry.attributes.position as THREE.BufferAttribute;
-    const arr = posAttr.array as Float32Array;
-    const mastH = sl.mastHeightM;
-    const boomL = sl.boomLengthM;
-    const billowAmp = params.sailCamber * 0.36 * (1 - params.mastBendRatio * 0.16);
-    const ribbonHalfH = 0.052;
-    const vertsPerRibbon = (STREAM_SEGS_U + 1) * 2;
-    const stallSep = flowState === 'decroche' ? 0.38 : 0;
-    const luffWave = flowState === 'faseye' ? 0.075 : 0;
-
-    let vOffset = 0;
-    for (let ti = 0; ti < STREAM_V_TIERS.length; ti++) {
-      const v = STREAM_V_TIERS[ti];
-      const baseY = v * (mastH - 0.46);
-      const taper = Math.pow(1 - v * 0.82, 0.64);
-      const roach = Math.sin(v * Math.PI) * 0.14 * boomL;
-      const chord = boomL * taper + roach + 0.18;
-      const luffZ = Math.pow(v, 2.05) * 0.28;
-      const luffBendZ = v * v * bendMag;
-      const verticalEnv = Math.sin(v * Math.PI * 0.92 + 0.12);
-
-      for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
-        // sideIdx 0 = windward (-sideSign), sideIdx 1 = leeward (+sideSign, convex suction side)
-        const isLeeward = sideIdx === 1;
-        const sideOffset = (isLeeward ? 1 : -1) * sideSign * 0.068;
-
-        for (let iu = 0; iu <= STREAM_SEGS_U; iu++) {
-          const uNorm = iu / STREAM_SEGS_U;
-          // Extend streamlines smoothly from slightly ahead of the mast (-0.12) past the leech (1.18)
-          const u = -0.12 + uNorm * 1.3;
-          const uClamped = THREE.MathUtils.clamp(u, 0, 1);
-          const chordEnv = Math.sin(uClamped * Math.PI) * (1 - uClamped * 0.25);
-
-          let x = sideSign * billowAmp * chordEnv * verticalEnv + sideOffset;
-
-          // Smooth aerodynamic entry ahead of luff & exit curl past leech
-          if (u < 0) {
-            x += -sideSign * (-u) * 0.18;
-          } else if (u > 1) {
-            x += sideSign * (u - 1) * 0.06;
-          }
-
-          // When stalled (decroche), leeward streamlines visibly separate/curl outward from mid-chord
-          if (isLeeward && stallSep > 0 && u > 0.35) {
-            const sepT = Math.min(1, (u - 0.35) / 0.85);
-            x +=
-              sideSign *
-              (sepT * sepT * stallSep +
-                Math.sin(params.timeSec * 14 - u * 10 + ti * 1.7) * 0.055 * sepT);
-          }
-
-          // When luffing (faseye), streamlines flutter softly along the cloth
-          if (luffWave > 0 && u > 0.05) {
-            x += Math.sin(params.timeSec * 20 - u * 8.5 + ti * 2.1) * luffWave * uClamped;
-          }
-
-          const z = luffZ + u * chord + luffBendZ * (1 - uClamped * 0.45);
-          const idx0 = (vOffset + iu * 2) * 3;
-          const idx1 = idx0 + 3;
-
-          arr[idx0] = x;
-          arr[idx0 + 1] = baseY - ribbonHalfH;
-          arr[idx0 + 2] = z;
-
-          arr[idx1] = x;
-          arr[idx1 + 1] = baseY + ribbonHalfH;
-          arr[idx1 + 2] = z;
-        }
-        vOffset += vertsPerRibbon;
-      }
-    }
-    posAttr.needsUpdate = true;
   }
 }

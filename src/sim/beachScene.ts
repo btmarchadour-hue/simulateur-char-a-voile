@@ -2998,6 +2998,7 @@ export class BeachSceneController {
       sailFlow: this.sim.lastSailFlow,
       trueWindRelRad: fromTwRelRad,
       trueWindKts: this.sim.currentWindKts,
+      speedMs: this.sim.speedMs,
       apparentWindRelRad: THREE.MathUtils.degToRad(this.sim.lastApparentWindRelDeg),
       apparentWindKts: this.sim.lastApparentWindKts,
       driveForceN: this.sim.lastDriveForceN,

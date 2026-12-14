@@ -338,6 +338,7 @@ export class LandYachtSimulation {
   public steerFeel: SteerFeel = 'fin';
   public assistSheet = true;
   public brakingToWind = false;
+  public noviceUpwindBrakeAssist = false;
   public paused = false;
   public timeScale = 1.0;
 
@@ -1007,19 +1008,24 @@ export class LandYachtSimulation {
       waterDragN = surfaceInfo.waterDepthM * 680 * absSpeed * absSpeed;
     }
 
-    const sharpCarveBoost = Math.abs(this.steerRad) > 0.32 ? 1.55 : 1.0;
-    const steerScrubN =
-      Math.abs(this.steerRad) *
-      absSpeed *
-      (30 + absSpeed * 1.85 + this.realismLevel * 18) *
-      sharpCarveBoost;
+    const sharpCarveBoost =
+      this.noviceUpwindBrakeAssist && Math.abs(this.steerRad) > 0.32 ? 1.55 : 1.0;
+    const steerScrubN = this.noviceUpwindBrakeAssist
+      ? Math.abs(this.steerRad) *
+        absSpeed *
+        (30 + absSpeed * 1.85 + this.realismLevel * 18) *
+        sharpCarveBoost
+      : Math.abs(this.steerRad) * absSpeed * (28 + this.realismLevel * 22);
 
-    // Authentic upwind stop braking ("arrêt face au vent"): carving into the headwind with eased/luffing sail
-    // brings the yacht to a crisp, safe halt in ~2-3 s instead of coasting across the beach.
-    const headwindAlign = clamp(1 - twRelDeg / 48, 0, 1);
-    const sheetReleaseFactor = luffing ? 1 : clamp(1 - effectiveSheet / 0.30, 0, 1);
-    const upwindStopDragN =
-      headwindAlign * sheetReleaseFactor * (260 + 26 * absSpeed + 16 * headwindMs);
+    // Brisk upwind stop assist ("arrêt face au vent") ONLY in Version Découverte;
+    // all other modes (PC / Mobile / Régate) remain strictly realistic.
+    let upwindStopDragN = 0;
+    if (this.noviceUpwindBrakeAssist) {
+      const headwindAlign = clamp(1 - twRelDeg / 48, 0, 1);
+      const sheetReleaseFactor = luffing ? 1 : clamp(1 - effectiveSheet / 0.30, 0, 1);
+      upwindStopDragN =
+        headwindAlign * sheetReleaseFactor * (260 + 26 * absSpeed + 16 * headwindMs);
+    }
 
     const brakeDragN = this.brakingToWind ? 260 : 0;
 

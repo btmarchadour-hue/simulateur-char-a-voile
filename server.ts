@@ -1,8 +1,26 @@
+import crypto from 'node:crypto';
+import cookieParser from 'cookie-parser';
 import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  SESSION_COOKIE_NAME,
+  SPOTIFY_AUTHORIZE_URL,
+  SPOTIFY_SCOPES,
+  SPOTIFY_TOKEN_URL,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteSpotifySession,
+  getRedirectUri,
+  getValidSpotifyAccessToken,
+  isAllowedRequestOrigin,
+  isSpotifyOAuthConfigured,
+  renderOAuthCallbackHtml,
+  saveSpotifySession,
+} from './server/spotifyOAuth.ts';
 import type {
   ClientToServerMessage,
   MultiplayerProfile,
@@ -146,11 +164,244 @@ function removePlayerFromRoom(room: ServerRoom, playerId: string): void {
 
 async function startServer(): Promise<void> {
   const app = express();
+  // Trust Nginx TLS proxy so Secure; SameSite=None cookies work inside the AI Studio iframe
+  app.set('trust proxy', 1);
+  app.use(express.json());
+  app.use(cookieParser());
+
   const server = http.createServer(app);
+
+  const BASE_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+
+  const STATE_COOKIE_BASE = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
 
   // Health endpoint for diagnostics & transport detection
   app.get('/api/race-health', (_req, res) => {
     res.json({ ok: true, activeRooms: rooms.size });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Spotify OAuth 2.0 (Popup flow using APP_URL redirect_uri & HttpOnly session)
+  // ---------------------------------------------------------------------------
+  app.get('/api/auth/spotify/url', (_req, res) => {
+    const clientId = process.env['SPOTIFY_CLIENT_ID']?.trim();
+    if (!clientId || !process.env['SPOTIFY_CLIENT_SECRET']?.trim()) {
+      res.status(500).json({
+        configured: false,
+        error:
+          'Configurez SPOTIFY_CLIENT_ID et SPOTIFY_CLIENT_SECRET dans AI Studio (Settings > Secrets).',
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState();
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...STATE_COOKIE_BASE,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: getRedirectUri('/auth/callback'),
+      response_type: 'code',
+      scope: SPOTIFY_SCOPES,
+      state,
+      show_dialog: 'true',
+    });
+    res.json({ url: `${SPOTIFY_AUTHORIZE_URL}?${params.toString()}` });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+
+    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            error || 'État OAuth expiré ou invalide. Réessayez la connexion.',
+          ),
+        );
+      return;
+    }
+
+    const clientId = process.env['SPOTIFY_CLIENT_ID']?.trim();
+    const clientSecret = process.env['SPOTIFY_CLIENT_SECRET']?.trim();
+    if (!clientId || !clientSecret) {
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Identifiants Spotify manquants sur le serveur.'));
+      return;
+    }
+
+    try {
+      const basicAuth = Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64');
+      const tokenResp = await fetch(SPOTIFY_TOKEN_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: getRedirectUri('/auth/callback'),
+        }),
+      });
+
+      const tokenData = (await tokenResp.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        error?: string;
+        error_description?: string;
+      };
+
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || tokenData.error || 'Token exchange failed');
+      }
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveSpotifySession(
+        sessionId,
+        tokenData.access_token,
+        tokenData.refresh_token || null,
+        tokenData.expires_in ?? 3600,
+      );
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...BASE_COOKIE_OPTIONS,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('Spotify OAuth callback error:', err);
+      // Avoid 502/503/504 so AI Studio's Nginx proxy does not intercept with warmup.html
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Échec de la connexion Spotify. Réessayez.'));
+    }
+  });
+
+  app.get('/api/auth/spotify/status', async (req, res) => {
+    const configured = isSpotifyOAuthConfigured();
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const accessToken = await getValidSpotifyAccessToken(sid);
+    if (!accessToken) {
+      res.json({ configured, connected: false, profile: null });
+      return;
+    }
+
+    try {
+      const meResp = await fetch('https://api.spotify.com/v1/me', {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      });
+      if (!meResp.ok) {
+        if (meResp.status === 401) {
+          deleteSpotifySession(sid);
+          res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+        }
+        res.json({ configured, connected: false, profile: null });
+        return;
+      }
+      const me = (await meResp.json()) as {
+        id?: string;
+        display_name?: string;
+        product?: string;
+        images?: Array<{ url?: string }>;
+      };
+      res.json({
+        configured,
+        connected: true,
+        profile: {
+          id: me.id || '',
+          displayName: me.display_name || 'Compte Spotify',
+          product: me.product || 'free',
+          avatarUrl: me.images?.[0]?.url || null,
+        },
+      });
+    } catch {
+      res.json({ configured, connected: true, profile: null });
+    }
+  });
+
+  app.get('/api/spotify/playlists', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const accessToken = await getValidSpotifyAccessToken(sid);
+    if (!accessToken) {
+      res.status(401).json({ error: 'Non connecté à Spotify' });
+      return;
+    }
+
+    try {
+      const plResp = await fetch('https://api.spotify.com/v1/me/playlists?limit=24', {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      });
+      if (!plResp.ok) {
+        res.status(plResp.status === 401 ? 401 : 400).json({
+          error: 'Impossible de charger vos playlists Spotify.',
+        });
+        return;
+      }
+      const data = (await plResp.json()) as {
+        items?: Array<{
+          id?: string;
+          name?: string;
+          tracks?: { total?: number };
+          images?: Array<{ url?: string }>;
+          owner?: { display_name?: string };
+        } | null>;
+      };
+      const playlists = (data.items || [])
+        .filter(
+          (item): item is NonNullable<typeof item> =>
+            Boolean(item && item.id && /^[A-Za-z0-9]{10,32}$/.test(item.id) && item.name),
+        )
+        .map((item) => {
+          const rawImg = item.images?.[0]?.url || null;
+          const safeImg = rawImg && rawImg.startsWith('https://') ? rawImg : null;
+          return {
+            id: item.id as string,
+            name: item.name as string,
+            trackCount: item.tracks?.total ?? 0,
+            imageUrl: safeImg,
+            ownerName: item.owner?.display_name || '',
+          };
+        });
+      res.json({ playlists });
+    } catch {
+      res.status(500).json({ error: 'Erreur réseau lors du chargement des playlists.' });
+    }
+  });
+
+  app.post('/api/auth/spotify/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Origine non autorisée' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    deleteSpotifySession(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+    res.json({ ok: true });
   });
 
   // Authoritative WebSocket Server for Multiplayer Land-Yacht Racing

@@ -329,6 +329,18 @@ export const MobileHud: React.FC<MobileHudProps> = ({
             </span>
           </button>
 
+          {spotifyActive && (
+            <button
+              type="button"
+              onClick={onOpenSpotify}
+              aria-label="Rouvrir le lecteur Spotify"
+              title="Lecteur Spotify en cours"
+              className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#1DB954]/22 border border-[#1DB954]/60 text-[#1DB954] flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+            >
+              <Music className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onCycleCamera}

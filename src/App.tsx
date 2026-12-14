@@ -1586,8 +1586,11 @@ export function App(): React.ReactElement {
     sim.tuning.pilotSailNumber = customization.sailNumber;
   }, [customization]);
 
-  // Sync camera, welcome showcase orbit, wind field, and 3D sail vectors to scene
+  // Sync camera, welcome showcase orbit, wind field, 3D sail vectors, and Découverte-only upwind stop assist
   useEffect(() => {
+    if (simRef.current) {
+      simRef.current.noviceUpwindBrakeAssist = uiMode === 'novice';
+    }
     if (sceneRef.current) {
       sceneRef.current.cameraMode = cameraMode;
       const inNoviceIntro = uiMode === 'novice' && novicePhase === 'intro';
