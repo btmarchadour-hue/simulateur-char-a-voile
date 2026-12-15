@@ -53,6 +53,7 @@ import type {
   SpotLiveWeather,
   YachtCustomization,
 } from '../sim/types';
+import { useViewportLayout } from '../sim/useViewportLayout';
 import { ClubLogo } from './ClubLogo';
 
 export type QuickCourseMode = 'free' | 'test_2' | 'test_3' | 'banane' | 'triangle';
@@ -202,6 +203,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   onChangeGyroSensitivity,
   onToggleGyroInvert,
 }) => {
+  const { isShortLandscape } = useViewportLayout();
   const [mobileTab, setMobileTab] = useState<MobileWelcomeTab>('play');
   const [zeroSavedFlash, setZeroSavedFlash] = useState(false);
   const mobileScrollRef = useRef<HTMLDivElement | null>(null);
@@ -234,29 +236,42 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   // =========================================================================
   if (uiMode === 'mobile') {
     const isYachtPreview = mobileTab === 'yacht';
+    const isLandscapeDock = isShortLandscape && isYachtPreview;
 
     return (
       <div
-        className={`fixed inset-0 z-30 flex flex-col ${
-          isYachtPreview
-            ? 'pointer-events-none justify-end'
-            : 'pointer-events-auto bg-[#09101c] md:bg-transparent md:items-center md:justify-center md:p-4'
+        className={`fixed inset-0 z-30 flex ${
+          isLandscapeDock
+            ? 'pointer-events-none flex-row justify-end items-stretch'
+            : isYachtPreview
+              ? 'pointer-events-none flex-col justify-end'
+              : isShortLandscape
+                ? 'pointer-events-auto flex-col bg-[#09101c]'
+                : 'pointer-events-auto flex-col bg-[#09101c] md:bg-transparent md:items-center md:justify-center md:p-4'
         }`}
       >
         {/* Slim Floating Header when viewing the Live 3D Yacht on "Mon Char" */}
         {isYachtPreview && (
           <header
-            className="fixed top-0 inset-x-0 z-10 pointer-events-auto flex items-center justify-between gap-2 px-4 pb-2.5 bg-gradient-to-b from-[#09101c]/90 via-[#09101c]/55 to-transparent"
-            style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
+            className="fixed top-0 z-10 pointer-events-auto flex items-center justify-between gap-2 pb-2.5 bg-gradient-to-b from-[#09101c]/90 via-[#09101c]/55 to-transparent"
+            style={{
+              left: 0,
+              right: isLandscapeDock ? 'min(340px, 48vw)' : 0,
+              paddingTop: isLandscapeDock
+                ? 'max(0.45rem, env(safe-area-inset-top))'
+                : 'max(0.65rem, env(safe-area-inset-top))',
+              paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+              paddingRight: isLandscapeDock ? '0.75rem' : 'max(1rem, env(safe-area-inset-right))',
+            }}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <ClubLogo variant="mark" size={30} />
+            <div className="flex items-center gap-2 min-w-0">
+              <ClubLogo variant="mark" size={isLandscapeDock ? 26 : 30} />
               <div className="min-w-0">
                 <div className="font-display text-sm font-bold text-white leading-tight truncate">
                   Mon Seagull Ludic
                 </div>
                 <div className="text-[11px] font-medium text-sky-200/90 truncate">
-                  Aperçu 3D en direct · {activeSpot.name}
+                  Aperçu 3D · {activeSpot.name}
                 </div>
               </div>
             </div>
@@ -264,7 +279,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeUiMode('novice')}
-                className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer"
+                className={`${
+                  isLandscapeDock ? 'min-h-[36px] px-2' : 'min-h-[40px] px-2.5'
+                } rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer`}
                 aria-label="Ouvrir la version Découverte pour novices"
               >
                 Découverte
@@ -272,7 +289,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeUiMode('pc')}
-                className="min-h-[40px] px-2.5 rounded-xl bg-[#0b1322]/90 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer"
+                className={`${
+                  isLandscapeDock ? 'min-h-[36px] px-2' : 'min-h-[40px] px-2.5'
+                } rounded-xl bg-[#0b1322]/90 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer`}
                 aria-label="Basculer vers l'interface PC"
               >
                 <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
@@ -282,23 +301,36 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
           </header>
         )}
 
-        {/* Main Mobile Container (Full-screen solid on Jouer/Réglages; 3D-peek bottom sheet on Mon Char) */}
+        {/* Main Mobile Container (Full-screen solid on Jouer/Réglages; right-docked in landscape or bottom sheet in portrait on Mon Char) */}
         <section
           aria-label="Accueil Mobile Char à Voile du Bout du Monde"
           className={`pointer-events-auto flex flex-col text-slate-100 bg-[#0a111d] overflow-hidden ${
-            isYachtPreview
-              ? 'w-full max-w-lg mx-auto h-[60dvh] min-h-[370px] max-h-[540px] rounded-t-3xl border-t border-x border-white/15 shadow-2xl'
-              : 'w-full h-full md:max-w-lg md:h-[min(860px,92dvh)] md:rounded-3xl md:border md:border-white/14 md:shadow-2xl'
+            isLandscapeDock
+              ? 'w-[min(340px,48vw)] h-full rounded-l-3xl border-l border-white/15 shadow-2xl'
+              : isYachtPreview
+                ? 'w-full max-w-lg mx-auto h-[52dvh] min-h-[260px] max-h-[460px] rounded-t-3xl border-t border-x border-white/15 shadow-2xl'
+                : isShortLandscape
+                  ? 'w-full h-full'
+                  : 'w-full h-full md:max-w-lg md:h-[min(860px,92dvh)] md:rounded-3xl md:border md:border-white/14 md:shadow-2xl'
           }`}
+          style={{
+            paddingLeft:
+              !isYachtPreview && isShortLandscape ? 'env(safe-area-inset-left)' : undefined,
+            paddingRight: isShortLandscape ? 'env(safe-area-inset-right)' : undefined,
+          }}
         >
           {/* Compact Single-Row Top Header (Only on Jouer & Réglages — keeps sticky chrome ultra-lean) */}
           {!isYachtPreview && (
             <header
-              className="shrink-0 px-4 pb-2.5 flex items-center justify-between gap-3 border-b border-white/8 bg-[#0a111d]"
-              style={{ paddingTop: 'max(0.65rem, env(safe-area-inset-top))' }}
+              className="shrink-0 px-4 pb-2 flex items-center justify-between gap-3 border-b border-white/8 bg-[#0a111d]"
+              style={{
+                paddingTop: isShortLandscape
+                  ? 'max(0.45rem, env(safe-area-inset-top))'
+                  : 'max(0.65rem, env(safe-area-inset-top))',
+              }}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <ClubLogo variant="mark" size={32} />
+                <ClubLogo variant="mark" size={isShortLandscape ? 28 : 32} />
                 <div className="min-w-0">
                   <h1 className="font-display text-[15px] font-bold text-white leading-tight truncate">
                     CVBM · Lestrevet
@@ -320,7 +352,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => onChangeUiMode('novice')}
-                  className="min-h-[40px] px-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer"
+                  className={`${
+                    isShortLandscape ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-2.5'
+                  } rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer`}
                   aria-label="Ouvrir la version Découverte pour novices"
                 >
                   Découverte
@@ -328,7 +362,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => onChangeUiMode('pc')}
-                  className="min-h-[40px] px-2.5 rounded-xl bg-slate-900 border border-white/12 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer"
+                  className={`${
+                    isShortLandscape ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-2.5'
+                  } rounded-xl bg-slate-900 border border-white/12 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer`}
                   aria-label="Basculer vers l'interface PC"
                 >
                   <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
@@ -338,15 +374,24 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
             </header>
           )}
 
-          {/* Grab handle affordance on the 3D-peek Bottom Sheet */}
-          {isYachtPreview && (
+          {/* Grab handle affordance on the Portrait 3D-peek Bottom Sheet */}
+          {isYachtPreview && !isLandscapeDock && (
             <div className="shrink-0 pt-2.5 pb-1 flex justify-center">
               <div className="w-10 h-1 rounded-full bg-white/20" aria-hidden="true" />
             </div>
           )}
 
-          {/* Clean 3-Tab Segmented Switcher — Instant 0ms switching, 44px touch targets */}
-          <div className="shrink-0 px-4 pt-2.5 pb-2 bg-[#0a111d]">
+          {/* Clean 3-Tab Segmented Switcher — Instant 0ms switching, comfortable touch targets */}
+          <div
+            className="shrink-0 px-4 pb-2 bg-[#0a111d]"
+            style={{
+              paddingTop: isLandscapeDock
+                ? 'max(0.5rem, env(safe-area-inset-top))'
+                : isShortLandscape
+                  ? '0.45rem'
+                  : '0.625rem',
+            }}
+          >
             <div
               role="tablist"
               aria-label="Sections d'accueil"
@@ -1167,13 +1212,21 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
 
           {/* Single Slim Sticky Bottom CTA — Always in the Natural Thumb Zone */}
           <div
-            className="shrink-0 px-4 pt-2.5 border-t border-white/10 bg-[#080e18]"
-            style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+            className={`shrink-0 px-4 border-t border-white/10 bg-[#080e18] ${
+              isShortLandscape ? 'pt-2' : 'pt-2.5'
+            }`}
+            style={{
+              paddingBottom: isShortLandscape
+                ? 'max(0.5rem, env(safe-area-inset-bottom))'
+                : 'max(0.75rem, env(safe-area-inset-bottom))',
+            }}
           >
             <button
               type="button"
               onClick={onStartSailing}
-              className="w-full min-h-[52px] px-5 rounded-2xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-extrabold text-[15px] tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-sky-400/15 active:scale-[0.98] transition-transform cursor-pointer"
+              className={`w-full px-5 rounded-2xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-display font-extrabold tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-sky-400/15 active:scale-[0.98] transition-transform cursor-pointer ${
+                isShortLandscape ? 'min-h-[44px] text-sm' : 'min-h-[52px] text-[15px]'
+              }`}
             >
               <Play className="w-4 h-4 fill-slate-950 shrink-0" aria-hidden="true" />
               <span className="truncate">Rouler · {activeCourseLabel}</span>

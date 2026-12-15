@@ -548,6 +548,8 @@ export class BeachSceneController {
   private lastPerfMs = 0;
   private uiThrottleMs = 0;
   private resizeObserver: ResizeObserver;
+  private resizeTimers: number[] = [];
+  private maxPixelRatio = 1.75;
 
   constructor(opts: BeachSceneOptions) {
     this.container = opts.container;
@@ -714,8 +716,14 @@ export class BeachSceneController {
     dom.addEventListener('webglcontextlost', this.handleContextLost);
     dom.addEventListener('webglcontextrestored', this.handleContextRestored);
 
+    this.maxPixelRatio = this.isSoftwareGl ? 1 : mobileGpu ? 1.5 : 1.75;
+
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
+    window.addEventListener('resize', this.handleViewportShift);
+    window.addEventListener('orientationchange', this.handleViewportShift);
+    window.screen?.orientation?.addEventListener?.('change', this.handleViewportShift);
+    window.visualViewport?.addEventListener('resize', this.handleViewportShift);
 
     this.lastPerfMs = performance.now();
     this.tick();
@@ -2428,10 +2436,23 @@ export class BeachSceneController {
     this.tick();
   };
 
+  private handleViewportShift = (): void => {
+    if (this.disposed) return;
+    this.handleResize();
+    for (const id of this.resizeTimers) {
+      window.clearTimeout(id);
+    }
+    this.resizeTimers = [
+      window.setTimeout(() => this.handleResize(), 120),
+      window.setTimeout(() => this.handleResize(), 320),
+    ];
+  };
+
   private handleResize(): void {
     if (this.disposed) return;
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -2445,6 +2466,14 @@ export class BeachSceneController {
 
     const activeCam: CameraMode = this.forceMapView ? 'dessus' : this.cameraMode;
     let targetFov = 56;
+
+    // Responsive framing: compensate narrow horizontal FOV on portrait phones & short landscape phones
+    const aspect = Math.max(0.35, this.camera.aspect);
+    const portraitFactor = THREE.MathUtils.clamp((0.95 - aspect) / 0.5, 0, 1);
+    const isShortLandscape =
+      this.container.clientWidth > this.container.clientHeight &&
+      this.container.clientHeight <= 500;
+    const isCompactViewport = this.container.clientWidth < 960 || isShortLandscape;
 
     // Physical camera feel: tie cockpit/chase motion directly to chassis suspension, drift & gust surge!
     const slipBlendHeading =
@@ -2477,39 +2506,70 @@ export class BeachSceneController {
     if (activeCam === 'haute') {
       const speedRatio = THREE.MathUtils.clamp(this.sim.speedMs / 20, 0, 1);
       const highSpeedKick = THREE.MathUtils.clamp((this.sim.speedMs * 3.6 - 35) / 35, 0, 1);
-      targetFov = 54 + speedRatio * 7.5 + highSpeedKick * 4.0 + Math.max(0, this.camAccelLag) * 2.6;
-      const dist = 8.4 + speedRatio * 1.05 + this.camAccelLag;
+      targetFov =
+        54 +
+        portraitFactor * 15 +
+        (isShortLandscape ? 3 : 0) +
+        speedRatio * 7.5 +
+        highSpeedKick * 4.0 +
+        Math.max(0, this.camAccelLag) * 2.6;
+      const dist =
+        8.4 +
+        portraitFactor * 3.1 +
+        (isShortLandscape ? 1.1 : 0) +
+        speedRatio * 1.05 +
+        this.camAccelLag;
+      const camHeight = 3.82 + portraitFactor * 1.15 + (isShortLandscape ? 0.25 : 0) + speedRatio * 0.34;
+      // Bring look-target closer on portrait/mobile so the full yacht + sail sit centered ABOVE bottom touch controls
+      const lookLead = 8.2 - portraitFactor * 4.5 - (isShortLandscape ? 2.2 : 0);
+      const lookY = 1.42 - portraitFactor * 0.32 + this.sim.pitchRad * 1.4;
       _camTargetPos.set(
         this.sim.x - travelFwdX * dist - travelRightX * this.camSwayLat,
-        3.82 + speedRatio * 0.34,
+        camHeight,
         this.sim.z - travelFwdZ * dist - travelRightZ * this.camSwayLat,
       );
       _camLookTarget.set(
-        this.sim.x + aheadFwdX * 8.2,
-        1.42 + this.sim.pitchRad * 1.4,
-        this.sim.z + aheadFwdZ * 8.2,
+        this.sim.x + aheadFwdX * lookLead,
+        lookY,
+        this.sim.z + aheadFwdZ * lookLead,
       );
     } else if (activeCam === 'char') {
       // Intimate windward-rear 3/4 view: clearly shows red sheet tackle, pulleys, palonnier, drift & wheel lift!
       const speedRatio = THREE.MathUtils.clamp(this.sim.speedMs / 20, 0, 1);
-      targetFov = 56 + speedRatio * 9.5 + Math.max(0, this.camAccelLag) * 3.0;
-      const desiredSide = this.sim.boomAngleRad >= 0 ? -1.75 : 1.75;
+      targetFov =
+        56 +
+        portraitFactor * 15 +
+        (isShortLandscape ? 4 : 0) +
+        speedRatio * 9.5 +
+        Math.max(0, this.camAccelLag) * 3.0;
+      const desiredSide =
+        (this.sim.boomAngleRad >= 0 ? -1.75 : 1.75) * (1 - portraitFactor * 0.22);
       this.camSideOffset = THREE.MathUtils.damp(this.camSideOffset, desiredSide, 2.4, dt);
-      const dist = 5.1 + speedRatio * 0.9 + this.camAccelLag * 0.7;
+      const dist =
+        5.1 +
+        portraitFactor * 3.4 +
+        (isShortLandscape ? 1.4 : 0) +
+        speedRatio * 0.9 +
+        this.camAccelLag * 0.7;
+      const lookLead = 4.8 - portraitFactor * 2.5 - (isShortLandscape ? 1.2 : 0);
       _camTargetPos.set(
         this.sim.x - travelFwdX * dist + rightX * (this.camSideOffset - this.camSwayLat * 0.45),
-        2.04 + Math.abs(this.sim.heelRad) * 0.32 + suspCamY,
+        2.04 + portraitFactor * 0.95 + Math.abs(this.sim.heelRad) * 0.32 + suspCamY,
         this.sim.z - travelFwdZ * dist + rightZ * (this.camSideOffset - this.camSwayLat * 0.45),
       );
       _camLookTarget.set(
-        this.sim.x + aheadFwdX * 4.8,
-        1.24 + this.sim.pitchRad * 1.6,
-        this.sim.z + aheadFwdZ * 4.8,
+        this.sim.x + aheadFwdX * lookLead,
+        1.24 + portraitFactor * 0.22 + this.sim.pitchRad * 1.6,
+        this.sim.z + aheadFwdZ * lookLead,
       );
     } else if (activeCam === 'pilote') {
       // True seated pilot cockpit POV: feet on palonnier, tie-rods, red sheet rope in hand, pulley & bow telltale visible!
       const highSpeedKick = THREE.MathUtils.clamp((this.sim.speedMs * 3.6 - 35) / 35, 0, 1);
-      targetFov = 74 + highSpeedKick * 6.5 + Math.max(0, this.camAccelLag) * 2.5;
+      targetFov =
+        74 +
+        portraitFactor * 10 +
+        highSpeedKick * 6.5 +
+        Math.max(0, this.camAccelLag) * 2.5;
       if (!this.pointerDown && !this.glanceAtSail) {
         this.cockpitFreeYaw = THREE.MathUtils.damp(this.cockpitFreeYaw, 0, 4.5, dt);
         this.cockpitFreePitch = THREE.MathUtils.damp(this.cockpitFreePitch, 0, 4.5, dt);
@@ -2542,7 +2602,7 @@ export class BeachSceneController {
         _camTargetPos.z + lz * 14,
       );
     } else if (activeCam === 'roue') {
-      targetFov = 50;
+      targetFov = 50 + portraitFactor * 12;
       const windwardSide = this.sim.heelRad >= 0 ? -1 : 1;
       _camTargetPos.set(
         this.sim.x - fwdX * 4.2 + rightX * (windwardSide * 3.2),
@@ -2551,23 +2611,34 @@ export class BeachSceneController {
       );
       _camLookTarget.set(this.sim.x, 1.32, this.sim.z);
     } else if (activeCam === 'atelier') {
-      targetFov = 46;
+      targetFov = 46 + portraitFactor * 14;
       if (this.welcomeOrbit && !this.pointerDown) {
         this.orbitYaw += dt * 0.22;
       }
-      const dist = this.welcomeOrbit ? 7.6 : this.orbitDist;
+      const baseDist = this.welcomeOrbit ? 7.6 : this.orbitDist;
+      const dist = baseDist + portraitFactor * 3.2 + (isShortLandscape ? 1.2 : 0);
       const pitch = this.welcomeOrbit ? 0.26 : this.orbitPitch;
       const rHoriz = Math.cos(pitch) * dist;
       const yOff = Math.sin(pitch) * dist;
-      const lookShiftX = this.welcomeOrbit ? -1.4 : 0;
+      // Only offset horizontally for the left-docked desktop PC welcome panel (center cleanly on phones!)
+      // In short mobile landscape, offset slightly left so the yacht sits cleanly beside the right Mon Char panel
+      const lookShiftX = !this.welcomeOrbit
+        ? 0
+        : isShortLandscape
+          ? 1.15
+          : isCompactViewport
+            ? 0
+            : -1.4;
+      // On portrait mobile Mon Char bottom-sheet, look slightly lower so the yacht sits cleanly in the upper 3D window
+      const lookY = this.welcomeOrbit && portraitFactor > 0.3 ? 1.05 : 1.85;
       _camTargetPos.set(
         this.sim.x + Math.sin(this.orbitYaw) * rHoriz,
         Math.max(1.1, yOff),
         this.sim.z + Math.cos(this.orbitYaw) * rHoriz,
       );
-      _camLookTarget.set(this.sim.x + lookShiftX, 1.85, this.sim.z);
+      _camLookTarget.set(this.sim.x + lookShiftX, lookY, this.sim.z);
     } else if (activeCam === 'satellite') {
-      targetFov = 46;
+      targetFov = 46 + portraitFactor * 10;
       const rHoriz = Math.cos(this.satPitch) * this.satDist;
       const yOff = Math.sin(this.satPitch) * this.satDist;
       _camTargetPos.set(
@@ -2577,7 +2648,7 @@ export class BeachSceneController {
       );
       _camLookTarget.set(this.sim.x * 0.35, 0, this.sim.z * 0.35);
     } else if (activeCam === 'pieton') {
-      targetFov = 64;
+      targetFov = 64 + portraitFactor * 10;
       const px = this.sim.pedestrian.x;
       const pz = this.sim.pedestrian.z;
       const pyaw = this.sim.pedestrian.yawRad;
@@ -2588,7 +2659,7 @@ export class BeachSceneController {
         pz - Math.cos(pyaw) * 16,
       );
     } else {
-      targetFov = 46;
+      targetFov = 46 + portraitFactor * 14;
       const h = this.forceMapView ? 175 : this.topHeightM;
       const cx = this.forceMapView ? 6 : this.sim.x;
       const cz = this.forceMapView ? this.sim.z * 0.25 : this.sim.z;
@@ -3161,6 +3232,14 @@ export class BeachSceneController {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
+    for (const id of this.resizeTimers) {
+      window.clearTimeout(id);
+    }
+    this.resizeTimers = [];
+    window.removeEventListener('resize', this.handleViewportShift);
+    window.removeEventListener('orientationchange', this.handleViewportShift);
+    window.screen?.orientation?.removeEventListener?.('change', this.handleViewportShift);
+    window.visualViewport?.removeEventListener('resize', this.handleViewportShift);
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.handlePointerDown);
     dom.removeEventListener('contextmenu', this.handleContextMenu);

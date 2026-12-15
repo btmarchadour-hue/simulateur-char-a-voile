@@ -35,6 +35,7 @@ import type {
   SimTelemetry,
   SpeedUnit,
 } from '../sim/types';
+import { useViewportLayout } from '../sim/useViewportLayout';
 import { CourseMiniTrack, type MiniTrackRacer } from './CourseMiniTrack';
 import { formatChrono } from './RaceChronoOverlay';
 
@@ -133,6 +134,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   hullColor,
   remoteRacers,
 }) => {
+  const { isShortLandscape, isNarrowPortrait } = useViewportLayout();
   const [menuOpen, setMenuOpen] = useState(false);
   const [zeroFlash, setZeroFlash] = useState(false);
   const [touchSteerVal, setTouchSteerVal] = useState<number | null>(null);
@@ -243,51 +245,81 @@ export const MobileHud: React.FC<MobileHudProps> = ({
     onSheetChange(nextTrim);
   };
 
+  const headerBtnSize = isShortLandscape ? 'min-h-[38px] min-w-[38px]' : 'min-h-[44px] min-w-[44px]';
+  const hideTopHomeOnNarrow =
+    isNarrowPortrait && (usesGyroSteer || spotifyActive || Boolean(multiplayerRoomCode));
+
   return (
     <>
       {/* Ultra-slim Mobile Top Bar (strictly < 12% viewport height, daylight high-contrast, zero blur over WebGL) */}
       <header
-        className="fixed left-2.5 right-2.5 z-20 flex items-center justify-between gap-2 pointer-events-none"
-        style={{ top: 'max(0.5rem, env(safe-area-inset-top))' }}
+        className="fixed z-20 flex items-center justify-between gap-1.5 sm:gap-2 pointer-events-none"
+        style={{
+          top: isShortLandscape
+            ? 'max(0.4rem, env(safe-area-inset-top))'
+            : 'max(0.5rem, env(safe-area-inset-top))',
+          left: 'max(0.625rem, env(safe-area-inset-left))',
+          right: 'max(0.625rem, env(safe-area-inset-right))',
+        }}
       >
         {/* Left: Essential Glanceable Speed + Wind Arrow */}
-        <div className="pointer-events-auto flex items-center gap-3 bg-[#0b121e]/88 border border-white/15 rounded-2xl px-3.5 py-2 text-white">
+        <div
+          className={`pointer-events-auto flex items-center bg-[#0b121e]/88 border border-white/15 rounded-2xl text-white shrink-0 ${
+            isShortLandscape
+              ? 'gap-2 px-2.5 py-1'
+              : isNarrowPortrait
+                ? 'gap-2 px-2.5 py-1.5'
+                : 'gap-3 px-3.5 py-2'
+          }`}
+        >
           <div className="flex items-baseline gap-1">
-            <span className="font-display text-2xl font-bold tabular-nums leading-none">
+            <span
+              className={`font-display font-bold tabular-nums leading-none ${
+                isShortLandscape ? 'text-lg' : isNarrowPortrait ? 'text-xl' : 'text-2xl'
+              }`}
+            >
               {Math.round(speedVal)}
             </span>
-            <span className="text-[11px] font-semibold text-slate-300">{speedLabel}</span>
+            <span className="text-[10px] sm:text-[11px] font-semibold text-slate-300">
+              {speedLabel}
+            </span>
           </div>
 
-          <div className="w-px h-6 bg-white/15" aria-hidden="true" />
+          <div className="w-px h-5 sm:h-6 bg-white/15" aria-hidden="true" />
 
           <div className="flex items-center gap-1.5">
             <span
-              className="w-7 h-7 rounded-full bg-sky-500/25 border border-sky-300/60 flex items-center justify-center shrink-0"
+              className={`${
+                isShortLandscape ? 'w-6 h-6' : 'w-7 h-7'
+              } rounded-full bg-sky-500/25 border border-sky-300/60 flex items-center justify-center shrink-0`}
               title="Sens dans lequel souffle le vent"
             >
               <Navigation
-                className="w-4 h-4 text-sky-200 fill-sky-300/35 transition-transform duration-150"
+                className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-200 fill-sky-300/35 transition-transform duration-150"
                 style={{ transform: `rotate(${windArrowDeg}deg)` }}
                 aria-hidden="true"
               />
             </span>
             <div className="leading-tight">
-              <div className="font-mono-tabular text-xs font-bold text-sky-200">
+              <div className="font-mono-tabular text-[11px] sm:text-xs font-bold text-sky-200 whitespace-nowrap">
                 {Math.round(telemetry.trueWindKts)} nds
               </div>
-              <div className={`text-[10px] font-semibold ${flowColor}`}>{flowLabel}</div>
+              <div className={`text-[10px] font-semibold whitespace-nowrap ${flowColor}`}>
+                {flowLabel}
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Right: Essential 44px+ Thumb Actions (Gyro/Zero, Camera, Home, Menu) */}
-        <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
+        {/* Right: Essential Thumb Actions (Gyro/Zero, Camera, Home, Menu) */}
+        <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 shrink-0">
           {usesGyroSteer && (
             <button
               type="button"
               onClick={gyroStatus === 'active' ? handleQuickZero : onActivateGyro}
-              className={`min-h-[44px] px-2.5 sm:px-3 rounded-2xl border text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap active:scale-95 transition-transform ${
+              className={`${
+                isShortLandscape ? 'min-h-[38px] px-2.5' : 'min-h-[44px] px-2.5 sm:px-3'
+              } rounded-2xl border text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap active:scale-95 transition-transform ${
                 gyroStatus === 'active'
                   ? zeroFlash
                     ? 'bg-emerald-400 border-emerald-300 text-slate-950'
@@ -317,7 +349,9 @@ export const MobileHud: React.FC<MobileHudProps> = ({
             aria-label="Mode Course Multijoueur"
             className={`${
               multiplayerRoomCode ? 'flex' : 'hidden sm:flex'
-            } min-h-[44px] px-2.5 rounded-2xl border text-xs font-bold items-center gap-1 cursor-pointer active:scale-95 transition-transform ${
+            } ${
+              isShortLandscape ? 'min-h-[38px] px-2.5' : 'min-h-[44px] px-2.5'
+            } rounded-2xl border text-xs font-bold items-center gap-1 cursor-pointer active:scale-95 transition-transform ${
               multiplayerRoomCode
                 ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
                 : 'bg-[#0b121e]/88 border-white/15 text-emerald-300'
@@ -335,7 +369,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
               onClick={onOpenSpotify}
               aria-label="Rouvrir le lecteur Spotify"
               title="Lecteur Spotify en cours"
-              className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#1DB954]/22 border border-[#1DB954]/60 text-[#1DB954] flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+              className={`${headerBtnSize} rounded-2xl bg-[#1DB954]/22 border border-[#1DB954]/60 text-[#1DB954] flex items-center justify-center cursor-pointer active:scale-95 transition-transform`}
             >
               <Music className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -345,26 +379,28 @@ export const MobileHud: React.FC<MobileHudProps> = ({
             type="button"
             onClick={onCycleCamera}
             aria-label={`Changer la vue (${cameraMode})`}
-            className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#0b121e]/88 border border-white/15 text-slate-100 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+            className={`${headerBtnSize} rounded-2xl bg-[#0b121e]/88 border border-white/15 text-slate-100 flex items-center justify-center cursor-pointer active:scale-95 transition-transform`}
           >
             <Camera className="w-4 h-4" aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenWelcome}
-            aria-label="Revenir au menu principal"
-            title="Revenir au menu principal"
-            className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#0b121e]/88 border border-white/15 text-sky-200 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
-          >
-            <Home className="w-4 h-4" aria-hidden="true" />
-          </button>
+          {!hideTopHomeOnNarrow && (
+            <button
+              type="button"
+              onClick={onOpenWelcome}
+              aria-label="Revenir au menu principal"
+              title="Revenir au menu principal"
+              className={`${headerBtnSize} rounded-2xl bg-[#0b121e]/88 border border-white/15 text-sky-200 flex items-center justify-center cursor-pointer active:scale-95 transition-transform`}
+            >
+              <Home className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => setMenuOpen(true)}
             aria-label="Ouvrir le menu mobile"
-            className="min-h-[44px] min-w-[44px] rounded-2xl bg-[#0b121e]/88 border border-white/15 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+            className={`${headerBtnSize} rounded-2xl bg-[#0b121e]/88 border border-white/15 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-transform`}
           >
             <Menu className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -373,7 +409,17 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
       {/* Compact Racing Micro-Track Silhouette (top-left below speed chip — Mario Kart / Trackmania style) */}
       {courseMarks.length > 0 && (
-        <div className="fixed top-[66px] left-2.5 z-15 pointer-events-none">
+        <div
+          className={`fixed z-15 pointer-events-none ${
+            isShortLandscape ? 'origin-top-left scale-90' : ''
+          }`}
+          style={{
+            top: isShortLandscape
+              ? 'max(3.2rem, calc(env(safe-area-inset-top) + 2.8rem))'
+              : 'max(4.1rem, calc(env(safe-area-inset-top) + 3.55rem))',
+            left: 'max(0.625rem, env(safe-area-inset-left))',
+          }}
+        >
           <CourseMiniTrack
             courseMarks={courseMarks}
             nextMarkIndex={nextMarkIndex}
@@ -400,7 +446,14 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         const bearingDeg = (Math.atan2(dx, -dz) * 180) / Math.PI;
         const relDeg = ((bearingDeg - telemetry.headingDeg + 540) % 360) - 180;
         return (
-          <div className="fixed top-[66px] left-1/2 -translate-x-1/2 z-10 pointer-events-none">
+          <div
+            className="fixed left-1/2 -translate-x-1/2 z-10 pointer-events-none"
+            style={{
+              top: isShortLandscape
+                ? 'max(3.2rem, calc(env(safe-area-inset-top) + 2.8rem))'
+                : 'max(4.1rem, calc(env(safe-area-inset-top) + 3.55rem))',
+            }}
+          >
             <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#0b121e]/84 border border-amber-400/35 px-2.5 py-1 text-[11px] font-bold text-amber-100 shadow-md">
               <Navigation
                 className="w-3.5 h-3.5 text-amber-300 shrink-0 transition-transform duration-150"
@@ -421,11 +474,14 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
       {/* Instant Capsize Recovery CTA */}
       {telemetry.capsized && (
-        <div className="fixed inset-x-0 top-20 z-20 flex justify-center px-4 pointer-events-none">
+        <div
+          className="fixed inset-x-0 z-20 flex justify-center px-4 pointer-events-none"
+          style={{ top: isShortLandscape ? '3.75rem' : '5rem' }}
+        >
           <button
             type="button"
             onClick={onResetPosition}
-            className="pointer-events-auto min-h-[48px] px-5 rounded-2xl bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
+            className="pointer-events-auto min-h-[46px] px-5 rounded-2xl bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
           >
             <RotateCcw className="w-4 h-4" aria-hidden="true" />
             Redresser le char
@@ -438,7 +494,10 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         (gyroStatus === 'no_sensor' ||
           gyroStatus === 'needs_permission' ||
           gyroStatus === 'denied') && (
-          <div className="fixed top-[106px] left-1/2 -translate-x-1/2 z-20 pointer-events-auto px-3 w-full max-w-xs">
+          <div
+            className="fixed left-1/2 -translate-x-1/2 z-20 pointer-events-auto px-3 w-full max-w-xs"
+            style={{ top: isShortLandscape ? '5.25rem' : '6.6rem' }}
+          >
             <button
               type="button"
               onClick={onActivateGyro}
@@ -455,8 +514,13 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
       {/* Bottom-Left Thumb Zone: Steering Pad (always touch-usable + shows live Gyro tilt!) */}
       <div
-        className="fixed left-3 z-20 pointer-events-auto select-none touch-none"
-        style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+        className="fixed z-20 pointer-events-auto select-none touch-none"
+        style={{
+          left: 'max(0.625rem, env(safe-area-inset-left))',
+          bottom: isShortLandscape
+            ? 'max(0.6rem, env(safe-area-inset-bottom))'
+            : 'max(0.9rem, env(safe-area-inset-bottom))',
+        }}
       >
         <div
           ref={steerTrackRef}
@@ -483,7 +547,13 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           onPointerUp={(e) => releaseSteer(e.pointerId)}
           onPointerCancel={(e) => releaseSteer(e.pointerId)}
           onLostPointerCapture={(e) => releaseSteer(e.pointerId)}
-          className="relative w-[176px] sm:w-[210px] h-[62px] rounded-2xl bg-[#0b121e]/82 border border-white/18 flex items-center justify-between px-3 cursor-ew-resize"
+          className={`relative rounded-2xl bg-[#0b121e]/82 border border-white/18 flex items-center justify-between px-2.5 sm:px-3 cursor-ew-resize ${
+            isShortLandscape
+              ? 'w-[164px] h-[50px]'
+              : isNarrowPortrait
+                ? 'w-[170px] h-[58px]'
+                : 'w-[176px] sm:w-[210px] h-[62px]'
+          }`}
         >
           <ChevronLeft className="w-5 h-5 text-slate-300 shrink-0" aria-hidden="true" />
 
@@ -503,7 +573,9 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
           {/* Live Steering Puck */}
           <div
-            className="absolute top-1/2 w-10 h-10 -mt-5 -ml-5 rounded-xl bg-sky-400 border-2 border-white shadow-lg pointer-events-none transition-transform duration-75"
+            className={`absolute top-1/2 rounded-xl bg-sky-400 border-2 border-white shadow-lg pointer-events-none transition-transform duration-75 ${
+              isShortLandscape ? 'w-9 h-9 -mt-[18px] -ml-[18px]' : 'w-10 h-10 -mt-5 -ml-5'
+            }`}
             style={{
               left: `${50 + Math.max(-1, Math.min(1, displaySteer)) * 38}%`,
             }}
@@ -511,21 +583,28 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         </div>
       </div>
 
-      {/* Bottom-Right Thumb Zone: Sail Sheet Control (Vertical Thumb Pull OR Live Gyro Pitch Gauge) */}
+      {/* Bottom-Right Thumb Zone: Sail Sheet Control (Side-by-side in short landscape to prevent collision with header!) */}
       <div
-        className="fixed right-3 z-20 flex flex-col items-end gap-2 pointer-events-auto select-none touch-none"
-        style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+        className={`fixed z-20 flex items-end gap-2 pointer-events-auto select-none touch-none ${
+          isShortLandscape ? 'flex-row' : 'flex-col'
+        }`}
+        style={{
+          right: 'max(0.625rem, env(safe-area-inset-right))',
+          bottom: isShortLandscape
+            ? 'max(0.6rem, env(safe-area-inset-bottom))'
+            : 'max(0.9rem, env(safe-area-inset-bottom))',
+        }}
       >
         <button
           type="button"
           onClick={onToggleAssistSheet}
-          className={`min-h-[36px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+          className={`min-h-[36px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
             telemetry.assistSheet
               ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
               : 'bg-[#0b121e]/84 border-white/15 text-slate-300'
           }`}
         >
-          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+          <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           {telemetry.assistSheet ? 'Voile auto' : 'Voile man.'}
         </button>
 
@@ -557,9 +636,13 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           onPointerUp={(e) => releaseSheet(e.pointerId)}
           onPointerCancel={(e) => releaseSheet(e.pointerId)}
           onLostPointerCapture={(e) => releaseSheet(e.pointerId)}
-          className={`relative w-[72px] h-[192px] rounded-2xl bg-[#0b121e]/86 border flex flex-col items-center justify-between py-2.5 touch-none cursor-ns-resize ${
-            sheetDragging ? 'border-orange-400/75' : 'border-white/18'
-          }`}
+          className={`relative rounded-2xl bg-[#0b121e]/86 border flex flex-col items-center justify-between py-2 touch-none cursor-ns-resize ${
+            isShortLandscape
+              ? 'w-[66px] h-[138px]'
+              : isNarrowPortrait
+                ? 'w-[70px] h-[170px]'
+                : 'w-[72px] h-[192px] py-2.5'
+          } ${sheetDragging ? 'border-orange-400/75' : 'border-white/18'}`}
         >
           <span className="text-[9px] font-bold text-sky-300 pointer-events-none">Choquer</span>
 
@@ -583,9 +666,11 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
           {/* Tactile Sheet Handle */}
           <div
-            className={`absolute left-1/2 -ml-6 w-12 h-8 -mt-4 rounded-xl bg-orange-500 border-2 border-white shadow-lg flex items-center justify-center pointer-events-none ${
-              sheetDragging ? 'scale-105' : 'transition-[top] duration-75'
-            }`}
+            className={`absolute left-1/2 rounded-xl bg-orange-500 border-2 border-white shadow-lg flex items-center justify-center pointer-events-none ${
+              isShortLandscape
+                ? 'w-12 h-7 -ml-6 -mt-[14px]'
+                : 'w-12 h-8 -ml-6 -mt-4'
+            } ${sheetDragging ? 'scale-105' : 'transition-[top] duration-75'}`}
             style={{
               top: `${14 + displaySheetTrim * 72}%`,
             }}
@@ -596,7 +681,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           </div>
         </div>
 
-        {usesGyroSheet && gyroStatus === 'active' && !telemetry.assistSheet && (
+        {!isShortLandscape && usesGyroSheet && gyroStatus === 'active' && !telemetry.assistSheet && (
           <span className="text-[10px] font-semibold text-slate-200 bg-[#0b121e]/85 px-2 py-0.5 rounded-lg border border-white/10">
             Lever tél. = border
           </span>
@@ -605,14 +690,23 @@ export const MobileHud: React.FC<MobileHudProps> = ({
 
       {/* Clean Mobile Quick Settings Bottom Sheet (NO backdrop-blur over WebGL) */}
       {menuOpen && (
-        <div className="fixed inset-0 z-30 bg-slate-950/65 flex items-end sm:items-center justify-center p-0 sm:p-4 pointer-events-auto">
+        <div
+          className="fixed inset-0 z-30 bg-slate-950/65 flex items-end sm:items-center justify-center p-0 sm:p-4 pointer-events-auto"
+          style={{
+            paddingLeft: 'env(safe-area-inset-left)',
+            paddingRight: 'env(safe-area-inset-right)',
+          }}
+        >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Menu Version Mobile"
-            className="w-full max-w-md bg-[#0b121e] border-t sm:border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 text-slate-100 max-h-[85vh] overflow-y-auto"
+            className="w-full max-w-md bg-[#0b121e] border-t sm:border border-white/15 rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 text-slate-100 max-h-[88dvh] overflow-y-auto"
+            style={{
+              paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))',
+            }}
           >
-            <div className="w-10 h-1.5 bg-slate-700 rounded-full mx-auto mb-4 sm:hidden" />
+            <div className="w-10 h-1.5 bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
 
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
               <div>

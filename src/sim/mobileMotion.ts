@@ -127,6 +127,7 @@ export class MobileGyroController {
   private neutralSteerDeg = 0;
   private neutralPitchDeg = 42;
   private needsAutoCalibrate = true;
+  private recalibrateReadyAtMs = 0;
   private smoothSteer = 0;
   private smoothSheet = 0.5;
   private lastRawSteerDeg = 0;
@@ -254,6 +255,7 @@ export class MobileGyroController {
     this.neutralSteerDeg = this.lastRawSteerDeg;
     this.neutralPitchDeg = this.lastRawPitchDeg;
     this.needsAutoCalibrate = false;
+    this.recalibrateReadyAtMs = 0;
     this.smoothSteer = 0;
     this.onReading?.(this.getReading());
   }
@@ -291,6 +293,8 @@ export class MobileGyroController {
   private handleScreenRotate = (): void => {
     this.lastScreenAngle = getScreenAngle();
     this.needsAutoCalibrate = true;
+    // Wait briefly so the user finishes rotating their hands before locking the new neutral angle
+    this.recalibrateReadyAtMs = performance.now() + 380;
     this.smoothSteer = 0;
   };
 
@@ -304,6 +308,8 @@ export class MobileGyroController {
     if (angle !== this.lastScreenAngle) {
       this.lastScreenAngle = angle;
       this.needsAutoCalibrate = true;
+      this.recalibrateReadyAtMs = performance.now() + 380;
+      this.smoothSteer = 0;
     }
 
     // Exact V1 screen-relative axis mapping: turn phone right -> +, lift toward pilot -> border +
@@ -333,9 +339,22 @@ export class MobileGyroController {
     this.signalCount++;
 
     if (this.needsAutoCalibrate) {
+      if (performance.now() < this.recalibrateReadyAtMs) {
+        this.smoothSteer = 0;
+        this.onReading?.({
+          steer: 0,
+          sheetTrim: this.smoothSheet,
+          rawSteerDeg: steerDeg,
+          rawPitchDeg: pitchDeg,
+          screenAngle: angle,
+          hasSignal: true,
+        });
+        return;
+      }
       this.neutralSteerDeg = steerDeg;
       this.neutralPitchDeg = pitchDeg;
       this.needsAutoCalibrate = false;
+      this.recalibrateReadyAtMs = 0;
     }
 
     // Steering: V1 feel (±28° from neutral = full steer, calm 2.5° deadzone in Normal)
