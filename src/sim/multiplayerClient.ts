@@ -10,7 +10,9 @@ import {
   type RaceRoomEventKind,
   type RaceRoomSnapshot,
   type ServerToClientMessage,
+  computeGridStartPose,
   generateRoomCode,
+  getMultiplayerGridOrigin,
   sanitizePilotName,
   sanitizeRoomCode,
 } from './multiplayerTypes';
@@ -413,7 +415,16 @@ export class MultiplayerRaceClient {
     profile: MultiplayerProfile,
     isHost: boolean,
     gridSlot: number,
+    courseMode: MultiplayerRoomSettings['courseMode'],
   ): RacePlayerState {
+    const origin = getMultiplayerGridOrigin(courseMode);
+    const pose = computeGridStartPose(
+      origin.startX,
+      origin.startZ,
+      origin.nextX,
+      origin.nextZ,
+      gridSlot,
+    );
     return {
       id,
       connected: true,
@@ -425,17 +436,17 @@ export class MultiplayerRaceClient {
       sailSizeId: profile.sailSizeId || '4.5',
       isHost,
       gridSlot,
-      x: 0,
-      z: 0,
+      x: pose.x,
+      z: pose.z,
       vx: 0,
       vz: 0,
-      headingRad: 0,
+      headingRad: pose.headingRad,
       heelRad: 0,
       boomAngleRad: 0,
       steerRad: 0,
       speedKmh: 0,
-      sheetTrim: 0.5,
-      luffing: false,
+      sheetTrim: 0.2,
+      luffing: true,
       currentLap: 1,
       nextMarkIndex: 1,
       progressScore: 0,
@@ -529,7 +540,13 @@ export class MultiplayerRaceClient {
       const joinedName = sanitizePilotName(msg.profile.name);
       if (!existing) {
         this.snapshot.players.push(
-          this.makeDefaultPlayer(senderId, msg.profile, false, this.snapshot.players.length),
+          this.makeDefaultPlayer(
+            senderId,
+            msg.profile,
+            false,
+            this.snapshot.players.length,
+            this.snapshot.settings.courseMode,
+          ),
         );
         this.p2pSetEvent('joined', joinedName);
       }
@@ -660,7 +677,7 @@ export class MultiplayerRaceClient {
           window.clearTimeout(timeout);
         }
         this.localPlayerId = id;
-        const hostPlayer = this.makeDefaultPlayer(id, profile, true, 0);
+        const hostPlayer = this.makeDefaultPlayer(id, profile, true, 0, settings.courseMode);
         const waitDurationSec =
           typeof settings.waitDurationSec === 'number' ? settings.waitDurationSec : 60;
         this.snapshot = {

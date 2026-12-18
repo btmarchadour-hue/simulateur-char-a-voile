@@ -1,5 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Clock, Crown, Flag, Play, RotateCcw, Trophy, Users } from 'lucide-react';
+import {
+  Bell,
+  Check,
+  Clock,
+  Copy,
+  Crown,
+  Flag,
+  LocateFixed,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  Share2,
+  SlidersHorizontal,
+  Trophy,
+  Users,
+} from 'lucide-react';
 import type { AppUiMode } from '../sim/mobileMotion';
 import {
   type RaceRoomSnapshot,
@@ -14,6 +30,9 @@ interface MultiplayerHudProps {
   syncedNowMs: () => number;
   onOpenLobby: () => void;
   onStartRace: () => void;
+  onExtendWaitTimer: (extraSec?: number) => void;
+  onSetWaitTimer: (waitSec: number | null) => void;
+  onAlignOnGrid: () => void;
   onLeaveRoom: () => void;
 }
 
@@ -39,12 +58,17 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
   syncedNowMs,
   onOpenLobby,
   onStartRace,
+  onExtendWaitTimer,
+  onSetWaitTimer,
+  onAlignOnGrid,
   onLeaveRoom,
 }) => {
   const { isShortLandscape } = useViewportLayout();
   const [countdownRem, setCountdownRem] = useState<number>(0);
   const [waitRemSec, setWaitRemSec] = useState<number>(0);
   const [showGoBanner, setShowGoBanner] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const [toastAlert, setToastAlert] = useState<{ title: string; subtitle?: string } | null>(null);
   const lastSeenEventIdRef = useRef<number>(0);
   const toastTimerRef = useRef<number>(0);
@@ -104,8 +128,8 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
       nextToast = {
         title: `Vous êtes maintenant ${ev.playerCount} ${
           ev.playerCount > 1 ? 'pilotes' : 'pilote'
-        } !`,
-        subtitle: ev.actorName ? `${ev.actorName} vient de rejoindre le salon` : undefined,
+        } sur la plage !`,
+        subtitle: ev.actorName ? `${ev.actorName} vient d’arriver sur la grille` : undefined,
       };
     } else if (ev.kind === 'left') {
       nextToast = {
@@ -117,7 +141,7 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
     } else if (ev.kind === 'wait_extended') {
       nextToast = {
         title: 'Temps d’attente prolongé',
-        subtitle: `${ev.playerCount} ${ev.playerCount > 1 ? 'pilotes connectés' : 'pilote connecté'}`,
+        subtitle: `${ev.playerCount} ${ev.playerCount > 1 ? 'pilotes sur la plage' : 'pilote sur la plage'}`,
       };
     } else if (ev.kind === 'waiting_more') {
       nextToast = {
@@ -137,23 +161,231 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
     return () => window.clearTimeout(toastTimerRef.current);
   }, []);
 
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(room.code);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleShareInvite = async () => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('course', room.code);
+    const shareUrl = url.toString();
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `Course Char à Voile · Salon ${room.code}`,
+          text: `Rejoins-moi sur la plage pour la course ! Code : ${room.code}`,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch {
+      // Fall back to clipboard copy
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
   const standings = sortRaceStandings(room.players);
   const localRankIdx = standings.findIndex((p) => p.id === localPlayerId);
   const localPlayer = localRankIdx >= 0 ? standings[localRankIdx] : null;
+  const hostPlayer = room.players.find((p) => p.id === room.hostId);
   const isHost = Boolean(localPlayerId && room.hostId === localPlayerId);
+  const localGridNumber = (localPlayer?.gridSlot ?? 0) + 1;
+  const playerCount = room.players.length;
   const showPodium =
     room.phase === 'finished' || (room.phase === 'running' && Boolean(localPlayer?.finished));
 
+  const showSideStandingsCard = uiMode === 'pc' || room.phase !== 'lobby';
+
   return (
     <>
-      {/* Live Player-Count Notification Toast ("Vous êtes maintenant 3 pilotes !") */}
+      {/* On-Beach Staging & Starting Grid Dock (visible while waiting on the beach in lobby phase) */}
+      {room.phase === 'lobby' && (
+        <div
+          className="fixed inset-x-0 z-20 flex justify-center pointer-events-none px-2.5"
+          style={{
+            top:
+              uiMode === 'mobile'
+                ? isShortLandscape
+                  ? 'max(3.15rem, calc(env(safe-area-inset-top) + 2.75rem))'
+                  : 'max(4.15rem, calc(env(safe-area-inset-top) + 3.6rem))'
+                : '4.1rem',
+          }}
+        >
+          <div className="pointer-events-auto w-full max-w-xl rounded-2xl bg-[#0b121e]/92 border border-emerald-400/35 shadow-2xl px-3 py-2 text-white">
+            {/* Top row: Code + Invite + Pilot count & Grid Slot + Timer + Quick Grid / Settings */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCode()}
+                  title="Copier le code du salon"
+                  className="h-7 px-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 font-mono text-xs font-black tracking-[0.16em] text-sky-200 flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {room.code}
+                  {copiedCode ? (
+                    <Check className="w-3 h-3 text-emerald-300" />
+                  ) : (
+                    <Copy className="w-3 h-3 text-sky-300/80" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleShareInvite()}
+                  className="h-7 px-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-[11px] font-bold text-slate-100 flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedInvite ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-300" />
+                      Copié
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3 h-3 text-sky-300" />
+                      Inviter
+                    </>
+                  )}
+                </button>
+
+                <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-extrabold text-emerald-300 truncate">
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  {playerCount} {playerCount > 1 ? 'pilotes' : 'pilote'} · Place #{localGridNumber}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {room.waitEndsAtMs && waitRemSec > 0 && (
+                  <span className="h-7 px-2 rounded-lg bg-amber-400/15 border border-amber-400/40 font-mono text-xs font-extrabold text-amber-300 flex items-center gap-1">
+                    <Clock className="w-3 h-3" />
+                    {formatWaitClock(waitRemSec)}
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onAlignOnGrid}
+                  title="Me replacer dans ma case de la grille de départ"
+                  className="h-7 px-2 rounded-lg bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/40 text-[11px] font-bold text-emerald-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <LocateFixed className="w-3 h-3 shrink-0" />
+                  {isShortLandscape ? `#${localGridNumber}` : `Ma grille #${localGridNumber}`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenLobby}
+                  aria-label="Réglages du salon"
+                  title="Réglages du salon"
+                  className="h-7 w-7 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 flex items-center justify-center text-slate-200 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Second row: Host manual launch & wait timer controls OR Guest beach-warmup status */}
+            {!isShortLandscape && (
+              <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+                {isHost ? (
+                  <>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                      {room.waitEndsAtMs && waitRemSec > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onExtendWaitTimer(30)}
+                            className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-sky-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            30 s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSetWaitTimer(null)}
+                            className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pause className="w-3 h-3" />
+                            Manuel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSetWaitTimer(60)}
+                          className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-sky-200 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Clock className="w-3 h-3" />
+                          Attendre 60 s
+                        </button>
+                      )}
+                      <span className="hidden sm:inline text-slate-400">
+                        Échauffement libre sur la plage
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={onStartRace}
+                      className="h-8 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow transition active:scale-[0.98] cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                      Lancer le départ ({playerCount})
+                    </button>
+                  </>
+                ) : (
+                  <div className="w-full flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                    <span className="truncate">
+                      {room.waitEndsAtMs && waitRemSec > 0
+                        ? `Échauffe-toi sur la plage · Départ auto dans ${formatWaitClock(waitRemSec)} (ou manuel par ${hostPlayer?.name ?? "l'organisateur"})`
+                        : `Échauffe-toi sur la plage · ${hostPlayer?.name ?? "L'organisateur"} lance le départ quand tout le monde est là`}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Compact host launch button on short phone landscape */}
+            {isShortLandscape && isHost && (
+              <div className="mt-1.5 pt-1.5 border-t border-white/10 flex items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-300 truncate">
+                  Attente sur la plage · Échauffement libre
+                </span>
+                <button
+                  type="button"
+                  onClick={onStartRace}
+                  className="h-7 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Play className="w-3 h-3 fill-current shrink-0" />
+                  Lancer ({playerCount})
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Live Player-Count Notification Toast ("Vous êtes maintenant 3 pilotes sur la plage !") */}
       {toastAlert && room.phase === 'lobby' && (
         <div
           className="fixed inset-x-0 z-30 flex justify-center pointer-events-none px-4"
           style={{
             top: isShortLandscape
-              ? 'max(3.25rem, calc(env(safe-area-inset-top) + 2.85rem))'
-              : 'max(4.5rem, calc(env(safe-area-inset-top) + 3.9rem))',
+              ? 'max(7.6rem, calc(env(safe-area-inset-top) + 7.2rem))'
+              : uiMode === 'mobile'
+                ? 'max(10.6rem, calc(env(safe-area-inset-top) + 10rem))'
+                : '9.8rem',
           }}
         >
           <div className="rounded-2xl bg-[#0b121e]/95 border border-emerald-400/50 px-4 py-2.5 shadow-2xl flex items-center gap-2.5 max-w-sm">
@@ -179,22 +411,15 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
         <div className="fixed inset-x-0 top-1/4 z-30 flex flex-col items-center pointer-events-none px-4">
           <div className="rounded-2xl bg-[#0b121e]/92 border border-emerald-400/40 px-7 py-4 text-center shadow-2xl">
             <div className="text-[11px] font-bold uppercase tracking-widest text-emerald-300">
-              Départ groupé · Salon {room.code}
+              Grille de départ · Place #{localGridNumber} · Salon {room.code}
             </div>
             <div className="text-6xl font-black font-mono tabular-nums text-white leading-none my-1">
               {Math.max(1, Math.ceil(countdownRem))}
             </div>
             <div className="text-xs font-medium text-slate-300">
               Vous êtes {room.players.length}{' '}
-              {room.players.length > 1 ? 'pilotes' : 'pilote'} sur la ligne ·{' '}
-              {room.settings.courseMode === 'test_2'
-                ? 'Test 2 bouées'
-                : room.settings.courseMode === 'test_3'
-                  ? 'Test 3 bouées'
-                  : room.settings.courseMode === 'triangle'
-                    ? 'Triangle'
-                    : 'Banane'}{' '}
-              · {room.settings.laps} {room.settings.laps > 1 ? 'tours' : 'tour'}
+              {room.players.length > 1 ? 'pilotes' : 'pilote'} alignés · Surveille les feux du
+              portique !
             </div>
           </div>
         </div>
@@ -209,94 +434,90 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
         </div>
       )}
 
-      {/* Compact Live Standings + Waiting Countdown + Host Quick Launch Overlay */}
-      <div
-        className={`fixed z-20 pointer-events-auto ${
-          uiMode === 'mobile' ? 'w-44' : 'w-60'
-        }`}
-        style={
-          uiMode === 'mobile'
-            ? {
-                top: isShortLandscape
-                  ? 'max(3.2rem, calc(env(safe-area-inset-top) + 2.8rem))'
-                  : 'max(4.1rem, calc(env(safe-area-inset-top) + 3.55rem))',
-                right: 'max(0.625rem, env(safe-area-inset-right))',
-              }
-            : {
-                top: '5rem',
-                left: '0.875rem',
-              }
-        }
-      >
-        <div className="rounded-xl bg-[#0b121e]/90 border border-white/15 shadow-lg overflow-hidden">
-          <button
-            type="button"
-            onClick={onOpenLobby}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 bg-emerald-500/15 border-b border-white/10 hover:bg-emerald-500/20 transition cursor-pointer"
-          >
-            <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-300 tracking-wide">
-              <Users className="w-3.5 h-3.5" />
-              {room.code} · {room.players.length}
-            </span>
-            <span className="text-[11px] font-mono font-bold text-white">
-              {room.phase === 'lobby' && room.waitEndsAtMs && waitRemSec > 0 ? (
-                <span className="inline-flex items-center gap-1 text-amber-300">
-                  <Clock className="w-3 h-3" />
-                  {formatWaitClock(waitRemSec)}
-                </span>
-              ) : localRankIdx >= 0 ? (
-                `#${localRankIdx + 1}/${standings.length}`
-              ) : (
-                'Salon'
-              )}
-            </span>
-          </button>
-
-          <div className="p-1.5 space-y-1">
-            {standings.slice(0, uiMode === 'mobile' ? (isShortLandscape ? 3 : 4) : 6).map((p, idx) => {
-              const isMe = p.id === localPlayerId;
-              return (
-                <div
-                  key={p.id}
-                  className={`flex items-center justify-between px-2 py-1 rounded-lg text-[11px] ${
-                    isMe ? 'bg-sky-500/20 text-white font-bold' : 'text-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="w-4 font-mono text-[10px] text-slate-400">
-                      {idx + 1}.
-                    </span>
-                    <span
-                      className="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0"
-                      style={{ backgroundColor: p.hullColor }}
-                    />
-                    <span className="truncate">{p.name}</span>
-                  </div>
-                  <span className="font-mono text-[10px] text-slate-300 shrink-0 ml-1">
-                    {p.finished
-                      ? formatRaceTime(p.finishTimeSec)
-                      : room.phase === 'running'
-                        ? `T${p.currentLap}/${room.settings.laps}`
-                        : `${Math.round(p.speedKmh)} km/h`}
+      {/* Compact Live Standings / Grid Roster Overlay (always on PC; on Mobile shown during race/countdown) */}
+      {showSideStandingsCard && (
+        <div
+          className={`fixed z-20 pointer-events-auto ${
+            uiMode === 'mobile' ? 'w-44' : 'w-60'
+          }`}
+          style={
+            uiMode === 'mobile'
+              ? {
+                  top: isShortLandscape
+                    ? 'max(3.2rem, calc(env(safe-area-inset-top) + 2.8rem))'
+                    : 'max(4.1rem, calc(env(safe-area-inset-top) + 3.55rem))',
+                  right: 'max(0.625rem, env(safe-area-inset-right))',
+                }
+              : {
+                  top: '5rem',
+                  left: '0.875rem',
+                }
+          }
+        >
+          <div className="rounded-xl bg-[#0b121e]/90 border border-white/15 shadow-lg overflow-hidden">
+            <button
+              type="button"
+              onClick={onOpenLobby}
+              className="w-full flex items-center justify-between px-2.5 py-1.5 bg-emerald-500/15 border-b border-white/10 hover:bg-emerald-500/20 transition cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-300 tracking-wide">
+                <Users className="w-3.5 h-3.5" />
+                {room.phase === 'lobby' ? `Grille · ${room.code}` : `${room.code} · ${playerCount}`}
+              </span>
+              <span className="text-[11px] font-mono font-bold text-white">
+                {room.phase === 'lobby' && room.waitEndsAtMs && waitRemSec > 0 ? (
+                  <span className="inline-flex items-center gap-1 text-amber-300">
+                    <Clock className="w-3 h-3" />
+                    {formatWaitClock(waitRemSec)}
                   </span>
-                </div>
-              );
-            })}
+                ) : localRankIdx >= 0 ? (
+                  room.phase === 'lobby'
+                    ? `P${localGridNumber}`
+                    : `#${localRankIdx + 1}/${standings.length}`
+                ) : (
+                  'Salon'
+                )}
+              </span>
+            </button>
 
-            {/* Direct Host Manual Start Button when warming up in lobby */}
-            {room.phase === 'lobby' && isHost && (
-              <button
-                type="button"
-                onClick={onStartRace}
-                className="w-full mt-1 py-1.5 px-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-[11px] flex items-center justify-center gap-1 transition active:scale-[0.98] cursor-pointer"
-              >
-                <Play className="w-3 h-3 fill-current shrink-0" />
-                Lancer ({room.players.length})
-              </button>
-            )}
+            <div className="p-1.5 space-y-1">
+              {(room.phase === 'lobby' ? room.players : standings)
+                .slice(0, uiMode === 'mobile' ? (isShortLandscape ? 3 : 4) : 6)
+                .map((p, idx) => {
+                  const isMe = p.id === localPlayerId;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`flex items-center justify-between px-2 py-1 rounded-lg text-[11px] ${
+                        isMe ? 'bg-sky-500/20 text-white font-bold' : 'text-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-5 font-mono text-[10px] text-slate-400">
+                          {room.phase === 'lobby' ? `P${p.gridSlot + 1}` : `${idx + 1}.`}
+                        </span>
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0"
+                          style={{ backgroundColor: p.hullColor }}
+                        />
+                        <span className="truncate">{p.name}</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-300 shrink-0 ml-1">
+                        {p.finished
+                          ? formatRaceTime(p.finishTimeSec)
+                          : room.phase === 'running'
+                            ? `T${p.currentLap}/${room.settings.laps}`
+                            : p.speedKmh < 2
+                              ? 'Grille'
+                              : `${Math.round(p.speedKmh)} km/h`}
+                      </span>
+                    </div>
+                  );
+                })}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Finish / Podium Modal */}
       {showPodium && (
@@ -406,7 +627,7 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
                   className="flex-1 h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  Revanche (5s)
+                  Revanche sur la grille (5s)
                 </button>
               ) : (
                 <button

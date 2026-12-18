@@ -468,6 +468,8 @@ export function App(): React.ReactElement {
   const mpRoomRef = useRef<RaceRoomSnapshot | null>(null);
   const mpLocalIdRef = useRef<string | null>(null);
   const lastMpPhaseRef = useRef<string>('idle');
+  const lastMpRoomCodeRef = useRef<string | null>(null);
+  const lastMpCourseRef = useRef<string | null>(null);
   const lastMpCountdownEndRef = useRef<number | null>(null);
   const lastMpSettingsSigRef = useRef<string>('');
   const lastStandingsRefreshRef = useRef<number>(0);
@@ -2613,7 +2615,10 @@ export function App(): React.ReactElement {
 
         if (!snapshot) {
           sceneRef.current?.syncRemoteRacers([], null);
+          sceneRef.current?.syncStartGrid(null);
           lastMpPhaseRef.current = 'idle';
+          lastMpRoomCodeRef.current = null;
+          lastMpCourseRef.current = null;
           lastMpCountdownEndRef.current = null;
           lastMpSettingsSigRef.current = '';
           return;
@@ -2627,6 +2632,11 @@ export function App(): React.ReactElement {
 
         // Synchronize beach, course, laps, sand & wind across ALL players in the salon
         const s = snapshot.settings;
+        const marks = getMarksForCourseMode(s.courseMode);
+        const startMark = marks[0] ?? { x: 0, z: 95 };
+        const nextMark = marks[1] ?? { x: 6, z: -135 };
+        const me = snapshot.players.find((p) => p.id === localId);
+
         const sig = `${s.spotId}|${s.courseMode}|${s.laps}|${Math.round(s.windKts)}|${Math.round(s.windDirDeg)}|${s.sandType}`;
         if (sig !== lastMpSettingsSigRef.current) {
           lastMpSettingsSigRef.current = sig;
@@ -2641,8 +2651,64 @@ export function App(): React.ReactElement {
             sim.wind.speedKts = s.windKts;
             sim.wind.fromDeg = s.windDirDeg;
             sim.setSandType(s.sandType);
-            const marks = getMarksForCourseMode(s.courseMode);
             sceneRef.current?.syncCourseMarks(marks, 1);
+          }
+        }
+
+        // Always keep the 3D beach starting grid & overhead gantry synced with live roster & phase
+        sceneRef.current?.syncStartGrid({
+          roomCode: snapshot.code,
+          startX: startMark.x,
+          startZ: startMark.z,
+          nextX: nextMark.x,
+          nextZ: nextMark.z,
+          slotCount: snapshot.players.length,
+          localSlot: me ? me.gridSlot : null,
+          occupants: snapshot.players.map((p) => ({
+            slot: p.gridSlot,
+            hullColor: p.hullColor,
+            name: p.name,
+          })),
+          phase: snapshot.phase,
+        });
+
+        const isFirstJoin = snapshot.code !== lastMpRoomCodeRef.current;
+        const courseChangedInLobby =
+          snapshot.phase === 'lobby' &&
+          lastMpCourseRef.current !== null &&
+          lastMpCourseRef.current !== s.courseMode;
+        const returnedToLobby =
+          snapshot.phase === 'lobby' &&
+          lastMpPhaseRef.current !== 'lobby' &&
+          !isFirstJoin;
+
+        // Drop players directly onto their painted starting grid box on the beach when joining/staging!
+        if (
+          snapshot.phase === 'lobby' &&
+          (isFirstJoin || courseChangedInLobby || returnedToLobby)
+        ) {
+          const sim = simRef.current;
+          const gridPose = computeGridStartPose(
+            startMark.x,
+            startMark.z,
+            nextMark.x,
+            nextMark.z,
+            me?.gridSlot ?? 0,
+          );
+          if (sim) {
+            sim.stopRace();
+            sim.paused = false;
+            sim.brakingToWind = false;
+            sim.resetPosition(gridPose.x, gridPose.z, gridPose.headingRad, false);
+            sim.input.sheetTrim = 0.12;
+          }
+          lastMpCountdownEndRef.current = null;
+          if (isFirstJoin) {
+            setShowWelcome(false);
+            setRaceLobbyOpen(false);
+            setActivePanel('play');
+            setCameraMode('haute');
+            wakeLockRef.current?.setWanted(true, 150);
           }
         }
 
@@ -2655,10 +2721,6 @@ export function App(): React.ReactElement {
         if (isNewCountdown) {
           lastMpCountdownEndRef.current = snapshot.countdownEndsAtMs;
           const sim = simRef.current;
-          const me = snapshot.players.find((p) => p.id === localId);
-          const marks = getMarksForCourseMode(s.courseMode);
-          const startMark = marks[0] ?? { x: 0, z: 120 };
-          const nextMark = marks[1] ?? { x: 0, z: -120 };
           const gridPose = computeGridStartPose(
             startMark.x,
             startMark.z,
@@ -2689,11 +2751,10 @@ export function App(): React.ReactElement {
           if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
             handleActivateGyro();
           }
-        } else if (snapshot.phase === 'lobby' && lastMpPhaseRef.current !== 'lobby') {
-          lastMpCountdownEndRef.current = null;
-          simRef.current?.stopRace();
         }
 
+        lastMpRoomCodeRef.current = snapshot.code;
+        lastMpCourseRef.current = s.courseMode;
         lastMpPhaseRef.current = snapshot.phase;
       },
     });
@@ -2708,6 +2769,7 @@ export function App(): React.ReactElement {
     const client = mpClientRef.current;
     const sim = simRef.current;
     if (!client) return;
+    ensureAudioReadyOnGesture();
     const activeW = weatherMap[activeSpotId];
     const roomSettings: MultiplayerRoomSettings = {
       spotId: activeSpotId,
@@ -2724,28 +2786,53 @@ export function App(): React.ReactElement {
     void client.createRoom(buildLocalMultiplayerProfile(), roomSettings).catch(() => {
       // Error surfaced cleanly via onStatusChange
     });
-  }, [activeSpotId, buildLocalMultiplayerProfile, chronoLaps, courseMode, sandType, weatherMap]);
+  }, [
+    activeSpotId,
+    buildLocalMultiplayerProfile,
+    chronoLaps,
+    courseMode,
+    ensureAudioReadyOnGesture,
+    sandType,
+    weatherMap,
+  ]);
 
   const handleJoinMultiplayerRoom = useCallback(
     (code: string) => {
       const client = mpClientRef.current;
       if (!client) return;
+      ensureAudioReadyOnGesture();
       void client.joinRoom(code, buildLocalMultiplayerProfile()).catch(() => {
         // Error surfaced cleanly via onStatusChange
       });
     },
-    [buildLocalMultiplayerProfile],
+    [buildLocalMultiplayerProfile, ensureAudioReadyOnGesture],
   );
+
+  const handleAlignOnStartGrid = useCallback(() => {
+    const room = mpRoomRef.current;
+    const sim = simRef.current;
+    if (!room || !sim) return;
+    const me = room.players.find((p) => p.id === mpLocalIdRef.current);
+    const marks = getMarksForCourseMode(room.settings.courseMode);
+    const startMark = marks[0] ?? { x: 0, z: 95 };
+    const nextMark = marks[1] ?? { x: 6, z: -135 };
+    const gridPose = computeGridStartPose(
+      startMark.x,
+      startMark.z,
+      nextMark.x,
+      nextMark.z,
+      me?.gridSlot ?? 0,
+    );
+    sim.paused = false;
+    sim.brakingToWind = false;
+    sim.resetPosition(gridPose.x, gridPose.z, gridPose.headingRad, false);
+    sim.input.sheetTrim = 0.12;
+  }, []);
 
   const handleCloseRaceLobbyAndDrive = useCallback(() => {
     setRaceLobbyOpen(false);
     if (mpRoomRef.current && showWelcomeRef.current) {
-      const sim = simRef.current;
-      if (sim) {
-        sim.paused = false;
-        sim.assistSheet = assistSheet;
-        sim.resetForCurrentWind(true);
-      }
+      handleAlignOnStartGrid();
       if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
         handleActivateGyro();
       } else {
@@ -2753,9 +2840,9 @@ export function App(): React.ReactElement {
       }
       setShowWelcome(false);
       setActivePanel('play');
-      setCameraMode(startCamera);
+      setCameraMode('haute');
     }
-  }, [assistSheet, handleActivateGyro, startCamera]);
+  }, [handleActivateGyro, handleAlignOnStartGrid]);
 
   const activeSpot = SPOT_BY_ID[activeSpotId];
   const activeWeather = weatherMap[activeSpotId];
@@ -3261,7 +3348,7 @@ export function App(): React.ReactElement {
               />
             )}
 
-          {/* Live Multiplayer Standings, Synchronized Countdown & Podium (PC + Mobile) */}
+          {/* Live Multiplayer Standings, Beach Staging Grid Bar, Synchronized Countdown & Podium (PC + Mobile) */}
           {mpRoom && activePanel === 'play' && (
             <MultiplayerHud
               uiMode={uiMode === 'mobile' ? 'mobile' : 'pc'}
@@ -3270,6 +3357,9 @@ export function App(): React.ReactElement {
               syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
               onOpenLobby={() => setRaceLobbyOpen(true)}
               onStartRace={() => mpClientRef.current?.startRace(5)}
+              onExtendWaitTimer={(extraSec) => mpClientRef.current?.extendWaitTimer(extraSec)}
+              onSetWaitTimer={(waitSec) => mpClientRef.current?.setWaitTimer(waitSec)}
+              onAlignOnGrid={handleAlignOnStartGrid}
               onLeaveRoom={() => {
                 mpClientRef.current?.leaveRoom();
                 simRef.current?.stopRace();

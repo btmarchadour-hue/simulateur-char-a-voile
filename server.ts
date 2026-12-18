@@ -33,7 +33,9 @@ import type {
   ServerToClientMessage,
 } from './src/sim/multiplayerTypes.ts';
 import {
+  computeGridStartPose,
   generateRoomCode,
+  getMultiplayerGridOrigin,
   sanitizePilotName,
   sanitizeRoomCode,
 } from './src/sim/multiplayerTypes.ts';
@@ -147,7 +149,21 @@ function startRoomCountdown(room: ServerRoom, countdownSec = 5, manualByHostName
   room.countdownEndsAtMs = now + sec * 1000;
   room.raceStartedAtMs = null;
 
+  const gridOrigin = getMultiplayerGridOrigin(room.settings.courseMode);
   for (const p of room.players.values()) {
+    const pose = computeGridStartPose(
+      gridOrigin.startX,
+      gridOrigin.startZ,
+      gridOrigin.nextX,
+      gridOrigin.nextZ,
+      p.gridSlot,
+    );
+    p.x = pose.x;
+    p.z = pose.z;
+    p.vx = 0;
+    p.vz = 0;
+    p.headingRad = pose.headingRad;
+    p.speedKmh = 0;
     p.finished = false;
     p.finishTimeSec = null;
     p.currentLap = 1;
@@ -202,7 +218,16 @@ function makeDefaultPlayer(
   profile: MultiplayerProfile,
   isHost: boolean,
   gridSlot: number,
+  courseMode: MultiplayerRoomSettings['courseMode'],
 ): ServerPlayer {
+  const origin = getMultiplayerGridOrigin(courseMode);
+  const pose = computeGridStartPose(
+    origin.startX,
+    origin.startZ,
+    origin.nextX,
+    origin.nextZ,
+    gridSlot,
+  );
   return {
     id,
     ws,
@@ -216,17 +241,17 @@ function makeDefaultPlayer(
     sailSizeId: profile.sailSizeId || '4.5',
     isHost,
     gridSlot,
-    x: 0,
-    z: 0,
+    x: pose.x,
+    z: pose.z,
     vx: 0,
     vz: 0,
-    headingRad: 0,
+    headingRad: pose.headingRad,
     heelRad: 0,
     boomAngleRad: 0,
     steerRad: 0,
     speedKmh: 0,
-    sheetTrim: 0.5,
-    luffing: false,
+    sheetTrim: 0.2,
+    luffing: true,
     currentLap: 1,
     nextMarkIndex: 1,
     progressScore: 0,
@@ -615,7 +640,14 @@ async function startServer(): Promise<void> {
           players: new Map(),
         };
 
-        const player = makeDefaultPlayer(playerId, ws, msg.profile, true, 0);
+        const player = makeDefaultPlayer(
+          playerId,
+          ws,
+          msg.profile,
+          true,
+          0,
+          room.settings.courseMode,
+        );
         room.players.set(playerId, player);
         rooms.set(code, room);
         currentRoom = room;
@@ -683,7 +715,14 @@ async function startServer(): Promise<void> {
           });
           return;
         }
-        const rejoined = makeDefaultPlayer(playerId, ws, msg.profile, false, room.players.size);
+        const rejoined = makeDefaultPlayer(
+          playerId,
+          ws,
+          msg.profile,
+          false,
+          room.players.size,
+          room.settings.courseMode,
+        );
         room.players.set(playerId, rejoined);
         assignGridSlots(room);
         currentRoom = room;
@@ -717,7 +756,14 @@ async function startServer(): Promise<void> {
           return;
         }
 
-        const player = makeDefaultPlayer(playerId, ws, msg.profile, false, room.players.size);
+        const player = makeDefaultPlayer(
+          playerId,
+          ws,
+          msg.profile,
+          false,
+          room.players.size,
+          room.settings.courseMode,
+        );
         room.players.set(playerId, player);
         assignGridSlots(room);
         currentRoom = room;

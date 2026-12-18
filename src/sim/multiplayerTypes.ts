@@ -192,6 +192,45 @@ export function sortRaceStandings(players: RacePlayerState[]): RacePlayerState[]
   });
 }
 
+export const GRID_COLUMNS_PER_ROW = 6;
+export const GRID_LATERAL_SPACING_M = 4.2;
+export const GRID_ROW_START_OFFSET_M = 5.2;
+export const GRID_ROW_SPACING_M = 6.8;
+
+/** Center-out pole ordering across 6 lanes: [-2.1, +2.1, -6.3, +6.3, -10.5, +10.5] */
+const GRID_LANE_ORDER = [2, 3, 1, 4, 0, 5] as const;
+
+export function getGridSlotLocalCoords(gridSlot: number): {
+  lateralM: number;
+  backM: number;
+  row: number;
+  lane: number;
+} {
+  const safeSlot = Math.max(0, Math.floor(gridSlot));
+  const row = Math.floor(safeSlot / GRID_COLUMNS_PER_ROW);
+  const posInRow = safeSlot % GRID_COLUMNS_PER_ROW;
+  const lane = GRID_LANE_ORDER[posInRow] ?? posInRow;
+  const lateralM = (lane - (GRID_COLUMNS_PER_ROW - 1) / 2) * GRID_LATERAL_SPACING_M;
+  const backM = GRID_ROW_START_OFFSET_M + row * GRID_ROW_SPACING_M;
+  return { lateralM, backM, row, lane };
+}
+
+export function getMultiplayerGridOrigin(
+  courseMode: Exclude<QuickCourseMode, 'free'>,
+): { startX: number; startZ: number; nextX: number; nextZ: number } {
+  switch (courseMode) {
+    case 'test_2':
+      return { startX: 6, startZ: 65, nextX: 10, nextZ: -65 };
+    case 'test_3':
+      return { startX: 10, startZ: 62, nextX: 34, nextZ: -58 };
+    case 'triangle':
+      return { startX: 18, startZ: 90, nextX: 46, nextZ: -120 };
+    case 'banane':
+    default:
+      return { startX: 0, startZ: 95, nextX: 6, nextZ: -135 };
+  }
+}
+
 export function computeGridStartPose(
   startX: number,
   startZ: number,
@@ -209,15 +248,11 @@ export function computeGridStartPose(
   const rightZ = fwdX;
   const headingRad = Math.atan2(fwdX, -fwdZ);
 
-  // Alternate slots around center (0, +1, -1, +2, -2...) spaced 3.8m laterally
-  const signedIndex =
-    gridSlot === 0 ? 0 : gridSlot % 2 === 1 ? Math.ceil(gridSlot / 2) : -(gridSlot / 2);
-  const lateralOffset = signedIndex * 3.8;
-  const rowBack = Math.floor(gridSlot / 6) * 5.2 + 4.5;
+  const { lateralM, backM } = getGridSlotLocalCoords(gridSlot);
 
   return {
-    x: startX - fwdX * rowBack + rightX * lateralOffset,
-    z: startZ - fwdZ * rowBack + rightZ * lateralOffset,
+    x: startX - fwdX * backM + rightX * lateralM,
+    z: startZ - fwdZ * backM + rightZ * lateralM,
     headingRad,
   };
 }

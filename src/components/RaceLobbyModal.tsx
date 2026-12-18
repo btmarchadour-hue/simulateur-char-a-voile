@@ -238,8 +238,8 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                 <div>
                   <div className="text-sm font-bold text-white">Créer une nouvelle course</div>
                   <p className="text-xs text-slate-300 mt-0.5">
-                    Génère un code à 4 lettres avec un temps d’attente pour laisser tout le monde
-                    se connecter (et lancement manuel à tout moment).
+                    Tu arrives directement sur la plage en place #1 de la grille de départ, avec un
+                    code à 4 lettres à partager et un départ auto ou manuel.
                   </p>
                 </div>
                 <button
@@ -425,10 +425,10 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Chars inscrits ({playerCount}/12)
+                    Grille de départ ({playerCount}/12)
                   </span>
                   <span className="text-[11px] text-emerald-300 font-semibold">
-                    {playerCount >= 2 ? 'Prêt pour le départ' : 'En attente de pilotes'}
+                    {playerCount >= 2 ? 'Prêt pour le départ' : 'En attente sur la plage'}
                   </span>
                 </div>
                 <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
@@ -444,8 +444,8 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-5 text-xs font-mono font-bold text-slate-400 shrink-0">
-                            #{idx + 1}
+                          <span className="w-7 text-xs font-mono font-bold text-emerald-300 shrink-0">
+                            P{p.gridSlot + 1 || idx + 1}
                           </span>
                           <span
                             className="w-3.5 h-3.5 rounded-full border border-white/50 shrink-0"
@@ -652,7 +652,7 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                     onClick={onClose}
                     className="h-10 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer"
                   >
-                    Rouler sur la plage
+                    Retour sur la plage
                   </button>
                   <button
                     type="button"

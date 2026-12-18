@@ -37,7 +37,30 @@ import {
   updateYachtRigAnimation,
   type YachtRigHandles,
 } from './yachtMesh';
-import type { RaceKinematicsPayload, RacePlayerState } from './multiplayerTypes';
+import {
+  getGridSlotLocalCoords,
+  type RaceKinematicsPayload,
+  type RacePlayerState,
+  type RaceRoomPhase,
+} from './multiplayerTypes';
+
+export interface StartGridSlotOccupant {
+  slot: number;
+  hullColor: string;
+  name: string;
+}
+
+export interface StartGridConfig {
+  roomCode: string;
+  startX: number;
+  startZ: number;
+  nextX: number;
+  nextZ: number;
+  slotCount: number;
+  localSlot: number | null;
+  occupants: StartGridSlotOccupant[];
+  phase: RaceRoomPhase;
+}
 
 function isMobileGpuDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -507,6 +530,11 @@ export class BeachSceneController {
 
   private marksGroup = new THREE.Group();
   private stopZoneGroup = new THREE.Group();
+  private startGridGroup = new THREE.Group();
+  private startGridSig = '';
+  private startGridPhase: RaceRoomPhase = 'lobby';
+  private startGridLampMats: THREE.MeshStandardMaterial[] = [];
+  private startGridTextures: THREE.Texture[] = [];
 
   // Public interactive state
   public cameraMode: CameraMode = 'haute';
@@ -644,6 +672,7 @@ export class BeachSceneController {
     this.scene.add(this.kartingGroup);
     this.scene.add(this.marksGroup);
     this.scene.add(this.stopZoneGroup);
+    this.scene.add(this.startGridGroup);
 
     this.currentTerrain = this.sim.terrainId;
     this.currentSandType = this.sim.sandType;
@@ -1980,6 +2009,522 @@ export class BeachSceneController {
     this.stopZoneGroup.add(g);
   }
 
+  private clearStartGrid(): void {
+    while (this.startGridGroup.children.length > 0) {
+      const child = this.startGridGroup.children[0];
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mat) => mat.dispose());
+          } else {
+            m.material?.dispose();
+          }
+        }
+      });
+      this.startGridGroup.remove(child);
+    }
+    for (const tex of this.startGridTextures) {
+      tex.dispose();
+    }
+    this.startGridTextures = [];
+    this.startGridLampMats = [];
+    this.startGridSig = '';
+  }
+
+  private createStartBannerTexture(roomCode: string): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024;
+    canvas.height = 192;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#0b121e';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Top & bottom checkered race trim
+      const sq = 24;
+      for (let x = 0; x < canvas.width; x += sq) {
+        const even = Math.floor(x / sq) % 2 === 0;
+        ctx.fillStyle = even ? '#f8fafc' : '#0f172a';
+        ctx.fillRect(x, 0, sq, 18);
+        ctx.fillStyle = even ? '#0f172a' : '#f8fafc';
+        ctx.fillRect(x, canvas.height - 18, sq, 18);
+      }
+
+      // Accent side chevrons
+      ctx.fillStyle = '#10b981';
+      ctx.fillRect(0, 18, 22, canvas.height - 36);
+      ctx.fillRect(canvas.width - 22, 18, 22, canvas.height - 36);
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '800 32px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('CVBM · GRILLE DE DÉPART', canvas.width / 2, 70);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 44px "JetBrains Mono", monospace';
+      ctx.fillText(`SALON ${roomCode}`, canvas.width / 2, 128);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.startGridTextures.push(tex);
+    return tex;
+  }
+
+  private createCheckeredLineTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const cols = 32;
+      const rows = 2;
+      const cw = canvas.width / cols;
+      const ch = canvas.height / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          ctx.fillStyle = (r + c) % 2 === 0 ? 'rgba(248, 250, 252, 0.92)' : 'rgba(15, 23, 42, 0.85)';
+          ctx.fillRect(c * cw, r * ch, cw, ch);
+        }
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.startGridTextures.push(tex);
+    return tex;
+  }
+
+  private createGridSlotLabelTexture(
+    slotNumber: number,
+    isLocal: boolean,
+    occupantName?: string,
+    accentHex?: string,
+  ): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Subtle painted sand circle behind slot number
+      ctx.fillStyle = isLocal
+        ? 'rgba(16, 185, 129, 0.88)'
+        : occupantName
+          ? 'rgba(15, 23, 42, 0.78)'
+          : 'rgba(248, 250, 252, 0.28)';
+      ctx.beginPath();
+      ctx.arc(128, 108, 66, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = isLocal ? '#ecfdf5' : accentHex || 'rgba(248, 250, 252, 0.88)';
+      ctx.stroke();
+
+      ctx.fillStyle = isLocal ? '#052e16' : '#ffffff';
+      ctx.font = '900 84px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(slotNumber), 128, 112);
+
+      const footer = isLocal
+        ? 'TA PLACE'
+        : occupantName
+          ? occupantName.toUpperCase().slice(0, 12)
+          : 'LIBRE';
+      ctx.fillStyle = isLocal
+        ? '#10b981'
+        : occupantName
+          ? 'rgba(15, 23, 42, 0.85)'
+          : 'rgba(15, 23, 42, 0.55)';
+      ctx.beginPath();
+      ctx.roundRect(22, 190, 212, 48, 14);
+      ctx.fill();
+
+      ctx.fillStyle = isLocal ? '#052e16' : '#f8fafc';
+      ctx.font = '800 24px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(footer, 128, 215);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.startGridTextures.push(tex);
+    return tex;
+  }
+
+  public syncStartGrid(config: StartGridConfig | null): void {
+    if (!config) {
+      if (this.startGridGroup.children.length > 0) {
+        this.clearStartGrid();
+      }
+      return;
+    }
+
+    this.startGridPhase = config.phase;
+
+    const occSig = config.occupants
+      .map((o) => `${o.slot}:${o.hullColor}:${o.name}`)
+      .sort()
+      .join('|');
+    const nextSig = `${config.roomCode}|${config.startX.toFixed(1)}|${config.startZ.toFixed(1)}|${config.nextX.toFixed(1)}|${config.nextZ.toFixed(1)}|${config.slotCount}|${config.localSlot ?? -1}|${occSig}`;
+
+    if (nextSig === this.startGridSig && this.startGridGroup.children.length > 0) {
+      this.updateStartGridLights();
+      return;
+    }
+
+    this.clearStartGrid();
+    this.startGridSig = nextSig;
+
+    const dx = config.nextX - config.startX;
+    const dz = config.nextZ - config.startZ;
+    const headingRad = Math.atan2(dx, -dz);
+
+    const root = new THREE.Group();
+    root.position.set(config.startX, 0, config.startZ);
+    root.rotation.y = -headingRad;
+
+    // 1. Checkered painted sand start line (26.4m x 1.15m)
+    const startLineGeo = new THREE.PlaneGeometry(26.4, 1.15);
+    startLineGeo.rotateX(-Math.PI / 2);
+    const startLineMat = new THREE.MeshBasicMaterial({
+      map: this.createCheckeredLineTexture(),
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const startLineMesh = new THREE.Mesh(startLineGeo, startLineMat);
+    startLineMesh.position.set(0, 0.045, 0);
+    root.add(startLineMesh);
+
+    // 2. Overhead CVBM Start Gantry ("Portique de Départ") with 5 live start lights
+    const gantryHalfSpan = 13.4;
+    const towerHeight = 6.2;
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      metalness: 0.65,
+      roughness: 0.3,
+    });
+    const darkFrameMat = new THREE.MeshStandardMaterial({
+      color: '#0f172a',
+      metalness: 0.35,
+      roughness: 0.5,
+    });
+    const accentStripeMat = new THREE.MeshStandardMaterial({
+      color: '#0284c7',
+      roughness: 0.4,
+      metalness: 0.15,
+    });
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.82,
+      metalness: 0.1,
+    });
+
+    const plinthGeo = new THREE.BoxGeometry(1.15, 0.36, 1.15);
+    const towerPostGeo = new THREE.CylinderGeometry(0.11, 0.13, towerHeight, 10);
+    const towerBraceGeo = new THREE.BoxGeometry(0.68, 0.12, 0.12);
+
+    for (const side of [-1, 1]) {
+      const tx = side * gantryHalfSpan;
+      const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+      plinth.position.set(tx, 0.18, 0);
+      plinth.castShadow = !this.isSoftwareGl;
+      root.add(plinth);
+
+      for (const dzOff of [-0.26, 0.26]) {
+        const post = new THREE.Mesh(towerPostGeo, steelMat);
+        post.position.set(tx, towerHeight * 0.5, dzOff);
+        post.castShadow = !this.isSoftwareGl;
+        root.add(post);
+      }
+
+      for (let h = 1.1; h <= 5.2; h += 1.35) {
+        const brace = new THREE.Mesh(towerBraceGeo, accentStripeMat);
+        brace.position.set(tx, h, 0);
+        brace.rotation.y = Math.PI / 2;
+        root.add(brace);
+      }
+    }
+
+    // Overhead main beam + double-sided CVBM banner
+    const topBeamGeo = new THREE.BoxGeometry(gantryHalfSpan * 2 + 0.6, 0.24, 0.44);
+    const topBeam = new THREE.Mesh(topBeamGeo, darkFrameMat);
+    topBeam.position.set(0, towerHeight - 0.1, 0);
+    root.add(topBeam);
+
+    const bannerTex = this.createStartBannerTexture(config.roomCode);
+    const bannerGeo = new THREE.BoxGeometry(11.4, 1.45, 0.22);
+    const bannerFaceMat = new THREE.MeshStandardMaterial({
+      map: bannerTex,
+      roughness: 0.42,
+      metalness: 0.08,
+    });
+    const bannerMesh = new THREE.Mesh(bannerGeo, [
+      darkFrameMat,
+      darkFrameMat,
+      darkFrameMat,
+      darkFrameMat,
+      bannerFaceMat,
+      bannerFaceMat,
+    ]);
+    bannerMesh.position.set(0, towerHeight - 0.85, 0);
+    root.add(bannerMesh);
+
+    // 5-Lamp Race Start Light Bar hung cleanly beneath the banner
+    const lightBarGeo = new THREE.BoxGeometry(4.4, 0.72, 0.46);
+    const lightBar = new THREE.Mesh(lightBarGeo, darkFrameMat);
+    lightBar.position.set(0, towerHeight - 1.92, 0);
+    root.add(lightBar);
+
+    const hoodGeo = new THREE.CylinderGeometry(0.24, 0.26, 0.28, 14, 1, true);
+    hoodGeo.rotateX(Math.PI / 2);
+    const lensGeo = new THREE.CircleGeometry(0.21, 16);
+
+    for (let i = 0; i < 5; i++) {
+      const lx = (i - 2) * 0.82;
+      const ly = towerHeight - 1.92;
+
+      const hood = new THREE.Mesh(hoodGeo, darkFrameMat);
+      hood.position.set(lx, ly, 0.28);
+      root.add(hood);
+
+      const lampMat = new THREE.MeshStandardMaterial({
+        color: '#1e293b',
+        emissive: new THREE.Color('#0f172a'),
+        emissiveIntensity: 0.2,
+        roughness: 0.2,
+        metalness: 0.1,
+        side: THREE.DoubleSide,
+      });
+      this.startGridLampMats.push(lampMat);
+
+      const lensBack = new THREE.Mesh(lensGeo, lampMat);
+      lensBack.position.set(lx, ly, 0.25);
+      root.add(lensBack);
+
+      const lensFront = new THREE.Mesh(lensGeo, lampMat);
+      lensFront.rotation.y = Math.PI;
+      lensFront.position.set(lx, ly, -0.25);
+      root.add(lensFront);
+    }
+
+    // 3. Numbered Painted Sand Starting Boxes (2 rows x 6 lanes max)
+    const occBySlot = new Map<number, StartGridSlotOccupant>();
+    for (const o of config.occupants) {
+      occBySlot.set(o.slot, o);
+    }
+
+    const totalSlots = Math.max(6, Math.min(12, config.slotCount > 6 ? 12 : 6));
+    const boxW = 3.2;
+    const boxL = 4.4;
+    const halfW = boxW * 0.5;
+    const frontOffset = -2.15;
+
+    const frontBarGeo = new THREE.PlaneGeometry(boxW, 0.34);
+    frontBarGeo.rotateX(-Math.PI / 2);
+    const sideBarGeo = new THREE.PlaneGeometry(0.22, 2.75);
+    sideBarGeo.rotateX(-Math.PI / 2);
+    const fillGeo = new THREE.PlaneGeometry(boxW - 0.28, boxL - 0.34);
+    fillGeo.rotateX(-Math.PI / 2);
+    const labelGeo = new THREE.PlaneGeometry(2.1, 2.1);
+    labelGeo.rotateX(-Math.PI / 2);
+
+    const whiteLineMat = new THREE.MeshBasicMaterial({
+      color: '#f8fafc',
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const localLineMat = new THREE.MeshBasicMaterial({
+      color: '#10b981',
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const localFillMat = new THREE.MeshBasicMaterial({
+      color: '#10b981',
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const occupiedFillMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.11,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+
+    let maxRowBack = 5.2;
+
+    for (let s = 0; s < totalSlots; s++) {
+      const { lateralM, backM } = getGridSlotLocalCoords(s);
+      if (backM > maxRowBack) maxRowBack = backM;
+      const isLocal = config.localSlot === s;
+      const occupant = occBySlot.get(s);
+
+      const lineMat = isLocal
+        ? localLineMat
+        : occupant
+          ? new THREE.MeshBasicMaterial({
+              color: occupant.hullColor || '#f8fafc',
+              transparent: true,
+              opacity: 0.9,
+              depthWrite: false,
+              polygonOffset: true,
+              polygonOffsetFactor: -3,
+              polygonOffsetUnits: -3,
+            })
+          : whiteLineMat;
+
+      // Front stop bar
+      const fBar = new THREE.Mesh(frontBarGeo, lineMat);
+      fBar.position.set(lateralM, 0.048, backM + frontOffset);
+      root.add(fBar);
+
+      // Left & right side brackets
+      const lBar = new THREE.Mesh(sideBarGeo, isLocal ? localLineMat : whiteLineMat);
+      lBar.position.set(lateralM - halfW + 0.11, 0.046, backM + frontOffset + 1.38);
+      root.add(lBar);
+
+      const rBar = new THREE.Mesh(sideBarGeo, isLocal ? localLineMat : whiteLineMat);
+      rBar.position.set(lateralM + halfW - 0.11, 0.046, backM + frontOffset + 1.38);
+      root.add(rBar);
+
+      // Translucent highlight inside local or occupied box
+      if (isLocal || occupant) {
+        const fill = new THREE.Mesh(fillGeo, isLocal ? localFillMat : occupiedFillMat);
+        fill.position.set(lateralM, 0.04, backM + 0.05);
+        root.add(fill);
+      }
+
+      // Sand-painted slot number plaque
+      const labelTex = this.createGridSlotLabelTexture(
+        s + 1,
+        isLocal,
+        occupant?.name,
+        occupant?.hullColor,
+      );
+      const labelMat = new THREE.MeshBasicMaterial({
+        map: labelTex,
+        transparent: true,
+        opacity: isLocal ? 0.98 : occupant ? 0.92 : 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      });
+      const labelMesh = new THREE.Mesh(labelGeo, labelMat);
+      labelMesh.position.set(lateralM, 0.05, backM + 0.4);
+      root.add(labelMesh);
+    }
+
+    // 4. Beach slalom cones framing the back corners of the starting grid
+    const coneBaseGeo = new THREE.BoxGeometry(0.75, 0.1, 0.75);
+    const coneBodyGeo = new THREE.ConeGeometry(0.3, 0.88, 12);
+    const coneStripeGeo = new THREE.CylinderGeometry(0.14, 0.21, 0.2, 12, 1, true);
+    const coneOrangeMat = new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.42 });
+    const coneWhiteMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      roughness: 0.3,
+      side: THREE.DoubleSide,
+    });
+
+    const gridBackZ = maxRowBack + 2.8;
+    const conePositions: Array<[number, number]> = [
+      [-13.2, 2.8],
+      [13.2, 2.8],
+      [-13.2, gridBackZ],
+      [13.2, gridBackZ],
+    ];
+    for (const [cx, cz] of conePositions) {
+      const cBase = new THREE.Mesh(coneBaseGeo, coneOrangeMat);
+      cBase.position.set(cx, 0.05, cz);
+      root.add(cBase);
+      const cBody = new THREE.Mesh(coneBodyGeo, coneOrangeMat);
+      cBody.position.set(cx, 0.49, cz);
+      cBody.castShadow = !this.isSoftwareGl;
+      root.add(cBody);
+      const cStripe = new THREE.Mesh(coneStripeGeo, coneWhiteMat);
+      cStripe.position.set(cx, 0.54, cz);
+      root.add(cStripe);
+    }
+
+    this.startGridGroup.add(root);
+    this.updateStartGridLights();
+  }
+
+  private updateStartGridLights(): void {
+    if (this.startGridLampMats.length !== 5) return;
+
+    const isCountdown =
+      this.startGridPhase === 'countdown' || this.sim.race.phase === 'countdown';
+    const isRunning = this.startGridPhase === 'running' || this.sim.race.phase === 'running';
+
+    if (isCountdown) {
+      // Progressive 5-red-lights sequence: 5s -> 1 lit, 4s -> 2 lit ... 1s -> all 5 red!
+      const rem = Math.max(0, this.sim.race.countdownSec);
+      const litCount = Math.max(1, Math.min(5, 6 - Math.ceil(rem)));
+      for (let i = 0; i < 5; i++) {
+        const mat = this.startGridLampMats[i];
+        if (i < litCount) {
+          mat.color.set('#ef4444');
+          mat.emissive.set('#dc2626');
+          mat.emissiveIntensity = 2.4;
+        } else {
+          mat.color.set('#1e293b');
+          mat.emissive.set('#0f172a');
+          mat.emissiveIntensity = 0.15;
+        }
+      }
+      return;
+    }
+
+    if (isRunning) {
+      // All 5 blaze emerald green on TOP DÉPART!
+      for (let i = 0; i < 5; i++) {
+        const mat = this.startGridLampMats[i];
+        mat.color.set('#10b981');
+        mat.emissive.set('#059669');
+        mat.emissiveIntensity = 2.2;
+      }
+      return;
+    }
+
+    // Lobby / waiting on the beach: steady amber standby on outer pair, dim center
+    for (let i = 0; i < 5; i++) {
+      const mat = this.startGridLampMats[i];
+      if (i === 0 || i === 4) {
+        mat.color.set('#f59e0b');
+        mat.emissive.set('#d97706');
+        mat.emissiveIntensity = 1.4;
+      } else {
+        mat.color.set('#1e293b');
+        mat.emissive.set('#0f172a');
+        mat.emissiveIntensity = 0.15;
+      }
+    }
+  }
+
   public syncYachtModel(
     yachtId: YachtClassId,
     chassisId: ChassisId,
@@ -3182,6 +3727,7 @@ export class BeachSceneController {
     }
 
     this.updateRemoteRacers(rawDt);
+    this.updateStartGridLights();
 
     this.sunLight.position.set(this.sim.x - 75, 58, this.sim.z - 55);
     this.sunLight.target.position.set(this.sim.x, 0, this.sim.z);
@@ -3254,6 +3800,7 @@ export class BeachSceneController {
     for (const id of Array.from(this.remoteRacers.keys())) {
       this.disposeRemoteRacer(id);
     }
+    this.clearStartGrid();
     this.textures.dispose();
     this.envRT.dispose();
     this.spotLandscapeHandle?.dispose();
