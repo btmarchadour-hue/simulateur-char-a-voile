@@ -30,9 +30,24 @@ export interface MultiplayerClientCallbacks {
 
 const PEER_PREFIX = 'cvbm-race-29-';
 const MAX_PLAYERS = 12;
-const MIN_JOIN_BUFFER_MS = 12_000;
+const MIN_JOIN_BUFFER_MS = 25_000;
 const WS_PING_INTERVAL_MS = 15_000;
 const MAX_WS_RECONNECT_ATTEMPTS = 12;
+const PEER_ICE_CONFIG: RTCConfiguration = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+};
+
+class WsRoomJoinError extends Error {
+  public readonly notFound: boolean;
+  constructor(message: string, notFound = false) {
+    super(message);
+    this.notFound = notFound;
+  }
+}
 
 export class MultiplayerRaceClient {
   private callbacks: MultiplayerClientCallbacks;
@@ -56,6 +71,7 @@ export class MultiplayerRaceClient {
     profile: MultiplayerProfile;
   } | null = null;
   private lastProfile: MultiplayerProfile | null = null;
+  private lastErrorMessage: string | null = null;
   private p2pEventSeq = 0;
 
   private lastStateSentMs = 0;
@@ -98,12 +114,22 @@ export class MultiplayerRaceClient {
   }
 
   private emitStatus(connected: boolean, connecting: boolean, error: string | null = null): void {
+    this.lastErrorMessage = error;
     this.callbacks.onStatusChange({
       connected,
       connecting,
       transport: this.transport,
       error,
     });
+  }
+
+  private safeSendP2P(conn: DataConnection | null | undefined, msg: ServerToClientMessage | ClientToServerMessage): void {
+    if (!conn || !conn.open) return;
+    try {
+      conn.send(msg);
+    } catch {
+      // Ignore transient WebRTC DataChannel errors so other peers in the 3+ player loop still receive updates
+    }
   }
 
   private handleForegroundResume(): void {
@@ -319,11 +345,18 @@ export class MultiplayerRaceClient {
 
   private sendWs(msg: ClientToServerMessage): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
+      try {
+        this.ws.send(JSON.stringify(msg));
+      } catch {
+        // Ignore transient write failures; close handler will trigger auto-reconnect
+      }
     }
   }
 
-  private connectWebSocketAndSend(firstMessage: ClientToServerMessage): Promise<void> {
+  private connectWebSocketAndSend(
+    firstMessage: ClientToServerMessage,
+    waitForJoinAck = false,
+  ): Promise<void> {
     return new Promise((resolve, reject) => {
       if (this.ws) {
         try {
@@ -355,21 +388,50 @@ export class MultiplayerRaceClient {
           }
           reject(new Error('Délai dépassé pour le serveur de course.'));
         }
-      }, 8000);
+      }, 8500);
 
       ws.onopen = () => {
-        if (!settled) {
+        this.startWsPing();
+        try {
+          ws.send(JSON.stringify(firstMessage));
+        } catch {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timeout);
+            reject(new Error('Impossible d’envoyer la demande au serveur de course.'));
+          }
+          return;
+        }
+        if (!waitForJoinAck && !settled) {
           settled = true;
           window.clearTimeout(timeout);
+          resolve();
         }
-        this.startWsPing();
-        ws.send(JSON.stringify(firstMessage));
-        resolve();
       };
 
       ws.onmessage = (ev) => {
         try {
           const parsed = JSON.parse(String(ev.data)) as ServerToClientMessage;
+          if (waitForJoinAck && !settled) {
+            if (parsed.type === 'room:joined') {
+              settled = true;
+              window.clearTimeout(timeout);
+              this.handleServerMessage(parsed);
+              resolve();
+              return;
+            }
+            if (parsed.type === 'room:error') {
+              settled = true;
+              window.clearTimeout(timeout);
+              const isNotFound = /introuvable/i.test(parsed.message);
+              // Do not emit premature error if caller will fall back to P2P
+              if (!isNotFound) {
+                this.handleServerMessage(parsed);
+              }
+              reject(new WsRoomJoinError(parsed.message, isNotFound));
+              return;
+            }
+          }
           this.handleServerMessage(parsed);
         } catch {
           // ignore malformed messages
@@ -391,6 +453,12 @@ export class MultiplayerRaceClient {
             clearInterval(this.wsPingTimer);
             this.wsPingTimer = null;
           }
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timeout);
+            reject(new Error('Connexion fermée par le serveur de course.'));
+            return;
+          }
           // Auto-reconnect seamlessly if dropped unexpectedly (e.g. phone switched to WhatsApp)
           if (!this.intentionalDisconnect && this.activeSession) {
             this.scheduleWsReconnect();
@@ -398,7 +466,8 @@ export class MultiplayerRaceClient {
             this.snapshot = null;
             this.localPlayerId = null;
             this.transport = 'offline';
-            this.emitStatus(false, false, null);
+            // Preserve any server-reported room:error instead of clearing it on socket close
+            this.emitStatus(false, false, this.lastErrorMessage);
             this.callbacks.onSnapshot(null, null);
           }
         }
@@ -504,7 +573,7 @@ export class MultiplayerRaceClient {
     }, durationMs);
   }
 
-  private p2pHostBroadcastSnapshot(): void {
+  private p2pHostBroadcastSnapshot(excludeGuestId?: string): void {
     if (!this.snapshot) return;
     this.snapshot = {
       ...this.snapshot,
@@ -515,8 +584,9 @@ export class MultiplayerRaceClient {
       type: 'room:snapshot',
       snapshot: this.snapshot,
     };
-    for (const conn of this.hostConnections.values()) {
-      if (conn.open) conn.send(msg);
+    for (const [guestId, conn] of this.hostConnections.entries()) {
+      if (excludeGuestId && guestId === excludeGuestId) continue;
+      this.safeSendP2P(conn, msg);
     }
     this.callbacks.onSnapshot(this.snapshot, this.localPlayerId);
   }
@@ -530,7 +600,7 @@ export class MultiplayerRaceClient {
 
     if (msg.type === 'room:join') {
       if (this.snapshot.players.length >= MAX_PLAYERS) {
-        conn.send({
+        this.safeSendP2P(conn, {
           type: 'room:error',
           message: 'Ce salon de course est complet (12 chars maximum).',
         } satisfies ServerToClientMessage);
@@ -560,16 +630,21 @@ export class MultiplayerRaceClient {
           this.snapshot.settings.waitDurationSec > 0 &&
           this.snapshot.players.length >= 2
         ) {
-          this.p2pScheduleWaitTimer(Math.min(this.snapshot.settings.waitDurationSec, 30));
+          this.p2pScheduleWaitTimer(Math.min(this.snapshot.settings.waitDurationSec, 45));
         }
       }
-      this.snapshot.serverTimeMs = Date.now();
-      conn.send({
+      // Normalize gridSlot assignments BEFORE sending room:joined so joiner sees exact slot
+      this.snapshot = {
+        ...this.snapshot,
+        serverTimeMs: Date.now(),
+        players: this.snapshot.players.map((p, idx) => ({ ...p, gridSlot: idx })),
+      };
+      this.safeSendP2P(conn, {
         type: 'room:joined',
         playerId: senderId,
         snapshot: this.snapshot,
       } satisfies ServerToClientMessage);
-      this.p2pHostBroadcastSnapshot();
+      this.p2pHostBroadcastSnapshot(senderId);
       return;
     }
 
@@ -597,8 +672,8 @@ export class MultiplayerRaceClient {
         sentAtMs: now,
       };
       for (const [otherId, otherConn] of this.hostConnections.entries()) {
-        if (otherId !== senderId && otherConn.open) {
-          otherConn.send(deltaMsg);
+        if (otherId !== senderId) {
+          this.safeSendP2P(otherConn, deltaMsg);
         }
       }
       this.callbacks.onRemoteDelta(senderId, msg.state, now);
@@ -617,7 +692,9 @@ export class MultiplayerRaceClient {
     }
 
     if (msg.type === 'room:leave') {
-      this.hostConnections.delete(senderId);
+      if (this.hostConnections.get(senderId) === conn) {
+        this.hostConnections.delete(senderId);
+      }
       const leavingName = player.name;
       this.snapshot.players = this.snapshot.players.filter((p) => p.id !== senderId);
       this.p2pSetEvent('left', leavingName);
@@ -654,7 +731,7 @@ export class MultiplayerRaceClient {
       this.transport = 'p2p';
       let peer: Peer;
       try {
-        peer = new PeerCtor(hostPeerId, { debug: 0 });
+        peer = new PeerCtor(hostPeerId, { debug: 0, config: PEER_ICE_CONFIG });
       } catch {
         const msg = 'WebRTC non disponible sur ce navigateur iOS/mobile.';
         this.emitStatus(false, false, msg);
@@ -711,6 +788,7 @@ export class MultiplayerRaceClient {
         });
 
         const onDisconnect = () => {
+          if (this.hostConnections.get(guestId) !== conn) return;
           this.hostConnections.delete(guestId);
           if (this.snapshot) {
             const departing = this.snapshot.players.find((p) => p.id === guestId);
@@ -760,7 +838,7 @@ export class MultiplayerRaceClient {
       this.transport = 'p2p';
       let peer: Peer;
       try {
-        peer = new PeerCtor({ debug: 0 });
+        peer = new PeerCtor({ debug: 0, config: PEER_ICE_CONFIG });
       } catch {
         const msg = 'WebRTC non disponible sur ce navigateur iOS/mobile.';
         this.emitStatus(false, false, msg);
@@ -858,15 +936,21 @@ export class MultiplayerRaceClient {
     const useWs = await this.hasLocalRaceServer();
     if (useWs) {
       try {
-        await this.connectWebSocketAndSend({
-          type: 'room:create',
-          requestedCode,
-          profile,
-          settings,
-        });
+        await this.connectWebSocketAndSend(
+          {
+            type: 'room:create',
+            requestedCode,
+            profile,
+            settings,
+          },
+          true,
+        );
         return;
-      } catch {
+      } catch (err) {
         this.cleanupTransports();
+        if (err instanceof WsRoomJoinError && !err.notFound) {
+          throw err;
+        }
       }
     }
 
@@ -885,21 +969,42 @@ export class MultiplayerRaceClient {
     this.cleanupTransports();
     this.emitStatus(false, true, null);
 
+    let wsNotFoundMsg: string | null = null;
     const useWs = await this.hasLocalRaceServer();
     if (useWs) {
       try {
-        await this.connectWebSocketAndSend({
-          type: 'room:join',
-          code: cleanCode,
-          profile,
-        });
+        await this.connectWebSocketAndSend(
+          {
+            type: 'room:join',
+            code: cleanCode,
+            profile,
+          },
+          true,
+        );
         return;
-      } catch {
+      } catch (err) {
         this.cleanupTransports();
+        if (err instanceof WsRoomJoinError && !err.notFound) {
+          // Room exists on WS server but is full or rejected -> surface exact error
+          throw err;
+        }
+        if (err instanceof WsRoomJoinError && err.notFound) {
+          wsNotFoundMsg = err.message;
+        }
       }
     }
 
-    await this.joinP2PRoom(cleanCode, profile);
+    // Seamless cross-transport fallback: if the host ended up on P2P (or WS was unreachable), find them on PeerJS
+    try {
+      await this.joinP2PRoom(cleanCode, profile);
+    } catch (p2pErr) {
+      this.cleanupTransports();
+      const finalMsg =
+        wsNotFoundMsg ||
+        (p2pErr instanceof Error ? p2pErr.message : `Salon "${cleanCode}" introuvable.`);
+      this.emitStatus(false, false, finalMsg);
+      throw new Error(finalMsg);
+    }
   }
 
   public updateSettings(settings: Partial<MultiplayerRoomSettings>): void {
@@ -961,7 +1066,23 @@ export class MultiplayerRaceClient {
       this.snapshot.phase = 'countdown';
       this.snapshot.countdownEndsAtMs = Date.now() + sec * 1000;
       this.snapshot.raceStartedAtMs = null;
-      for (const p of this.snapshot.players) {
+      const gridOrigin = getMultiplayerGridOrigin(this.snapshot.settings.courseMode);
+      for (let i = 0; i < this.snapshot.players.length; i++) {
+        const p = this.snapshot.players[i];
+        p.gridSlot = i;
+        const pose = computeGridStartPose(
+          gridOrigin.startX,
+          gridOrigin.startZ,
+          gridOrigin.nextX,
+          gridOrigin.nextZ,
+          i,
+        );
+        p.x = pose.x;
+        p.z = pose.z;
+        p.vx = 0;
+        p.vz = 0;
+        p.headingRad = pose.headingRad;
+        p.speedKmh = 0;
         p.finished = false;
         p.finishTimeSec = null;
         p.currentLap = 1;
@@ -1033,8 +1154,8 @@ export class MultiplayerRaceClient {
           me.sailSizeId = profile.sailSizeId;
           this.p2pHostBroadcastSnapshot();
         }
-      } else if (this.guestConnection?.open) {
-        this.guestConnection.send({
+      } else {
+        this.safeSendP2P(this.guestConnection, {
           type: 'player:profile',
           profile,
         } satisfies ClientToServerMessage);
@@ -1068,10 +1189,10 @@ export class MultiplayerRaceClient {
           sentAtMs: Date.now(),
         };
         for (const conn of this.hostConnections.values()) {
-          if (conn.open) conn.send(deltaMsg);
+          this.safeSendP2P(conn, deltaMsg);
         }
-      } else if (this.guestConnection?.open) {
-        this.guestConnection.send({
+      } else {
+        this.safeSendP2P(this.guestConnection, {
           type: 'player:state',
           state,
         } satisfies ClientToServerMessage);
@@ -1098,8 +1219,8 @@ export class MultiplayerRaceClient {
           }
           this.p2pHostBroadcastSnapshot();
         }
-      } else if (this.guestConnection?.open) {
-        this.guestConnection.send({
+      } else {
+        this.safeSendP2P(this.guestConnection, {
           type: 'player:finish',
           finishTimeSec,
         } satisfies ClientToServerMessage);
@@ -1111,8 +1232,8 @@ export class MultiplayerRaceClient {
     this.intentionalDisconnect = true;
     if (this.transport === 'ws') {
       this.sendWs({ type: 'room:leave' });
-    } else if (this.transport === 'p2p' && this.guestConnection?.open) {
-      this.guestConnection.send({ type: 'room:leave' } satisfies ClientToServerMessage);
+    } else if (this.transport === 'p2p') {
+      this.safeSendP2P(this.guestConnection, { type: 'room:leave' } satisfies ClientToServerMessage);
     }
     this.cleanupTransports();
     this.emitStatus(false, false, null);

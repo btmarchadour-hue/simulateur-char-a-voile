@@ -64,16 +64,25 @@ const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS_PER_ROOM = 12;
 /** Keep disconnected mobile players & rooms alive for 3 minutes (e.g. switching to WhatsApp to share code) */
 const RECONNECT_GRACE_MS = 180_000;
-const MIN_JOIN_BUFFER_MS = 12_000;
+const MIN_JOIN_BUFFER_MS = 25_000;
 const rooms = new Map<string, ServerRoom>();
 
 function createPlayerId(): string {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function sendRawSafe(ws: WebSocket | null, payload: string): void {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(payload);
+  } catch {
+    // Ignore transient broken-pipe / half-open mobile socket errors so other players still receive broadcasts
+  }
+}
+
 function sendJson(ws: WebSocket | null, msg: ServerToClientMessage): void {
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
+    sendRawSafe(ws, JSON.stringify(msg));
   }
 }
 
@@ -109,15 +118,14 @@ function buildSnapshot(room: ServerRoom): RaceRoomSnapshot {
   };
 }
 
-function broadcastSnapshot(room: ServerRoom): void {
+function broadcastSnapshot(room: ServerRoom, excludePlayerId?: string): void {
   const payload = JSON.stringify({
     type: 'room:snapshot',
     snapshot: buildSnapshot(room),
   } satisfies ServerToClientMessage);
   for (const p of room.players.values()) {
-    if (p.ws && p.ws.readyState === WebSocket.OPEN) {
-      p.ws.send(payload);
-    }
+    if (excludePlayerId && p.id === excludePlayerId) continue;
+    sendRawSafe(p.ws, payload);
   }
 }
 
@@ -203,7 +211,7 @@ function scheduleRoomWaitTimer(room: ServerRoom, waitSec: number | null): void {
     if (!rooms.has(room.code) || room.phase !== 'lobby') return;
     room.waitEndsAtMs = null;
     const connectedCount = Array.from(room.players.values()).filter((p) => p.connected).length;
-    if (connectedCount >= 2 || room.players.size >= 2) {
+    if (connectedCount >= 2) {
       startRoomCountdown(room, 5);
     } else {
       setRoomEvent(room, 'waiting_more');
@@ -337,7 +345,9 @@ async function startServer(): Promise<void> {
 
   // Health endpoint for diagnostics & transport detection
   app.get('/api/race-health', (_req, res) => {
-    res.json({ ok: true, activeRooms: rooms.size });
+    let totalPlayers = 0;
+    for (const r of rooms.values()) totalPlayers += r.players.size;
+    res.json({ ok: true, activeRooms: rooms.size, totalPlayers });
   });
 
   // ---------------------------------------------------------------------------
@@ -584,6 +594,11 @@ async function startServer(): Promise<void> {
     let playerId = createPlayerId();
     let currentRoom: ServerRoom | null = null;
 
+    // Prevent unhandled mobile TCP reset errors from crashing the server & wiping active rooms
+    ws.on('error', () => {
+      // Handled cleanly by the close event
+    });
+
     ws.on('message', (raw) => {
       let msg: ClientToServerMessage;
       try {
@@ -703,7 +718,7 @@ async function startServer(): Promise<void> {
             playerId,
             snapshot: buildSnapshot(room),
           });
-          broadcastSnapshot(room);
+          broadcastSnapshot(room, playerId);
           return;
         }
 
@@ -732,7 +747,7 @@ async function startServer(): Promise<void> {
           playerId,
           snapshot: buildSnapshot(room),
         });
-        broadcastSnapshot(room);
+        broadcastSnapshot(room, playerId);
         return;
       }
 
@@ -769,8 +784,8 @@ async function startServer(): Promise<void> {
         currentRoom = room;
         setRoomEvent(room, 'joined', player.name);
 
-        // Latency buffer: guarantee a newly joined pilot at least 12s before auto-start,
-        // or start a fresh 30s boarding timer if the previous wait expired while the host was alone.
+        // Latency buffer: guarantee newly joined pilots at least 25s before auto-start so 3rd/4th/5th
+        // players have comfortable time to connect, or start a 45s boarding timer if previous wait expired.
         if (room.phase === 'lobby') {
           if (room.waitEndsAtMs !== null) {
             const remMs = room.waitEndsAtMs - Date.now();
@@ -778,7 +793,7 @@ async function startServer(): Promise<void> {
               scheduleRoomWaitTimer(room, Math.ceil(MIN_JOIN_BUFFER_MS / 1000));
             }
           } else if (room.settings.waitDurationSec > 0 && room.players.size >= 2) {
-            scheduleRoomWaitTimer(room, Math.min(room.settings.waitDurationSec, 30));
+            scheduleRoomWaitTimer(room, Math.min(room.settings.waitDurationSec, 45));
           }
         }
 
@@ -787,7 +802,7 @@ async function startServer(): Promise<void> {
           playerId,
           snapshot: buildSnapshot(room),
         });
-        broadcastSnapshot(room);
+        broadcastSnapshot(room, playerId);
         return;
       }
 
@@ -908,8 +923,8 @@ async function startServer(): Promise<void> {
         } satisfies ServerToClientMessage);
 
         for (const other of room.players.values()) {
-          if (other.id !== playerId && other.ws && other.ws.readyState === WebSocket.OPEN) {
-            other.ws.send(deltaPayload);
+          if (other.id !== playerId) {
+            sendRawSafe(other.ws, deltaPayload);
           }
         }
         return;

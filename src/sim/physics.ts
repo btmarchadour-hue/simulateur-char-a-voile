@@ -644,12 +644,14 @@ export class LandYachtSimulation {
       this.assistSheet = false;
     }
     const targetLaps = examMode ? 1 : (lapsOverride ?? preset.laps);
+    const countdownSec = countdownOverrideSec ?? (isRolling ? 12.0 : 3.0);
+    const immediateStart = countdownSec <= 0;
     this.race = {
       ...this.race,
-      phase: 'countdown',
+      phase: immediateStart ? 'running' : 'countdown',
       courseId: preset.id,
       procedure,
-      countdownSec: countdownOverrideSec ?? (isRolling ? 12.0 : 3.0),
+      countdownSec: Math.max(0, countdownSec),
       elapsedSec: 0,
       currentLap: 1,
       totalLaps: targetLaps,

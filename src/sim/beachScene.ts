@@ -2659,7 +2659,7 @@ export class BeachSceneController {
     }
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     return tex;
   }
 
@@ -2673,6 +2673,96 @@ export class BeachSceneController {
     this.remoteRacers.delete(id);
   }
 
+  private createRemoteRacerEntry(
+    p: RacePlayerState,
+    rank: number | null,
+    appearanceKey: string,
+    spec: (typeof YACHT_SPECS)[YachtClassId],
+    maxAniso: number,
+  ) {
+    const sailPreset = SAIL_SIZE_PRESETS[p.sailSizeId] ?? SAIL_SIZE_PRESETS['4.5'];
+    const handles = buildLandYachtMesh(
+      spec,
+      this.currentChassis,
+      '#1e293b',
+      p.sailPrimaryColor || '#1162c7',
+      p.sailAccentColor || '#f8fafc',
+      p.sailNumber || '29',
+      this.textures.tireTreadMap,
+      this.textures.contactShadowMap,
+      Math.min(4, maxAniso),
+      false,
+      p.hullColor || '#1162c7',
+      sailPreset.mastHeightM,
+      sailPreset.boomLengthM,
+      this.textures.tireTreadNormalMap,
+      this.textures.carbonWeaveMap,
+      this.textures.carbonNormalMap,
+    );
+
+    // Keep mobile/tablet GPU frame budget comfortable with 3–12 simultaneous yachts
+    // (remote yachts already render their crisp grounded contactShadow plane)
+    if (this.isSoftwareGl || window.matchMedia('(pointer: coarse)').matches) {
+      handles.root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          obj.castShadow = false;
+        }
+      });
+    }
+
+    const nameTex = this.createRacerBadgeTexture(p.name, p.hullColor, p.sailNumber, rank);
+    const nameMat = new THREE.SpriteMaterial({
+      map: nameTex,
+      transparent: true,
+      depthTest: false,
+    });
+    const nameSprite = new THREE.Sprite(nameMat);
+    nameSprite.scale.set(2.4, 0.6, 1);
+    nameSprite.position.set(0, sailPreset.mastHeightM + 0.85, 0);
+    nameSprite.renderOrder = 15;
+    handles.root.add(nameSprite);
+
+    const safeX = Number.isFinite(p.x) ? p.x : 0;
+    const safeZ = Number.isFinite(p.z) ? p.z : 95;
+    const safeHeading = Number.isFinite(p.headingRad) ? p.headingRad : 0;
+    const safeHeel = Number.isFinite(p.heelRad) ? p.heelRad : 0;
+    const safeBoom = Number.isFinite(p.boomAngleRad) ? p.boomAngleRad : 0;
+    const safeSteer = Number.isFinite(p.steerRad) ? p.steerRad : 0;
+    const safeVx = Number.isFinite(p.vx) ? p.vx : 0;
+    const safeVz = Number.isFinite(p.vz) ? p.vz : 0;
+    const safeSpeed = Number.isFinite(p.speedKmh) ? p.speedKmh : 0;
+    const safeSheet = Number.isFinite(p.sheetTrim) ? p.sheetTrim : 0.25;
+
+    this.scene.add(handles.root);
+    return {
+      handles,
+      nameSprite,
+      nameTex,
+      nameMat,
+      appearanceKey,
+      curX: safeX,
+      curZ: safeZ,
+      curHeading: safeHeading,
+      curHeel: safeHeel,
+      curBoom: safeBoom,
+      curSteer: safeSteer,
+      wheelSpin: 0,
+      tx: safeX,
+      tz: safeZ,
+      vx: safeVx,
+      vz: safeVz,
+      tHeading: safeHeading,
+      tHeel: safeHeel,
+      tBoom: safeBoom,
+      tSteer: safeSteer,
+      speedKmh: safeSpeed,
+      sheetTrim: safeSheet,
+      luffing: Boolean(p.luffing),
+      mastHeightM: sailPreset.mastHeightM,
+      lastPacketMs: performance.now(),
+    };
+  }
+
   public syncRemoteRacers(
     players: RacePlayerState[],
     localPlayerId: string | null,
@@ -2683,7 +2773,7 @@ export class BeachSceneController {
     const spec = YACHT_SPECS[this.currentYachtClass];
 
     for (const p of players) {
-      if (p.id === localPlayerId) continue;
+      if (!p || !p.id || p.id === localPlayerId) continue;
       keepIds.add(p.id);
 
       const rank = ranksById?.get(p.id) ?? null;
@@ -2691,78 +2781,21 @@ export class BeachSceneController {
       const existing = this.remoteRacers.get(p.id);
 
       if (!existing) {
-        const sailPreset = SAIL_SIZE_PRESETS[p.sailSizeId] ?? SAIL_SIZE_PRESETS['4.5'];
-        const handles = buildLandYachtMesh(
-          spec,
-          this.currentChassis,
-          '#1e293b',
-          p.sailPrimaryColor || '#1162c7',
-          p.sailAccentColor || '#f8fafc',
-          p.sailNumber || '29',
-          this.textures.tireTreadMap,
-          this.textures.contactShadowMap,
-          maxAniso,
-          false,
-          p.hullColor || '#1162c7',
-          sailPreset.mastHeightM,
-          sailPreset.boomLengthM,
-          this.textures.tireTreadNormalMap,
-          this.textures.carbonWeaveMap,
-          this.textures.carbonNormalMap,
-        );
-        const nameTex = this.createRacerBadgeTexture(p.name, p.hullColor, p.sailNumber, rank);
-        const nameMat = new THREE.SpriteMaterial({
-          map: nameTex,
-          transparent: true,
-          depthTest: false,
-        });
-        const nameSprite = new THREE.Sprite(nameMat);
-        nameSprite.scale.set(2.4, 0.6, 1);
-        nameSprite.position.set(0, sailPreset.mastHeightM + 0.85, 0);
-        nameSprite.renderOrder = 15;
-        handles.root.add(nameSprite);
-
-        this.scene.add(handles.root);
-        this.remoteRacers.set(p.id, {
-          handles,
-          nameSprite,
-          nameTex,
-          nameMat,
-          appearanceKey,
-          curX: p.x,
-          curZ: p.z,
-          curHeading: p.headingRad,
-          curHeel: p.heelRad,
-          curBoom: p.boomAngleRad,
-          curSteer: p.steerRad,
-          wheelSpin: 0,
-          tx: p.x,
-          tz: p.z,
-          vx: p.vx,
-          vz: p.vz,
-          tHeading: p.headingRad,
-          tHeel: p.heelRad,
-          tBoom: p.boomAngleRad,
-          tSteer: p.steerRad,
-          speedKmh: p.speedKmh,
-          sheetTrim: p.sheetTrim,
-          luffing: p.luffing,
-          mastHeightM: sailPreset.mastHeightM,
-          lastPacketMs: performance.now(),
-        });
+        const entry = this.createRemoteRacerEntry(p, rank, appearanceKey, spec, maxAniso);
+        this.remoteRacers.set(p.id, entry);
       } else {
-        // Update target pose from snapshot if fresher
-        existing.tx = p.x;
-        existing.tz = p.z;
-        existing.vx = p.vx;
-        existing.vz = p.vz;
-        existing.tHeading = p.headingRad;
-        existing.tHeel = p.heelRad;
-        existing.tBoom = p.boomAngleRad;
-        existing.tSteer = p.steerRad;
-        existing.speedKmh = p.speedKmh;
-        existing.sheetTrim = p.sheetTrim;
-        existing.luffing = p.luffing;
+        // Update target pose from snapshot if finite
+        if (Number.isFinite(p.x)) existing.tx = p.x;
+        if (Number.isFinite(p.z)) existing.tz = p.z;
+        if (Number.isFinite(p.vx)) existing.vx = p.vx;
+        if (Number.isFinite(p.vz)) existing.vz = p.vz;
+        if (Number.isFinite(p.headingRad)) existing.tHeading = p.headingRad;
+        if (Number.isFinite(p.heelRad)) existing.tHeel = p.heelRad;
+        if (Number.isFinite(p.boomAngleRad)) existing.tBoom = p.boomAngleRad;
+        if (Number.isFinite(p.steerRad)) existing.tSteer = p.steerRad;
+        if (Number.isFinite(p.speedKmh)) existing.speedKmh = p.speedKmh;
+        if (Number.isFinite(p.sheetTrim)) existing.sheetTrim = p.sheetTrim;
+        existing.luffing = Boolean(p.luffing);
 
         if (existing.appearanceKey !== appearanceKey) {
           // Rebuild nameplate badge cleanly; rebuild yacht mesh only if colors/sail changed
@@ -2779,11 +2812,12 @@ export class BeachSceneController {
               curBoom: existing.curBoom,
               curSteer: existing.curSteer,
               wheelSpin: existing.wheelSpin,
+              lastPacketMs: existing.lastPacketMs,
             };
             this.disposeRemoteRacer(p.id);
-            this.syncRemoteRacers([p], localPlayerId, ranksById);
-            const rebuilt = this.remoteRacers.get(p.id);
-            if (rebuilt) Object.assign(rebuilt, snapPose);
+            const rebuilt = this.createRemoteRacerEntry(p, rank, appearanceKey, spec, maxAniso);
+            Object.assign(rebuilt, snapPose);
+            this.remoteRacers.set(p.id, rebuilt);
           } else {
             existing.nameTex.dispose();
             existing.nameTex = this.createRacerBadgeTexture(p.name, p.hullColor, p.sailNumber, rank);
@@ -2805,17 +2839,17 @@ export class BeachSceneController {
   public applyRemoteRacerDelta(playerId: string, state: RaceKinematicsPayload): void {
     const r = this.remoteRacers.get(playerId);
     if (!r) return;
-    r.tx = state.x;
-    r.tz = state.z;
-    r.vx = state.vx;
-    r.vz = state.vz;
-    r.tHeading = state.headingRad;
-    r.tHeel = state.heelRad;
-    r.tBoom = state.boomAngleRad;
-    r.tSteer = state.steerRad;
-    r.speedKmh = state.speedKmh;
-    r.sheetTrim = state.sheetTrim;
-    r.luffing = state.luffing;
+    if (Number.isFinite(state.x)) r.tx = state.x;
+    if (Number.isFinite(state.z)) r.tz = state.z;
+    if (Number.isFinite(state.vx)) r.vx = state.vx;
+    if (Number.isFinite(state.vz)) r.vz = state.vz;
+    if (Number.isFinite(state.headingRad)) r.tHeading = state.headingRad;
+    if (Number.isFinite(state.heelRad)) r.tHeel = state.heelRad;
+    if (Number.isFinite(state.boomAngleRad)) r.tBoom = state.boomAngleRad;
+    if (Number.isFinite(state.steerRad)) r.tSteer = state.steerRad;
+    if (Number.isFinite(state.speedKmh)) r.speedKmh = state.speedKmh;
+    if (Number.isFinite(state.sheetTrim)) r.sheetTrim = state.sheetTrim;
+    r.luffing = Boolean(state.luffing);
     r.lastPacketMs = performance.now();
   }
 
@@ -2831,10 +2865,10 @@ export class BeachSceneController {
 
       // Snap cleanly on big teleports (e.g. race start grid reset), otherwise smoothly damp
       const distSq = (predX - r.curX) ** 2 + (predZ - r.curZ) ** 2;
-      if (distSq > 144) {
-        r.curX = predX;
-        r.curZ = predZ;
-        r.curHeading = r.tHeading;
+      if (!Number.isFinite(distSq) || distSq > 144) {
+        r.curX = Number.isFinite(predX) ? predX : 0;
+        r.curZ = Number.isFinite(predZ) ? predZ : 95;
+        r.curHeading = Number.isFinite(r.tHeading) ? r.tHeading : 0;
       } else {
         r.curX = THREE.MathUtils.damp(r.curX, predX, 11, dt);
         r.curZ = THREE.MathUtils.damp(r.curZ, predZ, 11, dt);

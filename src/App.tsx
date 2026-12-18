@@ -2710,6 +2710,56 @@ export function App(): React.ReactElement {
             setCameraMode('haute');
             wakeLockRef.current?.setWanted(true, 150);
           }
+        } else if (isFirstJoin && snapshot.phase === 'running') {
+          // 3rd+ player joining after countdown already ended: drop straight into the live race!
+          const sim = simRef.current;
+          const gridPose = computeGridStartPose(
+            startMark.x,
+            startMark.z,
+            nextMark.x,
+            nextMark.z,
+            me?.gridSlot ?? 0,
+          );
+          if (sim) {
+            sim.paused = false;
+            sim.brakingToWind = false;
+            sim.customRaceMarks = null;
+            sim.setActiveGhost([], null);
+            sim.startRace(s.courseMode, false, 'quick', s.laps, 0, gridPose);
+            activeMarkIdxRef.current = sim.race.nextMarkIndex;
+            setActiveMarkIdx(sim.race.nextMarkIndex);
+            sceneRef.current?.syncCourseMarks(marks, sim.race.nextMarkIndex);
+          }
+          setPeakRaceSpeedKmh(0);
+          peakRaceSpeedRef.current = 0;
+          setShowWelcome(false);
+          setRaceLobbyOpen(false);
+          setActivePanel('play');
+          setCameraMode(uiModeRef.current === 'mobile' ? 'haute' : 'pilote');
+          if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
+            handleActivateGyro();
+          } else {
+            wakeLockRef.current?.setWanted(true, 150);
+          }
+        } else if (isFirstJoin && snapshot.phase === 'finished') {
+          const sim = simRef.current;
+          const gridPose = computeGridStartPose(
+            startMark.x,
+            startMark.z,
+            nextMark.x,
+            nextMark.z,
+            me?.gridSlot ?? 0,
+          );
+          if (sim) {
+            sim.stopRace();
+            sim.paused = false;
+            sim.resetPosition(gridPose.x, gridPose.z, gridPose.headingRad, false);
+            sim.input.sheetTrim = 0.12;
+          }
+          setShowWelcome(false);
+          setRaceLobbyOpen(false);
+          setActivePanel('play');
+          setCameraMode('haute');
         }
 
         // Synchronized Starting Grid & Countdown launch!
@@ -2831,16 +2881,19 @@ export function App(): React.ReactElement {
 
   const handleCloseRaceLobbyAndDrive = useCallback(() => {
     setRaceLobbyOpen(false);
-    if (mpRoomRef.current && showWelcomeRef.current) {
-      handleAlignOnStartGrid();
-      if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
-        handleActivateGyro();
-      } else {
-        wakeLockRef.current?.setWanted(true, 150);
+    if (mpRoomRef.current) {
+      if (simRef.current) simRef.current.paused = false;
+      if (showWelcomeRef.current) {
+        handleAlignOnStartGrid();
+        if (uiModeRef.current === 'mobile' && mobileControlModeRef.current !== 'touch') {
+          handleActivateGyro();
+        } else {
+          wakeLockRef.current?.setWanted(true, 150);
+        }
+        setShowWelcome(false);
+        setActivePanel('play');
+        setCameraMode('haute');
       }
-      setShowWelcome(false);
-      setActivePanel('play');
-      setCameraMode('haute');
     }
   }, [handleActivateGyro, handleAlignOnStartGrid]);
 
