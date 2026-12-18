@@ -2719,6 +2719,7 @@ export function App(): React.ReactElement {
       windKts: sim ? sim.wind.speedKts : activeW.windKts,
       windDirDeg: sim ? sim.wind.fromDeg : activeW.windFromDeg,
       sandType,
+      waitDurationSec: 60,
     };
     void client.createRoom(buildLocalMultiplayerProfile(), roomSettings).catch(() => {
       // Error surfaced cleanly via onStatusChange
@@ -3308,10 +3309,13 @@ export function App(): React.ReactElement {
           connecting={mpConnecting}
           transport={mpTransport}
           error={mpError}
+          syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
           onChangePilotName={setPilotName}
           onCreateRoom={handleCreateMultiplayerRoom}
           onJoinRoom={handleJoinMultiplayerRoom}
           onUpdateSettings={(partial) => mpClientRef.current?.updateSettings(partial)}
+          onSetWaitTimer={(waitSec) => mpClientRef.current?.setWaitTimer(waitSec)}
+          onExtendWaitTimer={(extraSec) => mpClientRef.current?.extendWaitTimer(extraSec)}
           onStartRace={() => mpClientRef.current?.startRace(5)}
           onReturnToLobby={() => mpClientRef.current?.returnToLobby()}
           onLeaveRoom={() => {

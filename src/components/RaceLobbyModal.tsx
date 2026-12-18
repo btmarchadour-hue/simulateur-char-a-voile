@@ -1,11 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   Check,
+  Clock,
   Copy,
   Crown,
   Flag,
   LogOut,
+  Pause,
   Play,
+  Plus,
   Share2,
   Users,
   Wind,
@@ -27,14 +31,24 @@ interface RaceLobbyModalProps {
   connecting: boolean;
   transport: MultiplayerTransportKind;
   error: string | null;
+  syncedNowMs: () => number;
   onChangePilotName: (name: string) => void;
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
   onUpdateSettings: (partial: Partial<MultiplayerRoomSettings>) => void;
+  onSetWaitTimer: (waitSec: number | null) => void;
+  onExtendWaitTimer: (extraSec?: number) => void;
   onStartRace: () => void;
   onReturnToLobby: () => void;
   onLeaveRoom: () => void;
   onClose: () => void;
+}
+
+function formatWaitClock(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return m > 0 ? `${m}:${String(rem).padStart(2, '0')}` : `${rem} s`;
 }
 
 export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
@@ -45,10 +59,13 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
   connecting,
   transport,
   error,
+  syncedNowMs,
   onChangePilotName,
   onCreateRoom,
   onJoinRoom,
   onUpdateSettings,
+  onSetWaitTimer,
+  onExtendWaitTimer,
   onStartRace,
   onReturnToLobby,
   onLeaveRoom,
@@ -57,14 +74,30 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
   const [joinCode, setJoinCode] = useState(initialJoinCode);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [waitRemSec, setWaitRemSec] = useState<number>(0);
 
   useEffect(() => {
     if (initialJoinCode) setJoinCode(initialJoinCode);
   }, [initialJoinCode]);
 
+  useEffect(() => {
+    if (!room || room.phase !== 'lobby' || !room.waitEndsAtMs) {
+      setWaitRemSec(0);
+      return;
+    }
+    const update = () => {
+      const rem = Math.max(0, (room.waitEndsAtMs! - syncedNowMs()) / 1000);
+      setWaitRemSec(rem);
+    };
+    update();
+    const id = window.setInterval(update, 250);
+    return () => window.clearInterval(id);
+  }, [room?.phase, room?.waitEndsAtMs, syncedNowMs]);
+
   const isHost = Boolean(room && localPlayerId && room.hostId === localPlayerId);
   const hostPlayer = room?.players.find((p) => p.id === room.hostId);
   const activeSpot = room ? SPOT_BY_ID[room.settings.spotId as keyof typeof SPOT_BY_ID] : null;
+  const playerCount = room?.players.length ?? 0;
 
   const buildInviteUrl = (code: string): string => {
     const url = new URL(window.location.href);
@@ -107,24 +140,54 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
     }
   };
 
+  const waitTotalSec = Math.max(15, room?.settings.waitDurationSec || 60);
+  const waitProgressPct =
+    room?.waitEndsAtMs && waitRemSec > 0
+      ? Math.max(0, Math.min(100, (waitRemSec / waitTotalSec) * 100))
+      : 0;
+
+  const lastEventText = (() => {
+    const ev = room?.lastEvent;
+    if (!ev) return null;
+    if (ev.kind === 'joined' && ev.actorName) {
+      return `${ev.actorName} vient de rejoindre le salon`;
+    }
+    if (ev.kind === 'left' && ev.actorName) {
+      return `${ev.actorName} a quitté le salon`;
+    }
+    if (ev.kind === 'wait_extended') {
+      return 'Temps d’attente prolongé pour laisser les retardataires arriver';
+    }
+    if (ev.kind === 'waiting_more') {
+      return 'Temps écoulé · en attente d’autres pilotes ou lancement manuel';
+    }
+    return null;
+  })();
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 sm:p-4">
-      <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-[#0b121e] border border-white/15 shadow-2xl text-slate-100">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 overflow-y-auto"
+      style={{
+        paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+        paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+        paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+      }}
+    >
+      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-2xl bg-[#0b121e] border border-white/15 shadow-2xl text-slate-100 my-auto">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3.5 border-b border-white/10">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/35 flex items-center justify-center text-emerald-300">
+        <div className="flex items-center justify-between gap-2 px-4 py-3.5 border-b border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/35 flex items-center justify-center text-emerald-300 shrink-0">
               <Flag className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-base font-bold tracking-tight text-white">
+            <div className="min-w-0">
+              <h2 className="text-base font-bold tracking-tight text-white truncate">
                 Mode Course Multijoueur
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-400 truncate">
                 {room
-                  ? `Salon ${room.code} · ${room.players.length} ${
-                      room.players.length > 1 ? 'pilotes' : 'pilote'
-                    }`
+                  ? `Salon ${room.code} · ${playerCount} ${playerCount > 1 ? 'pilotes' : 'pilote'}`
                   : 'Roulez ensemble sur la même plage, PC ou smartphone'}
               </p>
             </div>
@@ -133,7 +196,7 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fermer"
-            className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-slate-300"
+            className="w-9 h-9 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-slate-300 shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -146,7 +209,14 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
             </div>
           )}
 
-          {/* Pilot Nickname (always editable before starting) */}
+          {/* Reconnecting banner while keeping session alive */}
+          {room && connecting && (
+            <div className="rounded-xl bg-amber-500/15 border border-amber-400/35 px-3.5 py-2 text-xs font-semibold text-amber-200">
+              Reconnexion au salon {room.code} en cours…
+            </div>
+          )}
+
+          {/* Pilot Nickname & Create / Join (when not in a room) */}
           {!room && (
             <div className="space-y-4">
               <div>
@@ -165,42 +235,41 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
 
               {/* Create a new race room */}
               <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/25 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-sm font-bold text-white">Créer une nouvelle course</div>
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      Génère un code à 4 lettres à partager au club ou sur WhatsApp.
-                    </p>
-                  </div>
+                <div>
+                  <div className="text-sm font-bold text-white">Créer une nouvelle course</div>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Génère un code à 4 lettres avec un temps d’attente pour laisser tout le monde
+                    se connecter (et lancement manuel à tout moment).
+                  </p>
                 </div>
                 <button
                   type="button"
                   disabled={connecting}
                   onClick={onCreateRoom}
-                  className="w-full h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition active:scale-[0.99]"
+                  className="w-full h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition active:scale-[0.99] cursor-pointer"
                 >
                   <Users className="w-4 h-4" />
                   {connecting ? 'Création du salon...' : 'Créer un salon de course'}
                 </button>
               </div>
 
-              {/* Join existing race room */}
+              {/* Join existing race room — min-w-0 on input prevents mobile right-edge clipping */}
               <div className="rounded-xl bg-slate-900/90 border border-white/10 p-3.5 space-y-2.5">
                 <div className="text-sm font-bold text-white">Rejoindre une course existante</div>
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
                     maxLength={6}
                     value={joinCode}
                     onChange={(e) => setJoinCode(sanitizeRoomCode(e.target.value))}
                     placeholder="CODE (ex. CVBM)"
-                    className="flex-1 h-12 rounded-xl bg-slate-950 border border-white/15 px-3.5 text-center font-mono text-lg font-extrabold tracking-[0.22em] text-sky-300 uppercase placeholder:tracking-normal placeholder:text-xs placeholder:font-sans placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                    className="flex-1 min-w-0 h-12 rounded-xl bg-slate-950 border border-white/15 px-3 text-center font-mono text-base sm:text-lg font-extrabold tracking-[0.2em] text-sky-300 uppercase placeholder:tracking-normal placeholder:text-xs placeholder:font-sans placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
                   />
                   <button
                     type="button"
                     disabled={connecting || joinCode.length < 3}
                     onClick={() => onJoinRoom(joinCode)}
-                    className="h-12 px-5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-extrabold text-sm transition active:scale-[0.98]"
+                    className="shrink-0 h-12 px-4 sm:px-5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-extrabold text-sm transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
                   >
                     {connecting ? '...' : 'Rejoindre'}
                   </button>
@@ -211,18 +280,18 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
 
           {/* Active Room View */}
           {room && (
-            <div className="space-y-4">
+            <div className="space-y-3.5">
               {/* Room Code & 1-Tap Invite Share */}
               <div className="rounded-xl bg-slate-900 border border-sky-400/30 p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-[10px] font-bold uppercase tracking-widest text-sky-300">
                       Code du salon
                     </div>
                     <button
                       type="button"
                       onClick={handleCopyCode}
-                      className="mt-0.5 flex items-center gap-2 text-2xl sm:text-3xl font-mono font-black tracking-[0.22em] text-white"
+                      className="mt-0.5 flex items-center gap-2 text-2xl sm:text-3xl font-mono font-black tracking-[0.22em] text-white cursor-pointer"
                       title="Copier le code"
                     >
                       {room.code}
@@ -236,7 +305,7 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                   <button
                     type="button"
                     onClick={handleCopyInvite}
-                    className="h-11 px-3.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 transition"
+                    className="shrink-0 h-11 px-3.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
                   >
                     {copiedLink ? (
                       <>
@@ -252,35 +321,130 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-2">
-                  Envoie le lien ou le code à tes amis : ils rejoignent directement la même plage avec le même vent
-                  {transport === 'p2p' ? ' (connexion directe P2P)' : ''}.
+                  Partage le lien ou le code : le salon reste ouvert même si tu bascules sur
+                  WhatsApp{transport === 'p2p' ? ' (mode P2P)' : ''}.
                 </p>
               </div>
+
+              {/* Live Player-Count Alert + Waiting Period Countdown */}
+              {room.phase === 'lobby' && (
+                <div
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${
+                    playerCount >= 2
+                      ? 'bg-emerald-500/12 border-emerald-400/35'
+                      : 'bg-sky-500/10 border-sky-400/30'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Bell
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          playerCount >= 2 ? 'text-emerald-300' : 'text-sky-300'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-sm font-extrabold text-white leading-snug">
+                          {playerCount === 1
+                            ? 'Tu es 1 pilote dans le salon — en attente des autres'
+                            : `Vous êtes ${playerCount} pilotes dans le salon !`}
+                        </div>
+                        {lastEventText && (
+                          <div className="text-[11px] text-slate-200 mt-0.5">{lastEventText}</div>
+                        )}
+                      </div>
+                    </div>
+
+                    {room.waitEndsAtMs && waitRemSec > 0 && (
+                      <div className="shrink-0 flex items-center gap-1 rounded-lg bg-slate-950/80 border border-white/12 px-2 py-1 font-mono text-xs font-extrabold text-amber-300">
+                        <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                        {formatWaitClock(waitRemSec)}
+                      </div>
+                    )}
+                  </div>
+
+                  {room.waitEndsAtMs && waitRemSec > 0 ? (
+                    <div className="space-y-2">
+                      <div className="h-1.5 w-full rounded-full bg-slate-900 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-400 transition-[width] duration-300"
+                          style={{ width: `${waitProgressPct}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                        <span>
+                          {playerCount >= 2
+                            ? `Départ auto dans ${formatWaitClock(waitRemSec)} (ou lancement manuel par l’organisateur)`
+                            : `Attente d’autres pilotes (${formatWaitClock(waitRemSec)})`}
+                        </span>
+                        {isHost && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onExtendWaitTimer(30)}
+                              className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-sky-200 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              30 s
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSetWaitTimer(null)}
+                              className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pause className="w-3 h-3" />
+                              Manuel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                      <span>
+                        {isHost
+                          ? 'Mode manuel actif : lance le départ dès que tout le monde est prêt.'
+                          : `Départ manuel : ${hostPlayer?.name ?? "l'organisateur"} lance dès que tout le monde est là.`}
+                      </span>
+                      {isHost && (
+                        <button
+                          type="button"
+                          onClick={() => onSetWaitTimer(60)}
+                          className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-sky-200 flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Clock className="w-3 h-3" />
+                          Attendre 60 s
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Connected Pilots */}
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Chars inscrits ({room.players.length}/12)
+                    Chars inscrits ({playerCount}/12)
                   </span>
                   <span className="text-[11px] text-emerald-300 font-semibold">
-                    Grille prête
+                    {playerCount >= 2 ? 'Prêt pour le départ' : 'En attente de pilotes'}
                   </span>
                 </div>
-                <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
                   {room.players.map((p, idx) => {
                     const isMe = p.id === localPlayerId;
                     return (
                       <div
                         key={p.id}
-                        className={`flex items-center justify-between px-3 py-2 rounded-xl border ${
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border ${
                           isMe
                             ? 'bg-sky-500/15 border-sky-400/35'
                             : 'bg-slate-900/80 border-white/10'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-5 text-xs font-mono font-bold text-slate-400">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-5 text-xs font-mono font-bold text-slate-400 shrink-0">
                             #{idx + 1}
                           </span>
                           <span
@@ -298,9 +462,14 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                           {p.isHost && (
                             <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                           )}
+                          {p.connected === false && (
+                            <span className="text-[10px] font-semibold text-amber-300 shrink-0">
+                              (reconnexion…)
+                            </span>
+                          )}
                         </div>
                         <span className="text-xs font-mono text-slate-300 shrink-0">
-                          Voile {p.sailSizeId}m² · #{p.sailNumber}
+                          {p.sailSizeId}m² · #{p.sailNumber}
                         </span>
                       </div>
                     );
@@ -310,11 +479,11 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
 
               {/* Race Settings (Host editable, Guest read-only) */}
               <div className="rounded-xl bg-slate-900/80 border border-white/10 p-3.5 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     Réglages de la manche
                   </span>
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-300">
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-300 shrink-0">
                     <Wind className="w-3.5 h-3.5" />
                     {Math.round(room.settings.windKts)} nds synchronisé
                   </span>
@@ -351,7 +520,7 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                             key={opt.id}
                             type="button"
                             onClick={() => onUpdateSettings({ courseMode: opt.id })}
-                            className={`h-9 rounded-lg text-[11px] font-bold border transition ${
+                            className={`h-9 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
                               room.settings.courseMode === opt.id
                                 ? 'bg-sky-500 text-slate-950 border-sky-400'
                                 : 'bg-slate-950 text-slate-300 border-white/15'
@@ -362,7 +531,7 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                         ))}
                       </div>
                     </div>
-                    <div className="sm:col-span-2">
+                    <div>
                       <label className="block text-[11px] text-slate-400 mb-1">
                         Nombre de tours
                       </label>
@@ -372,13 +541,41 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                             key={laps}
                             type="button"
                             onClick={() => onUpdateSettings({ laps })}
-                            className={`h-9 rounded-lg text-xs font-bold border transition ${
+                            className={`h-9 rounded-lg text-xs font-bold border transition cursor-pointer ${
                               room.settings.laps === laps
                                 ? 'bg-emerald-500 text-slate-950 border-emerald-400'
                                 : 'bg-slate-950 text-slate-300 border-white/15'
                             }`}
                           >
-                            {laps} {laps > 1 ? 'tours' : 'tour'}
+                            {laps}T
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Temps d’attente joueurs
+                      </label>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(
+                          [
+                            { sec: 0, label: 'Manuel' },
+                            { sec: 30, label: '30 s' },
+                            { sec: 60, label: '60 s' },
+                            { sec: 90, label: '90 s' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.sec}
+                            type="button"
+                            onClick={() => onUpdateSettings({ waitDurationSec: opt.sec })}
+                            className={`h-9 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                              (room.settings.waitDurationSec ?? 60) === opt.sec
+                                ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                : 'bg-slate-950 text-slate-300 border-white/15'
+                            }`}
+                          >
+                            {opt.label}
                           </button>
                         ))}
                       </div>
@@ -420,18 +617,18 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                         onStartRace();
                         onClose();
                       }}
-                      className="w-full h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition active:scale-[0.99]"
+                      className="w-full h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition active:scale-[0.99] cursor-pointer"
                     >
-                      <Play className="w-4 h-4 fill-current" />
+                      <Play className="w-4 h-4 fill-current shrink-0" />
                       {room.phase === 'running' || room.phase === 'countdown'
-                        ? 'Relancer un départ groupé (5s)'
-                        : 'Lancer le départ groupé (5s)'}
+                        ? `Relancer maintenant · ${playerCount} ${playerCount > 1 ? 'pilotes' : 'pilote'} (5s)`
+                        : `Lancer maintenant · ${playerCount} ${playerCount > 1 ? 'pilotes' : 'pilote'} (5s)`}
                     </button>
                     {room.phase !== 'lobby' && (
                       <button
                         type="button"
                         onClick={onReturnToLobby}
-                        className="w-full h-10 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-slate-200"
+                        className="w-full h-10 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-slate-200 cursor-pointer"
                       >
                         Arrêter la manche en cours
                       </button>
@@ -439,9 +636,13 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                   </>
                 ) : (
                   <div className="rounded-xl bg-sky-500/10 border border-sky-400/25 px-3.5 py-2.5 text-xs text-sky-200 text-center">
-                    En attente du départ lancé par{' '}
-                    <strong className="text-white">{hostPlayer?.name ?? "l'organisateur"}</strong>.
-                    Tu peux déjà fermer cette fenêtre et t’échauffer sur la plage !
+                    {room.waitEndsAtMs && waitRemSec > 0
+                      ? `Départ dans ${formatWaitClock(waitRemSec)} (ou plus tôt si ${
+                          hostPlayer?.name ?? "l'organisateur"
+                        } lance). Tu peux fermer cette fenêtre et t’échauffer !`
+                      : `En attente du départ lancé par ${
+                          hostPlayer?.name ?? "l'organisateur"
+                        }. Tu peux fermer cette fenêtre et t’échauffer sur la plage !`}
                   </div>
                 )}
 
@@ -449,14 +650,14 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="h-10 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white"
+                    className="h-10 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white cursor-pointer"
                   >
                     Rouler sur la plage
                   </button>
                   <button
                     type="button"
                     onClick={onLeaveRoom}
-                    className="h-10 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-xs font-bold text-rose-200 flex items-center justify-center gap-1.5"
+                    className="h-10 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-xs font-bold text-rose-200 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     Quitter le salon

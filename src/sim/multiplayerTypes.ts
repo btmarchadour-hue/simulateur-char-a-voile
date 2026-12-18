@@ -21,6 +21,24 @@ export interface MultiplayerRoomSettings {
   windKts: number;
   windDirDeg: number;
   sandType: SandType;
+  /** Seconds to wait for players before auto-starting the 5s grid countdown (0 = manual only) */
+  waitDurationSec: number;
+}
+
+export type RaceRoomEventKind =
+  | 'joined'
+  | 'left'
+  | 'wait_started'
+  | 'wait_extended'
+  | 'manual_start'
+  | 'waiting_more';
+
+export interface RaceRoomEvent {
+  id: number;
+  kind: RaceRoomEventKind;
+  actorName?: string;
+  playerCount: number;
+  atMs: number;
 }
 
 export interface RaceKinematicsPayload {
@@ -43,6 +61,7 @@ export interface RaceKinematicsPayload {
 export interface RacePlayerState extends MultiplayerProfile, RaceKinematicsPayload {
   id: string;
   isHost: boolean;
+  connected: boolean;
   gridSlot: number;
   finished: boolean;
   finishTimeSec: number | null;
@@ -54,8 +73,10 @@ export interface RaceRoomSnapshot {
   phase: RaceRoomPhase;
   hostId: string;
   settings: MultiplayerRoomSettings;
+  waitEndsAtMs: number | null;
   countdownEndsAtMs: number | null;
   raceStartedAtMs: number | null;
+  lastEvent: RaceRoomEvent | null;
   players: RacePlayerState[];
   serverTimeMs: number;
 }
@@ -73,8 +94,19 @@ export type ClientToServerMessage =
       profile: MultiplayerProfile;
     }
   | {
+      type: 'room:rejoin';
+      code: string;
+      playerId: string;
+      profile: MultiplayerProfile;
+    }
+  | {
       type: 'room:update_settings';
       settings: Partial<MultiplayerRoomSettings>;
+    }
+  | {
+      type: 'room:set_wait';
+      /** Seconds from now until auto-launch, or null / 0 to switch to manual start */
+      waitSec: number | null;
     }
   | {
       type: 'room:start_race';
@@ -97,6 +129,9 @@ export type ClientToServerMessage =
     }
   | {
       type: 'room:leave';
+    }
+  | {
+      type: 'ping';
     };
 
 export type ServerToClientMessage =
@@ -118,6 +153,10 @@ export type ServerToClientMessage =
   | {
       type: 'room:error';
       message: string;
+    }
+  | {
+      type: 'pong';
+      serverTimeMs: number;
     };
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

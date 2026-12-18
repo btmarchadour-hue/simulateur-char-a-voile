@@ -7,6 +7,7 @@ import {
   type MultiplayerTransportKind,
   type RaceKinematicsPayload,
   type RacePlayerState,
+  type RaceRoomEventKind,
   type RaceRoomSnapshot,
   type ServerToClientMessage,
   generateRoomCode,
@@ -27,6 +28,9 @@ export interface MultiplayerClientCallbacks {
 
 const PEER_PREFIX = 'cvbm-race-29-';
 const MAX_PLAYERS = 12;
+const MIN_JOIN_BUFFER_MS = 12_000;
+const WS_PING_INTERVAL_MS = 15_000;
+const MAX_WS_RECONNECT_ATTEMPTS = 12;
 
 export class MultiplayerRaceClient {
   private callbacks: MultiplayerClientCallbacks;
@@ -39,11 +43,39 @@ export class MultiplayerRaceClient {
   private localPlayerId: string | null = null;
   private snapshot: RaceRoomSnapshot | null = null;
   private hostCountdownTimer: ReturnType<typeof setTimeout> | null = null;
+  private hostWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private wsPingTimer: ReturnType<typeof setInterval> | null = null;
+  private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private wsReconnectAttempt = 0;
+  private intentionalDisconnect = false;
+  private activeSession: {
+    code: string;
+    playerId: string;
+    profile: MultiplayerProfile;
+  } | null = null;
+  private lastProfile: MultiplayerProfile | null = null;
+  private p2pEventSeq = 0;
+
   private lastStateSentMs = 0;
   private serverClockOffsetMs = 0;
 
+  private boundVisibilityHandler: (() => void) | null = null;
+  private boundOnlineHandler: (() => void) | null = null;
+
   constructor(callbacks: MultiplayerClientCallbacks) {
     this.callbacks = callbacks;
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      this.boundVisibilityHandler = () => {
+        if (document.visibilityState === 'visible') {
+          this.handleForegroundResume();
+        }
+      };
+      this.boundOnlineHandler = () => {
+        this.handleForegroundResume();
+      };
+      document.addEventListener('visibilitychange', this.boundVisibilityHandler);
+      window.addEventListener('online', this.boundOnlineHandler);
+    }
   }
 
   public getLocalPlayerId(): string | null {
@@ -72,14 +104,32 @@ export class MultiplayerRaceClient {
     });
   }
 
-  private async hasLocalRaceServer(): Promise<boolean> {
-    if (typeof window === 'undefined') return false;
-    if (window.location.hostname.endsWith('github.io')) return false;
+  private handleForegroundResume(): void {
+    if (this.intentionalDisconnect) return;
+    if (this.transport === 'ws' && this.activeSession) {
+      if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+        this.wsReconnectAttempt = 0;
+        this.scheduleWsReconnect(150);
+      } else if (this.ws.readyState === WebSocket.OPEN) {
+        this.sendWs({ type: 'ping' });
+      }
+    } else if (this.transport === 'p2p' && this.peer && this.peer.disconnected && !this.peer.destroyed) {
+      try {
+        this.peer.reconnect();
+      } catch {
+        // ignore
+      }
+    }
+  }
 
+  private async probeRaceServerOnce(timeoutMs: number): Promise<boolean> {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 1400);
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch('/api/race-health', { signal: controller.signal });
+      const res = await fetch('/api/race-health', {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
       window.clearTimeout(timer);
       if (!res.ok) return false;
       const json = (await res.json()) as { ok?: boolean };
@@ -90,16 +140,43 @@ export class MultiplayerRaceClient {
     }
   }
 
-  private cleanupTransports(): void {
+  private async hasLocalRaceServer(): Promise<boolean> {
+    if (typeof window === 'undefined') return false;
+    if (window.location.hostname.endsWith('github.io')) return false;
+
+    // Generous timeout + 1 retry so mobile 4G/5G never splits off onto P2P when WS server is live
+    if (await this.probeRaceServerOnce(4500)) return true;
+    await new Promise((r) => window.setTimeout(r, 400));
+    return this.probeRaceServerOnce(4500);
+  }
+
+  private stopWsTimers(): void {
+    if (this.wsPingTimer) {
+      clearInterval(this.wsPingTimer);
+      this.wsPingTimer = null;
+    }
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
+    }
+  }
+
+  private cleanupTransports(preserveSession = false): void {
+    this.stopWsTimers();
     if (this.hostCountdownTimer) {
       clearTimeout(this.hostCountdownTimer);
       this.hostCountdownTimer = null;
+    }
+    if (this.hostWaitTimer) {
+      clearTimeout(this.hostWaitTimer);
+      this.hostWaitTimer = null;
     }
     if (this.ws) {
       try {
         this.ws.onclose = null;
         this.ws.onerror = null;
         this.ws.onmessage = null;
+        this.ws.onopen = null;
         this.ws.close();
       } catch {
         // ignore close errors
@@ -130,16 +207,80 @@ export class MultiplayerRaceClient {
       }
       this.peer = null;
     }
-    this.localPlayerId = null;
-    this.snapshot = null;
-    this.transport = 'offline';
+    if (!preserveSession) {
+      this.activeSession = null;
+      this.localPlayerId = null;
+      this.snapshot = null;
+      this.transport = 'offline';
+      this.wsReconnectAttempt = 0;
+    }
+  }
+
+  private startWsPing(): void {
+    if (this.wsPingTimer) clearInterval(this.wsPingTimer);
+    this.wsPingTimer = setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.sendWs({ type: 'ping' });
+      }
+    }, WS_PING_INTERVAL_MS);
+  }
+
+  private scheduleWsReconnect(delayOverrideMs?: number): void {
+    if (this.intentionalDisconnect || !this.activeSession) return;
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
+    }
+    if (this.wsReconnectAttempt >= MAX_WS_RECONNECT_ATTEMPTS) {
+      this.activeSession = null;
+      this.snapshot = null;
+      this.localPlayerId = null;
+      this.transport = 'offline';
+      this.emitStatus(false, false, 'Connexion au salon interrompue. Réessaie de rejoindre.');
+      this.callbacks.onSnapshot(null, null);
+      return;
+    }
+
+    const backoffTable = [600, 1200, 2000, 3000, 4500, 5000];
+    const delay =
+      delayOverrideMs ??
+      backoffTable[Math.min(this.wsReconnectAttempt, backoffTable.length - 1)];
+    this.wsReconnectAttempt += 1;
+    this.emitStatus(false, true, null);
+
+    this.wsReconnectTimer = setTimeout(() => {
+      this.wsReconnectTimer = null;
+      const session = this.activeSession;
+      if (!session || this.intentionalDisconnect) return;
+      void this.connectWebSocketAndSend({
+        type: 'room:rejoin',
+        code: session.code,
+        playerId: session.playerId,
+        profile: this.lastProfile ?? session.profile,
+      }).catch(() => {
+        this.scheduleWsReconnect();
+      });
+    }, delay);
   }
 
   private handleServerMessage(msg: ServerToClientMessage): void {
+    if (msg.type === 'pong') {
+      this.serverClockOffsetMs = msg.serverTimeMs - Date.now();
+      return;
+    }
+
     if (msg.type === 'room:joined') {
+      this.wsReconnectAttempt = 0;
       this.localPlayerId = msg.playerId;
       this.serverClockOffsetMs = msg.snapshot.serverTimeMs - Date.now();
       this.snapshot = msg.snapshot;
+      if (this.transport === 'ws' && this.lastProfile) {
+        this.activeSession = {
+          code: msg.snapshot.code,
+          playerId: msg.playerId,
+          profile: this.lastProfile,
+        };
+      }
       this.emitStatus(true, false, null);
       this.callbacks.onSnapshot(this.snapshot, this.localPlayerId);
       return;
@@ -164,7 +305,13 @@ export class MultiplayerRaceClient {
     }
 
     if (msg.type === 'room:error') {
+      // Room no longer exists or full -> stop reconnecting
+      this.activeSession = null;
+      this.snapshot = null;
+      this.localPlayerId = null;
+      this.stopWsTimers();
       this.emitStatus(false, false, msg.message);
+      this.callbacks.onSnapshot(null, null);
     }
   }
 
@@ -176,6 +323,19 @@ export class MultiplayerRaceClient {
 
   private connectWebSocketAndSend(firstMessage: ClientToServerMessage): Promise<void> {
     return new Promise((resolve, reject) => {
+      if (this.ws) {
+        try {
+          this.ws.onclose = null;
+          this.ws.onerror = null;
+          this.ws.onmessage = null;
+          this.ws.onopen = null;
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+        this.ws = null;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${protocol}//${window.location.host}/ws/race`;
       const ws = new WebSocket(url);
@@ -193,13 +353,14 @@ export class MultiplayerRaceClient {
           }
           reject(new Error('Délai dépassé pour le serveur de course.'));
         }
-      }, 4500);
+      }, 8000);
 
       ws.onopen = () => {
         if (!settled) {
           settled = true;
           window.clearTimeout(timeout);
         }
+        this.startWsPing();
         ws.send(JSON.stringify(firstMessage));
         resolve();
       };
@@ -224,11 +385,20 @@ export class MultiplayerRaceClient {
       ws.onclose = () => {
         if (this.ws === ws) {
           this.ws = null;
-          this.snapshot = null;
-          this.localPlayerId = null;
-          this.transport = 'offline';
-          this.emitStatus(false, false, null);
-          this.callbacks.onSnapshot(null, null);
+          if (this.wsPingTimer) {
+            clearInterval(this.wsPingTimer);
+            this.wsPingTimer = null;
+          }
+          // Auto-reconnect seamlessly if dropped unexpectedly (e.g. phone switched to WhatsApp)
+          if (!this.intentionalDisconnect && this.activeSession) {
+            this.scheduleWsReconnect();
+          } else {
+            this.snapshot = null;
+            this.localPlayerId = null;
+            this.transport = 'offline';
+            this.emitStatus(false, false, null);
+            this.callbacks.onSnapshot(null, null);
+          }
         }
       };
     });
@@ -246,6 +416,7 @@ export class MultiplayerRaceClient {
   ): RacePlayerState {
     return {
       id,
+      connected: true,
       name: sanitizePilotName(profile.name),
       hullColor: profile.hullColor || '#1162c7',
       sailPrimaryColor: profile.sailPrimaryColor || '#1162c7',
@@ -272,6 +443,54 @@ export class MultiplayerRaceClient {
       finishTimeSec: null,
       lastUpdatedMs: Date.now(),
     };
+  }
+
+  private p2pSetEvent(kind: RaceRoomEventKind, actorName?: string): void {
+    if (!this.snapshot) return;
+    this.p2pEventSeq += 1;
+    this.snapshot.lastEvent = {
+      id: this.p2pEventSeq,
+      kind,
+      actorName,
+      playerCount: this.snapshot.players.length,
+      atMs: Date.now(),
+    };
+  }
+
+  private p2pClearWaitTimer(): void {
+    if (this.hostWaitTimer) {
+      clearTimeout(this.hostWaitTimer);
+      this.hostWaitTimer = null;
+    }
+    if (this.snapshot) {
+      this.snapshot.waitEndsAtMs = null;
+    }
+  }
+
+  private p2pScheduleWaitTimer(waitSec: number | null): void {
+    if (this.hostWaitTimer) {
+      clearTimeout(this.hostWaitTimer);
+      this.hostWaitTimer = null;
+    }
+    if (!this.snapshot || !waitSec || waitSec <= 0 || this.snapshot.phase !== 'lobby') {
+      if (this.snapshot) this.snapshot.waitEndsAtMs = null;
+      return;
+    }
+    const clampedSec = Math.max(5, Math.min(300, Math.round(waitSec)));
+    const durationMs = clampedSec * 1000;
+    this.snapshot.waitEndsAtMs = Date.now() + durationMs;
+
+    this.hostWaitTimer = setTimeout(() => {
+      this.hostWaitTimer = null;
+      if (!this.snapshot || this.snapshot.phase !== 'lobby') return;
+      this.snapshot.waitEndsAtMs = null;
+      if (this.snapshot.players.length >= 2) {
+        this.startRace(5);
+      } else {
+        this.p2pSetEvent('waiting_more');
+        this.p2pHostBroadcastSnapshot();
+      }
+    }, durationMs);
   }
 
   private p2pHostBroadcastSnapshot(): void {
@@ -307,10 +526,25 @@ export class MultiplayerRaceClient {
         return;
       }
       const existing = this.snapshot.players.find((p) => p.id === senderId);
+      const joinedName = sanitizePilotName(msg.profile.name);
       if (!existing) {
         this.snapshot.players.push(
           this.makeDefaultPlayer(senderId, msg.profile, false, this.snapshot.players.length),
         );
+        this.p2pSetEvent('joined', joinedName);
+      }
+      if (this.snapshot.phase === 'lobby') {
+        if (this.snapshot.waitEndsAtMs !== null) {
+          const remMs = this.snapshot.waitEndsAtMs - Date.now();
+          if (remMs < MIN_JOIN_BUFFER_MS) {
+            this.p2pScheduleWaitTimer(Math.ceil(MIN_JOIN_BUFFER_MS / 1000));
+          }
+        } else if (
+          this.snapshot.settings.waitDurationSec > 0 &&
+          this.snapshot.players.length >= 2
+        ) {
+          this.p2pScheduleWaitTimer(Math.min(this.snapshot.settings.waitDurationSec, 30));
+        }
       }
       this.snapshot.serverTimeMs = Date.now();
       conn.send({
@@ -345,13 +579,11 @@ export class MultiplayerRaceClient {
         state: msg.state,
         sentAtMs: now,
       };
-      // Relay to all other guests
       for (const [otherId, otherConn] of this.hostConnections.entries()) {
         if (otherId !== senderId && otherConn.open) {
           otherConn.send(deltaMsg);
         }
       }
-      // Deliver to host itself
       this.callbacks.onRemoteDelta(senderId, msg.state, now);
       return;
     }
@@ -369,7 +601,9 @@ export class MultiplayerRaceClient {
 
     if (msg.type === 'room:leave') {
       this.hostConnections.delete(senderId);
+      const leavingName = player.name;
       this.snapshot.players = this.snapshot.players.filter((p) => p.id !== senderId);
+      this.p2pSetEvent('left', leavingName);
       this.p2pHostBroadcastSnapshot();
     }
   }
@@ -418,7 +652,7 @@ export class MultiplayerRaceClient {
           settled = true;
           reject(new Error('Impossible de créer le salon en ligne (délai dépassé).'));
         }
-      }, 9000);
+      }, 10_000);
 
       peer.on('open', (id) => {
         if (!settled) {
@@ -427,16 +661,23 @@ export class MultiplayerRaceClient {
         }
         this.localPlayerId = id;
         const hostPlayer = this.makeDefaultPlayer(id, profile, true, 0);
+        const waitDurationSec =
+          typeof settings.waitDurationSec === 'number' ? settings.waitDurationSec : 60;
         this.snapshot = {
           code,
           phase: 'lobby',
           hostId: id,
-          settings: { ...settings },
+          settings: { ...settings, waitDurationSec },
+          waitEndsAtMs: null,
           countdownEndsAtMs: null,
           raceStartedAtMs: null,
+          lastEvent: null,
           players: [hostPlayer],
           serverTimeMs: Date.now(),
         };
+        if (waitDurationSec > 0) {
+          this.p2pScheduleWaitTimer(waitDurationSec);
+        }
         this.emitStatus(true, false, null);
         this.callbacks.onSnapshot(this.snapshot, this.localPlayerId);
         resolve();
@@ -455,7 +696,9 @@ export class MultiplayerRaceClient {
         const onDisconnect = () => {
           this.hostConnections.delete(guestId);
           if (this.snapshot) {
+            const departing = this.snapshot.players.find((p) => p.id === guestId);
             this.snapshot.players = this.snapshot.players.filter((p) => p.id !== guestId);
+            if (departing) this.p2pSetEvent('left', departing.name);
             this.p2pHostBroadcastSnapshot();
           }
         };
@@ -488,14 +731,15 @@ export class MultiplayerRaceClient {
       throw new Error(msg);
     }
 
-    return new Promise((resolve, reject) => {
-      const code = sanitizeRoomCode(rawCode);
-      if (code.length < 3) {
-        reject(new Error('Entre un code de salon valide (ex. CVBM).'));
-        return;
-      }
-      const hostPeerId = `${PEER_PREFIX}${code}`;
+    const code = sanitizeRoomCode(rawCode);
+    if (code.length < 3) {
+      const msg = 'Entre un code de salon valide (ex. CVBM).';
+      this.emitStatus(false, false, msg);
+      throw new Error(msg);
+    }
 
+    return new Promise((resolve, reject) => {
+      const hostPeerId = `${PEER_PREFIX}${code}`;
       this.transport = 'p2p';
       let peer: Peer;
       try {
@@ -516,7 +760,7 @@ export class MultiplayerRaceClient {
           this.emitStatus(false, false, msg);
           reject(new Error(msg));
         }
-      }, 9000);
+      }, 11_000);
 
       peer.on('open', () => {
         const conn = peer.connect(hostPeerId, { reliable: true });
@@ -572,7 +816,7 @@ export class MultiplayerRaceClient {
         if (!settled) {
           settled = true;
           window.clearTimeout(timeout);
-          const msg = `Salon "${code}" introuvable.`;
+          const msg = `Salon "${code}" introuvable. Vérifie le code auprès de l'organisateur.`;
           this.emitStatus(false, false, msg);
           reject(new Error(msg));
         }
@@ -589,6 +833,8 @@ export class MultiplayerRaceClient {
     settings: MultiplayerRoomSettings,
     requestedCode?: string,
   ): Promise<void> {
+    this.intentionalDisconnect = false;
+    this.lastProfile = profile;
     this.cleanupTransports();
     this.emitStatus(false, true, null);
 
@@ -617,6 +863,8 @@ export class MultiplayerRaceClient {
       return;
     }
 
+    this.intentionalDisconnect = false;
+    this.lastProfile = profile;
     this.cleanupTransports();
     this.emitStatus(false, true, null);
 
@@ -646,8 +894,40 @@ export class MultiplayerRaceClient {
     }
     if (this.transport === 'p2p') {
       this.snapshot.settings = { ...this.snapshot.settings, ...settings };
+      if (typeof settings.waitDurationSec === 'number' && this.snapshot.phase === 'lobby') {
+        this.p2pScheduleWaitTimer(settings.waitDurationSec > 0 ? settings.waitDurationSec : null);
+      }
       this.p2pHostBroadcastSnapshot();
     }
+  }
+
+  public setWaitTimer(waitSec: number | null): void {
+    if (!this.snapshot || this.snapshot.hostId !== this.localPlayerId) return;
+
+    if (this.transport === 'ws') {
+      this.sendWs({ type: 'room:set_wait', waitSec });
+      return;
+    }
+    if (this.transport === 'p2p' && this.snapshot.phase === 'lobby') {
+      if (waitSec === null || waitSec <= 0) {
+        this.snapshot.settings.waitDurationSec = 0;
+        this.p2pClearWaitTimer();
+      } else {
+        const hadWait = this.snapshot.waitEndsAtMs !== null;
+        this.p2pScheduleWaitTimer(waitSec);
+        const me = this.snapshot.players.find((p) => p.id === this.localPlayerId);
+        this.p2pSetEvent(hadWait ? 'wait_extended' : 'wait_started', me?.name);
+      }
+      this.p2pHostBroadcastSnapshot();
+    }
+  }
+
+  public extendWaitTimer(extraSec = 30): void {
+    if (!this.snapshot || this.snapshot.hostId !== this.localPlayerId) return;
+    const remSec = this.snapshot.waitEndsAtMs
+      ? Math.max(0, Math.ceil((this.snapshot.waitEndsAtMs - this.getSyncedNowMs()) / 1000))
+      : 0;
+    this.setWaitTimer(remSec + extraSec);
   }
 
   public startRace(countdownSec = 5): void {
@@ -658,6 +938,7 @@ export class MultiplayerRaceClient {
       return;
     }
     if (this.transport === 'p2p') {
+      this.p2pClearWaitTimer();
       if (this.hostCountdownTimer) clearTimeout(this.hostCountdownTimer);
       const sec = Math.max(3, Math.min(8, Math.round(countdownSec)));
       this.snapshot.phase = 'countdown';
@@ -670,6 +951,8 @@ export class MultiplayerRaceClient {
         p.nextMarkIndex = 1;
         p.progressScore = 0;
       }
+      const me = this.snapshot.players.find((p) => p.id === this.localPlayerId);
+      this.p2pSetEvent('manual_start', me?.name);
       this.p2pHostBroadcastSnapshot();
 
       this.hostCountdownTimer = setTimeout(() => {
@@ -694,6 +977,7 @@ export class MultiplayerRaceClient {
         clearTimeout(this.hostCountdownTimer);
         this.hostCountdownTimer = null;
       }
+      this.p2pClearWaitTimer();
       this.snapshot.phase = 'lobby';
       this.snapshot.countdownEndsAtMs = null;
       this.snapshot.raceStartedAtMs = null;
@@ -702,11 +986,18 @@ export class MultiplayerRaceClient {
         p.finishTimeSec = null;
         p.progressScore = 0;
       }
+      if (this.snapshot.settings.waitDurationSec > 0) {
+        this.p2pScheduleWaitTimer(this.snapshot.settings.waitDurationSec);
+      }
       this.p2pHostBroadcastSnapshot();
     }
   }
 
   public updateProfile(profile: MultiplayerProfile): void {
+    this.lastProfile = profile;
+    if (this.activeSession) {
+      this.activeSession.profile = profile;
+    }
     if (!this.snapshot || !this.localPlayerId) return;
 
     if (this.transport === 'ws') {
@@ -800,6 +1091,7 @@ export class MultiplayerRaceClient {
   }
 
   public leaveRoom(): void {
+    this.intentionalDisconnect = true;
     if (this.transport === 'ws') {
       this.sendWs({ type: 'room:leave' });
     } else if (this.transport === 'p2p' && this.guestConnection?.open) {
@@ -811,6 +1103,14 @@ export class MultiplayerRaceClient {
   }
 
   public dispose(): void {
+    if (typeof document !== 'undefined' && this.boundVisibilityHandler) {
+      document.removeEventListener('visibilitychange', this.boundVisibilityHandler);
+      this.boundVisibilityHandler = null;
+    }
+    if (typeof window !== 'undefined' && this.boundOnlineHandler) {
+      window.removeEventListener('online', this.boundOnlineHandler);
+      this.boundOnlineHandler = null;
+    }
     this.leaveRoom();
   }
 }

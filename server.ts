@@ -26,6 +26,8 @@ import type {
   MultiplayerProfile,
   MultiplayerRoomSettings,
   RacePlayerState,
+  RaceRoomEvent,
+  RaceRoomEventKind,
   RaceRoomPhase,
   RaceRoomSnapshot,
   ServerToClientMessage,
@@ -37,7 +39,8 @@ import {
 } from './src/sim/multiplayerTypes.ts';
 
 interface ServerPlayer extends RacePlayerState {
-  ws: WebSocket;
+  ws: WebSocket | null;
+  disconnectTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface ServerRoom {
@@ -45,30 +48,48 @@ interface ServerRoom {
   phase: RaceRoomPhase;
   hostId: string;
   settings: MultiplayerRoomSettings;
+  waitEndsAtMs: number | null;
+  waitTimer: ReturnType<typeof setTimeout> | null;
   countdownEndsAtMs: number | null;
   raceStartedAtMs: number | null;
   countdownTimer: ReturnType<typeof setTimeout> | null;
+  lastEvent: RaceRoomEvent | null;
+  eventSeq: number;
   players: Map<string, ServerPlayer>;
 }
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS_PER_ROOM = 12;
+/** Keep disconnected mobile players & rooms alive for 3 minutes (e.g. switching to WhatsApp to share code) */
+const RECONNECT_GRACE_MS = 180_000;
+const MIN_JOIN_BUFFER_MS = 12_000;
 const rooms = new Map<string, ServerRoom>();
 
 function createPlayerId(): string {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function sendJson(ws: WebSocket, msg: ServerToClientMessage): void {
-  if (ws.readyState === WebSocket.OPEN) {
+function sendJson(ws: WebSocket | null, msg: ServerToClientMessage): void {
+  if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
   }
+}
+
+function setRoomEvent(room: ServerRoom, kind: RaceRoomEventKind, actorName?: string): void {
+  room.eventSeq += 1;
+  room.lastEvent = {
+    id: room.eventSeq,
+    kind,
+    actorName,
+    playerCount: room.players.size,
+    atMs: Date.now(),
+  };
 }
 
 function buildSnapshot(room: ServerRoom): RaceRoomSnapshot {
   const players: RacePlayerState[] = [];
   for (const p of room.players.values()) {
-    const { ws: _ws, ...publicState } = p;
+    const { ws: _ws, disconnectTimer: _dt, ...publicState } = p;
     players.push(publicState);
   }
   players.sort((a, b) => a.gridSlot - b.gridSlot);
@@ -77,8 +98,10 @@ function buildSnapshot(room: ServerRoom): RaceRoomSnapshot {
     phase: room.phase,
     hostId: room.hostId,
     settings: { ...room.settings },
+    waitEndsAtMs: room.waitEndsAtMs,
     countdownEndsAtMs: room.countdownEndsAtMs,
     raceStartedAtMs: room.raceStartedAtMs,
+    lastEvent: room.lastEvent ? { ...room.lastEvent } : null,
     players,
     serverTimeMs: Date.now(),
   };
@@ -90,7 +113,7 @@ function broadcastSnapshot(room: ServerRoom): void {
     snapshot: buildSnapshot(room),
   } satisfies ServerToClientMessage);
   for (const p of room.players.values()) {
-    if (p.ws.readyState === WebSocket.OPEN) {
+    if (p.ws && p.ws.readyState === WebSocket.OPEN) {
       p.ws.send(payload);
     }
   }
@@ -103,6 +126,76 @@ function assignGridSlots(room: ServerRoom): void {
   }
 }
 
+function clearRoomWaitTimer(room: ServerRoom): void {
+  if (room.waitTimer) {
+    clearTimeout(room.waitTimer);
+    room.waitTimer = null;
+  }
+  room.waitEndsAtMs = null;
+}
+
+function startRoomCountdown(room: ServerRoom, countdownSec = 5, manualByHostName?: string): void {
+  clearRoomWaitTimer(room);
+  if (room.countdownTimer) {
+    clearTimeout(room.countdownTimer);
+    room.countdownTimer = null;
+  }
+
+  const sec = Math.max(3, Math.min(8, Math.round(countdownSec)));
+  const now = Date.now();
+  room.phase = 'countdown';
+  room.countdownEndsAtMs = now + sec * 1000;
+  room.raceStartedAtMs = null;
+
+  for (const p of room.players.values()) {
+    p.finished = false;
+    p.finishTimeSec = null;
+    p.currentLap = 1;
+    p.nextMarkIndex = 1;
+    p.progressScore = 0;
+  }
+
+  if (manualByHostName) {
+    setRoomEvent(room, 'manual_start', manualByHostName);
+  }
+  broadcastSnapshot(room);
+
+  room.countdownTimer = setTimeout(() => {
+    room.countdownTimer = null;
+    if (!rooms.has(room.code)) return;
+    room.phase = 'running';
+    room.raceStartedAtMs = Date.now();
+    broadcastSnapshot(room);
+  }, sec * 1000);
+}
+
+function scheduleRoomWaitTimer(room: ServerRoom, waitSec: number | null): void {
+  if (room.waitTimer) {
+    clearTimeout(room.waitTimer);
+    room.waitTimer = null;
+  }
+  if (!waitSec || waitSec <= 0 || room.phase !== 'lobby') {
+    room.waitEndsAtMs = null;
+    return;
+  }
+  const clampedSec = Math.max(5, Math.min(300, Math.round(waitSec)));
+  const durationMs = clampedSec * 1000;
+  room.waitEndsAtMs = Date.now() + durationMs;
+
+  room.waitTimer = setTimeout(() => {
+    room.waitTimer = null;
+    if (!rooms.has(room.code) || room.phase !== 'lobby') return;
+    room.waitEndsAtMs = null;
+    const connectedCount = Array.from(room.players.values()).filter((p) => p.connected).length;
+    if (connectedCount >= 2 || room.players.size >= 2) {
+      startRoomCountdown(room, 5);
+    } else {
+      setRoomEvent(room, 'waiting_more');
+      broadcastSnapshot(room);
+    }
+  }, durationMs);
+}
+
 function makeDefaultPlayer(
   id: string,
   ws: WebSocket,
@@ -113,6 +206,8 @@ function makeDefaultPlayer(
   return {
     id,
     ws,
+    disconnectTimer: null,
+    connected: true,
     name: sanitizePilotName(profile.name),
     hullColor: profile.hullColor || '#1162c7',
     sailPrimaryColor: profile.sailPrimaryColor || '#1162c7',
@@ -142,23 +237,53 @@ function makeDefaultPlayer(
 }
 
 function removePlayerFromRoom(room: ServerRoom, playerId: string): void {
-  const existed = room.players.delete(playerId);
-  if (!existed) return;
+  const existing = room.players.get(playerId);
+  if (!existing) return;
+  if (existing.disconnectTimer) {
+    clearTimeout(existing.disconnectTimer);
+    existing.disconnectTimer = null;
+  }
+  const departingName = existing.name;
+  room.players.delete(playerId);
 
   if (room.players.size === 0) {
+    clearRoomWaitTimer(room);
     if (room.countdownTimer) clearTimeout(room.countdownTimer);
     rooms.delete(room.code);
     return;
   }
 
   if (room.hostId === playerId) {
-    const nextHost = room.players.values().next().value;
+    const nextHost =
+      Array.from(room.players.values()).find((p) => p.connected) ??
+      room.players.values().next().value;
     if (nextHost) {
       room.hostId = nextHost.id;
       nextHost.isHost = true;
     }
   }
   assignGridSlots(room);
+  setRoomEvent(room, 'left', departingName);
+  broadcastSnapshot(room);
+}
+
+function markPlayerTemporarilyDisconnected(room: ServerRoom, playerId: string): void {
+  const player = room.players.get(playerId);
+  if (!player) return;
+  player.ws = null;
+  player.connected = false;
+
+  if (player.disconnectTimer) {
+    clearTimeout(player.disconnectTimer);
+  }
+  player.disconnectTimer = setTimeout(() => {
+    player.disconnectTimer = null;
+    if (!rooms.has(room.code)) return;
+    if (!player.connected) {
+      removePlayerFromRoom(room, playerId);
+    }
+  }, RECONNECT_GRACE_MS);
+
   broadcastSnapshot(room);
 }
 
@@ -416,8 +541,22 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Periodic WebSocket protocol ping to keep mobile & reverse-proxy connections alive
+  const wsPingInterval = setInterval(() => {
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        try {
+          client.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, 25_000);
+  server.on('close', () => clearInterval(wsPingInterval));
+
   wss.on('connection', (ws) => {
-    const playerId = createPlayerId();
+    let playerId = createPlayerId();
     let currentRoom: ServerRoom | null = null;
 
     ws.on('message', (raw) => {
@@ -425,6 +564,11 @@ async function startServer(): Promise<void> {
       try {
         msg = JSON.parse(String(raw)) as ClientToServerMessage;
       } catch {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        sendJson(ws, { type: 'pong', serverTimeMs: Date.now() });
         return;
       }
 
@@ -437,6 +581,11 @@ async function startServer(): Promise<void> {
             code = generateRoomCode(4);
           } while (rooms.has(code));
         }
+
+        const waitDurationSec =
+          typeof msg.settings.waitDurationSec === 'number' && Number.isFinite(msg.settings.waitDurationSec)
+            ? Math.max(0, Math.min(180, Math.round(msg.settings.waitDurationSec)))
+            : 60;
 
         const room: ServerRoom = {
           code,
@@ -454,10 +603,15 @@ async function startServer(): Promise<void> {
             windKts: Math.max(4, Math.min(40, Number(msg.settings.windKts) || 14)),
             windDirDeg: ((Number(msg.settings.windDirDeg) || 295) % 360 + 360) % 360,
             sandType: msg.settings.sandType || 'lisse',
+            waitDurationSec,
           },
+          waitEndsAtMs: null,
+          waitTimer: null,
           countdownEndsAtMs: null,
           raceStartedAtMs: null,
           countdownTimer: null,
+          lastEvent: null,
+          eventSeq: 0,
           players: new Map(),
         };
 
@@ -466,11 +620,80 @@ async function startServer(): Promise<void> {
         rooms.set(code, room);
         currentRoom = room;
 
+        if (waitDurationSec > 0) {
+          scheduleRoomWaitTimer(room, waitDurationSec);
+        }
+
         sendJson(ws, {
           type: 'room:joined',
           playerId,
           snapshot: buildSnapshot(room),
         });
+        return;
+      }
+
+      if (msg.type === 'room:rejoin') {
+        const code = sanitizeRoomCode(msg.code || '');
+        const room = rooms.get(code);
+        if (!room) {
+          sendJson(ws, {
+            type: 'room:error',
+            message: `Salon "${code || '?'}" introuvable ou expiré.`,
+          });
+          return;
+        }
+        const existing = room.players.get(msg.playerId);
+        if (existing) {
+          if (existing.disconnectTimer) {
+            clearTimeout(existing.disconnectTimer);
+            existing.disconnectTimer = null;
+          }
+          if (existing.ws && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
+            try {
+              existing.ws.close();
+            } catch {
+              // ignore
+            }
+          }
+          playerId = existing.id;
+          existing.ws = ws;
+          existing.connected = true;
+          existing.name = sanitizePilotName(msg.profile.name);
+          existing.hullColor = msg.profile.hullColor || existing.hullColor;
+          existing.sailPrimaryColor = msg.profile.sailPrimaryColor || existing.sailPrimaryColor;
+          existing.sailAccentColor = msg.profile.sailAccentColor || existing.sailAccentColor;
+          existing.sailNumber = (msg.profile.sailNumber || existing.sailNumber).slice(0, 6);
+          existing.sailSizeId = msg.profile.sailSizeId || existing.sailSizeId;
+          currentRoom = room;
+
+          sendJson(ws, {
+            type: 'room:joined',
+            playerId,
+            snapshot: buildSnapshot(room),
+          });
+          broadcastSnapshot(room);
+          return;
+        }
+
+        // Player expired from grace period: re-add cleanly if room still has space
+        if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
+          sendJson(ws, {
+            type: 'room:error',
+            message: 'Ce salon de course est complet (12 chars maximum).',
+          });
+          return;
+        }
+        const rejoined = makeDefaultPlayer(playerId, ws, msg.profile, false, room.players.size);
+        room.players.set(playerId, rejoined);
+        assignGridSlots(room);
+        currentRoom = room;
+        setRoomEvent(room, 'joined', rejoined.name);
+        sendJson(ws, {
+          type: 'room:joined',
+          playerId,
+          snapshot: buildSnapshot(room),
+        });
+        broadcastSnapshot(room);
         return;
       }
 
@@ -498,6 +721,20 @@ async function startServer(): Promise<void> {
         room.players.set(playerId, player);
         assignGridSlots(room);
         currentRoom = room;
+        setRoomEvent(room, 'joined', player.name);
+
+        // Latency buffer: guarantee a newly joined pilot at least 12s before auto-start,
+        // or start a fresh 30s boarding timer if the previous wait expired while the host was alone.
+        if (room.phase === 'lobby') {
+          if (room.waitEndsAtMs !== null) {
+            const remMs = room.waitEndsAtMs - Date.now();
+            if (remMs < MIN_JOIN_BUFFER_MS) {
+              scheduleRoomWaitTimer(room, Math.ceil(MIN_JOIN_BUFFER_MS / 1000));
+            }
+          } else if (room.settings.waitDurationSec > 0 && room.players.size >= 2) {
+            scheduleRoomWaitTimer(room, Math.min(room.settings.waitDurationSec, 30));
+          }
+        }
 
         sendJson(ws, {
           type: 'room:joined',
@@ -535,36 +772,34 @@ async function startServer(): Promise<void> {
           room.settings.windDirDeg = ((s.windDirDeg % 360) + 360) % 360;
         }
         if (s.sandType) room.settings.sandType = s.sandType;
+        if (typeof s.waitDurationSec === 'number' && Number.isFinite(s.waitDurationSec)) {
+          const nextWait = Math.max(0, Math.min(180, Math.round(s.waitDurationSec)));
+          room.settings.waitDurationSec = nextWait;
+          if (room.phase === 'lobby') {
+            scheduleRoomWaitTimer(room, nextWait > 0 ? nextWait : null);
+          }
+        }
+        broadcastSnapshot(room);
+        return;
+      }
+
+      if (msg.type === 'room:set_wait') {
+        if (room.hostId !== playerId || room.phase !== 'lobby') return;
+        if (msg.waitSec === null || msg.waitSec <= 0) {
+          room.settings.waitDurationSec = 0;
+          clearRoomWaitTimer(room);
+        } else {
+          const hadWait = room.waitEndsAtMs !== null;
+          scheduleRoomWaitTimer(room, msg.waitSec);
+          setRoomEvent(room, hadWait ? 'wait_extended' : 'wait_started', player.name);
+        }
         broadcastSnapshot(room);
         return;
       }
 
       if (msg.type === 'room:start_race') {
         if (room.hostId !== playerId) return;
-        if (room.countdownTimer) clearTimeout(room.countdownTimer);
-
-        const countdownSec = Math.max(3, Math.min(8, Math.round(msg.countdownSec ?? 5)));
-        const now = Date.now();
-        room.phase = 'countdown';
-        room.countdownEndsAtMs = now + countdownSec * 1000;
-        room.raceStartedAtMs = null;
-
-        for (const p of room.players.values()) {
-          p.finished = false;
-          p.finishTimeSec = null;
-          p.currentLap = 1;
-          p.nextMarkIndex = 1;
-          p.progressScore = 0;
-        }
-        broadcastSnapshot(room);
-
-        room.countdownTimer = setTimeout(() => {
-          room.countdownTimer = null;
-          if (!rooms.has(room.code)) return;
-          room.phase = 'running';
-          room.raceStartedAtMs = Date.now();
-          broadcastSnapshot(room);
-        }, countdownSec * 1000);
+        startRoomCountdown(room, msg.countdownSec ?? 5, player.name);
         return;
       }
 
@@ -574,6 +809,7 @@ async function startServer(): Promise<void> {
           clearTimeout(room.countdownTimer);
           room.countdownTimer = null;
         }
+        clearRoomWaitTimer(room);
         room.phase = 'lobby';
         room.countdownEndsAtMs = null;
         room.raceStartedAtMs = null;
@@ -581,6 +817,9 @@ async function startServer(): Promise<void> {
           p.finished = false;
           p.finishTimeSec = null;
           p.progressScore = 0;
+        }
+        if (room.settings.waitDurationSec > 0) {
+          scheduleRoomWaitTimer(room, room.settings.waitDurationSec);
         }
         broadcastSnapshot(room);
         return;
@@ -623,7 +862,7 @@ async function startServer(): Promise<void> {
         } satisfies ServerToClientMessage);
 
         for (const other of room.players.values()) {
-          if (other.id !== playerId && other.ws.readyState === WebSocket.OPEN) {
+          if (other.id !== playerId && other.ws && other.ws.readyState === WebSocket.OPEN) {
             other.ws.send(deltaPayload);
           }
         }
@@ -641,7 +880,7 @@ async function startServer(): Promise<void> {
             ? msg.finishTimeSec
             : authoritativeElapsed;
 
-        const allFinished = Array.from(room.players.values()).every((p) => p.finished);
+        const allFinished = Array.from(room.players.values()).every((p) => p.finished || !p.connected);
         if (allFinished) {
           room.phase = 'finished';
         }
@@ -657,7 +896,11 @@ async function startServer(): Promise<void> {
 
     ws.on('close', () => {
       if (currentRoom) {
-        removePlayerFromRoom(currentRoom, playerId);
+        const p = currentRoom.players.get(playerId);
+        // Only mark disconnected if this socket is still the player's active socket
+        if (p && p.ws === ws) {
+          markPlayerTemporarilyDisconnected(currentRoom, playerId);
+        }
         currentRoom = null;
       }
     });
