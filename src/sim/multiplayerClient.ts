@@ -5,6 +5,8 @@ import {
   type MultiplayerProfile,
   type MultiplayerRoomSettings,
   type MultiplayerTransportKind,
+  type PublicRoomSummary,
+  type RaceChatMessage,
   type RaceKinematicsPayload,
   type RacePlayerState,
   type RaceRoomEventKind,
@@ -13,13 +15,16 @@ import {
   computeGridStartPose,
   generateRoomCode,
   getMultiplayerGridOrigin,
+  sanitizeChatText,
   sanitizePilotName,
   sanitizeRoomCode,
+  sortRaceStandings,
 } from './multiplayerTypes';
 
 export interface MultiplayerClientCallbacks {
   onSnapshot: (snapshot: RaceRoomSnapshot | null, localPlayerId: string | null) => void;
   onRemoteDelta: (playerId: string, state: RaceKinematicsPayload, sentAtMs: number) => void;
+  onChatMessage?: (message: RaceChatMessage) => void;
   onStatusChange: (status: {
     connected: boolean;
     connecting: boolean;
@@ -31,7 +36,7 @@ export interface MultiplayerClientCallbacks {
 const PEER_PREFIX = 'cvbm-race-29-';
 const MAX_PLAYERS = 12;
 const MIN_JOIN_BUFFER_MS = 25_000;
-const WS_PING_INTERVAL_MS = 15_000;
+const WS_PING_INTERVAL_MS = 8_000;
 const MAX_WS_RECONNECT_ATTEMPTS = 12;
 const PEER_ICE_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -73,9 +78,12 @@ export class MultiplayerRaceClient {
   private lastProfile: MultiplayerProfile | null = null;
   private lastErrorMessage: string | null = null;
   private p2pEventSeq = 0;
+  private p2pChatSeq = 0;
+  private p2pHeatScored = false;
 
   private lastStateSentMs = 0;
   private serverClockOffsetMs = 0;
+  private lastRttMs: number | null = null;
 
   private boundVisibilityHandler: (() => void) | null = null;
   private boundOnlineHandler: (() => void) | null = null;
@@ -111,6 +119,31 @@ export class MultiplayerRaceClient {
   /** Adjusted current server/host timestamp in ms for synchronized countdowns */
   public getSyncedNowMs(): number {
     return Date.now() + this.serverClockOffsetMs;
+  }
+
+  public getRttMs(): number | null {
+    return this.lastRttMs;
+  }
+
+  public async fetchPublicRooms(): Promise<PublicRoomSummary[]> {
+    if (typeof window === 'undefined' || window.location.hostname.endsWith('github.io')) {
+      return [];
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch('/api/race-rooms', {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      window.clearTimeout(timer);
+      if (!res.ok) return [];
+      const data = (await res.json()) as { rooms?: PublicRoomSummary[] };
+      return Array.isArray(data.rooms) ? data.rooms : [];
+    } catch {
+      window.clearTimeout(timer);
+      return [];
+    }
   }
 
   private emitStatus(connected: boolean, connecting: boolean, error: string | null = null): void {
@@ -248,7 +281,7 @@ export class MultiplayerRaceClient {
     if (this.wsPingTimer) clearInterval(this.wsPingTimer);
     this.wsPingTimer = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.sendWs({ type: 'ping' });
+        this.sendWs({ type: 'ping', clientSentMs: Date.now() });
       }
     }, WS_PING_INTERVAL_MS);
   }
@@ -293,7 +326,14 @@ export class MultiplayerRaceClient {
 
   private handleServerMessage(msg: ServerToClientMessage): void {
     if (msg.type === 'pong') {
-      this.serverClockOffsetMs = msg.serverTimeMs - Date.now();
+      const now = Date.now();
+      if (typeof msg.clientSentMs === 'number' && Number.isFinite(msg.clientSentMs)) {
+        const rtt = Math.max(0, now - msg.clientSentMs);
+        this.lastRttMs = rtt;
+        this.serverClockOffsetMs = msg.serverTimeMs - (msg.clientSentMs + rtt * 0.5);
+      } else {
+        this.serverClockOffsetMs = msg.serverTimeMs - now;
+      }
       return;
     }
 
@@ -318,6 +358,21 @@ export class MultiplayerRaceClient {
       this.serverClockOffsetMs = msg.snapshot.serverTimeMs - Date.now();
       this.snapshot = msg.snapshot;
       this.callbacks.onSnapshot(this.snapshot, this.localPlayerId);
+      return;
+    }
+
+    if (msg.type === 'room:chat') {
+      if (this.snapshot) {
+        const existing = this.snapshot.chatMessages ?? [];
+        if (!existing.some((c) => c.id === msg.message.id)) {
+          this.snapshot = {
+            ...this.snapshot,
+            chatMessages: [...existing, msg.message].slice(-20),
+          };
+          this.callbacks.onSnapshot(this.snapshot, this.localPlayerId);
+        }
+      }
+      this.callbacks.onChatMessage?.(msg.message);
       return;
     }
 
@@ -497,6 +552,7 @@ export class MultiplayerRaceClient {
     return {
       id,
       connected: true,
+      ready: false,
       name: sanitizePilotName(profile.name),
       hullColor: profile.hullColor || '#1162c7',
       sailPrimaryColor: profile.sailPrimaryColor || '#1162c7',
@@ -521,8 +577,58 @@ export class MultiplayerRaceClient {
       progressScore: 0,
       finished: false,
       finishTimeSec: null,
+      seriesPoints: 0,
+      racesCompleted: 0,
+      wins: 0,
+      lastHeatRank: null,
       lastUpdatedMs: Date.now(),
     };
+  }
+
+  private p2pScoreCompletedHeat(): void {
+    if (!this.snapshot || this.p2pHeatScored) return;
+    if (!this.snapshot.players.some((p) => p.finished)) return;
+    const ranked = sortRaceStandings(this.snapshot.players);
+    ranked.forEach((rp, idx) => {
+      const target = this.snapshot?.players.find((p) => p.id === rp.id);
+      if (!target) return;
+      const rank = idx + 1;
+      target.seriesPoints += rank;
+      target.racesCompleted += 1;
+      target.lastHeatRank = rank;
+      if (rank === 1 && target.finished) target.wins += 1;
+    });
+    this.p2pHeatScored = true;
+  }
+
+  private p2pBroadcastChat(sender: RacePlayerState, rawText: string): void {
+    if (!this.snapshot) return;
+    const text = sanitizeChatText(rawText);
+    if (!text) return;
+    this.p2pChatSeq += 1;
+    const chatMsg: RaceChatMessage = {
+      id: this.p2pChatSeq,
+      playerId: sender.id,
+      senderName: sender.name,
+      hullColor: sender.hullColor,
+      text,
+      atMs: Date.now(),
+    };
+    this.snapshot.chatMessages = [...(this.snapshot.chatMessages ?? []), chatMsg].slice(-20);
+    const wire: ServerToClientMessage = { type: 'room:chat', message: chatMsg };
+    for (const conn of this.hostConnections.values()) {
+      this.safeSendP2P(conn, wire);
+    }
+    this.callbacks.onChatMessage?.(chatMsg);
+    if (this.snapshot.phase === 'lobby' && !sender.ready && /^pr[eê]t\b/i.test(text)) {
+      sender.ready = true;
+      const allReady =
+        this.snapshot.players.length >= 2 && this.snapshot.players.every((p) => p.ready);
+      this.p2pSetEvent(allReady ? 'all_ready' : 'ready', sender.name);
+      this.p2pHostBroadcastSnapshot();
+    } else {
+      this.callbacks.onSnapshot(this.snapshot, this.localPlayerId);
+    }
   }
 
   private p2pSetEvent(kind: RaceRoomEventKind, actorName?: string): void {
@@ -651,6 +757,25 @@ export class MultiplayerRaceClient {
     const player = this.snapshot.players.find((p) => p.id === senderId);
     if (!player) return;
 
+    if (msg.type === 'player:ready') {
+      if (this.snapshot.phase !== 'lobby') return;
+      player.ready = Boolean(msg.ready);
+      const allReady =
+        this.snapshot.players.length >= 2 && this.snapshot.players.every((p) => p.ready);
+      if (allReady) {
+        this.p2pSetEvent('all_ready', player.name);
+      } else if (player.ready) {
+        this.p2pSetEvent('ready', player.name);
+      }
+      this.p2pHostBroadcastSnapshot();
+      return;
+    }
+
+    if (msg.type === 'room:chat') {
+      this.p2pBroadcastChat(player, msg.text);
+      return;
+    }
+
     if (msg.type === 'player:profile') {
       player.name = sanitizePilotName(msg.profile.name);
       player.hullColor = msg.profile.hullColor;
@@ -686,6 +811,7 @@ export class MultiplayerRaceClient {
       player.finishTimeSec = msg.finishTimeSec;
       if (this.snapshot.players.every((p) => p.finished)) {
         this.snapshot.phase = 'finished';
+        this.p2pScoreCompletedHeat();
       }
       this.p2pHostBroadcastSnapshot();
       return;
@@ -754,18 +880,21 @@ export class MultiplayerRaceClient {
           window.clearTimeout(timeout);
         }
         this.localPlayerId = id;
+        this.p2pHeatScored = false;
         const hostPlayer = this.makeDefaultPlayer(id, profile, true, 0, settings.courseMode);
         const waitDurationSec =
-          typeof settings.waitDurationSec === 'number' ? settings.waitDurationSec : 60;
+          typeof settings.waitDurationSec === 'number' ? settings.waitDurationSec : 0;
         this.snapshot = {
           code,
           phase: 'lobby',
           hostId: id,
-          settings: { ...settings, waitDurationSec },
+          heatNumber: 1,
+          settings: { ...settings, waitDurationSec, isPublic: settings.isPublic !== false },
           waitEndsAtMs: null,
           countdownEndsAtMs: null,
           raceStartedAtMs: null,
           lastEvent: null,
+          chatMessages: [],
           players: [hostPlayer],
           serverTimeMs: Date.now(),
         };
@@ -1052,16 +1181,75 @@ export class MultiplayerRaceClient {
     this.setWaitTimer(remSec + extraSec);
   }
 
-  public startRace(countdownSec = 5): void {
-    if (!this.snapshot || this.snapshot.hostId !== this.localPlayerId) return;
+  public setReady(ready: boolean): void {
+    if (!this.snapshot || !this.localPlayerId || this.snapshot.phase !== 'lobby') return;
 
     if (this.transport === 'ws') {
-      this.sendWs({ type: 'room:start_race', countdownSec });
+      this.sendWs({ type: 'player:ready', ready });
+      return;
+    }
+    if (this.transport === 'p2p') {
+      if (this.snapshot.hostId === this.localPlayerId) {
+        const me = this.snapshot.players.find((p) => p.id === this.localPlayerId);
+        if (me) {
+          me.ready = ready;
+          const allReady =
+            this.snapshot.players.length >= 2 && this.snapshot.players.every((p) => p.ready);
+          if (allReady) this.p2pSetEvent('all_ready', me.name);
+          else if (ready) this.p2pSetEvent('ready', me.name);
+          this.p2pHostBroadcastSnapshot();
+        }
+      } else {
+        this.safeSendP2P(this.guestConnection, {
+          type: 'player:ready',
+          ready,
+        } satisfies ClientToServerMessage);
+      }
+    }
+  }
+
+  public sendChat(rawText: string): void {
+    if (!this.snapshot || !this.localPlayerId) return;
+    const text = sanitizeChatText(rawText);
+    if (!text) return;
+
+    if (this.transport === 'ws') {
+      this.sendWs({ type: 'room:chat', text });
+      return;
+    }
+    if (this.transport === 'p2p') {
+      if (this.snapshot.hostId === this.localPlayerId) {
+        const me = this.snapshot.players.find((p) => p.id === this.localPlayerId);
+        if (me) this.p2pBroadcastChat(me, text);
+      } else {
+        this.safeSendP2P(this.guestConnection, {
+          type: 'room:chat',
+          text,
+        } satisfies ClientToServerMessage);
+      }
+    }
+  }
+
+  public startRace(countdownSec = 5, force = false): void {
+    if (!this.snapshot || this.snapshot.hostId !== this.localPlayerId) return;
+    if ((this.snapshot.phase === 'countdown' || this.snapshot.phase === 'running') && !force) {
+      return;
+    }
+
+    if (this.transport === 'ws') {
+      this.sendWs({ type: 'room:start_race', countdownSec, force });
       return;
     }
     if (this.transport === 'p2p') {
       this.p2pClearWaitTimer();
       if (this.hostCountdownTimer) clearTimeout(this.hostCountdownTimer);
+      const wasFinished = this.snapshot.phase === 'finished';
+      if (wasFinished) {
+        this.p2pScoreCompletedHeat();
+        this.snapshot.heatNumber += 1;
+      }
+      this.p2pHeatScored = false;
+
       const sec = Math.max(3, Math.min(8, Math.round(countdownSec)));
       this.snapshot.phase = 'countdown';
       this.snapshot.countdownEndsAtMs = Date.now() + sec * 1000;
@@ -1083,6 +1271,7 @@ export class MultiplayerRaceClient {
         p.vz = 0;
         p.headingRad = pose.headingRad;
         p.speedKmh = 0;
+        p.ready = false;
         p.finished = false;
         p.finishTimeSec = null;
         p.currentLap = 1;
@@ -1090,7 +1279,7 @@ export class MultiplayerRaceClient {
         p.progressScore = 0;
       }
       const me = this.snapshot.players.find((p) => p.id === this.localPlayerId);
-      this.p2pSetEvent('manual_start', me?.name);
+      this.p2pSetEvent(wasFinished ? 'next_heat' : 'manual_start', me?.name);
       this.p2pHostBroadcastSnapshot();
 
       this.hostCountdownTimer = setTimeout(() => {
@@ -1116,10 +1305,33 @@ export class MultiplayerRaceClient {
         this.hostCountdownTimer = null;
       }
       this.p2pClearWaitTimer();
+      const hadFinished =
+        this.snapshot.phase === 'finished' || this.snapshot.players.some((p) => p.finished);
+      if (hadFinished) {
+        this.p2pScoreCompletedHeat();
+        this.snapshot.heatNumber += 1;
+      }
+      this.p2pHeatScored = false;
       this.snapshot.phase = 'lobby';
       this.snapshot.countdownEndsAtMs = null;
       this.snapshot.raceStartedAtMs = null;
-      for (const p of this.snapshot.players) {
+      const gridOrigin = getMultiplayerGridOrigin(this.snapshot.settings.courseMode);
+      for (let i = 0; i < this.snapshot.players.length; i++) {
+        const p = this.snapshot.players[i];
+        const pose = computeGridStartPose(
+          gridOrigin.startX,
+          gridOrigin.startZ,
+          gridOrigin.nextX,
+          gridOrigin.nextZ,
+          i,
+        );
+        p.x = pose.x;
+        p.z = pose.z;
+        p.vx = 0;
+        p.vz = 0;
+        p.headingRad = pose.headingRad;
+        p.speedKmh = 0;
+        p.ready = false;
         p.finished = false;
         p.finishTimeSec = null;
         p.progressScore = 0;
@@ -1166,7 +1378,7 @@ export class MultiplayerRaceClient {
   public sendLocalState(state: RaceKinematicsPayload): void {
     if (!this.snapshot || !this.localPlayerId) return;
     const now = performance.now();
-    if (now - this.lastStateSentMs < 65) return; // ~15 Hz smooth network updates
+    if (now - this.lastStateSentMs < 50) return; // 20 Hz silky network updates
     this.lastStateSentMs = now;
 
     // Keep local player mirror up to date for instant live standings sorting
@@ -1216,6 +1428,7 @@ export class MultiplayerRaceClient {
           me.finishTimeSec = finishTimeSec;
           if (this.snapshot.players.every((p) => p.finished)) {
             this.snapshot.phase = 'finished';
+            this.p2pScoreCompletedHeat();
           }
           this.p2pHostBroadcastSnapshot();
         }

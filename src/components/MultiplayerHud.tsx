@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   Crown,
   Flag,
   LocateFixed,
+  MessageCircle,
   Pause,
   Play,
   Plus,
@@ -18,8 +20,11 @@ import {
 } from 'lucide-react';
 import type { AppUiMode } from '../sim/mobileMotion';
 import {
+  QUICK_CHAT_PRESETS,
+  type RaceChatMessage,
   type RaceRoomSnapshot,
   sortRaceStandings,
+  sortSeriesStandings,
 } from '../sim/multiplayerTypes';
 import { useViewportLayout } from '../sim/useViewportLayout';
 
@@ -28,8 +33,12 @@ interface MultiplayerHudProps {
   room: RaceRoomSnapshot;
   localPlayerId: string | null;
   syncedNowMs: () => number;
+  latestChat: RaceChatMessage | null;
   onOpenLobby: () => void;
+  onToggleReady: (ready: boolean) => void;
+  onSendChat: (text: string) => void;
   onStartRace: () => void;
+  onReturnToLobby: () => void;
   onExtendWaitTimer: (extraSec?: number) => void;
   onSetWaitTimer: (waitSec: number | null) => void;
   onAlignOnGrid: () => void;
@@ -56,8 +65,12 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
   room,
   localPlayerId,
   syncedNowMs,
+  latestChat,
   onOpenLobby,
+  onToggleReady,
+  onSendChat,
   onStartRace,
+  onReturnToLobby,
   onExtendWaitTimer,
   onSetWaitTimer,
   onAlignOnGrid,
@@ -69,9 +82,26 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
   const [showGoBanner, setShowGoBanner] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
-  const [toastAlert, setToastAlert] = useState<{ title: string; subtitle?: string } | null>(null);
+  const [quickChatOpen, setQuickChatOpen] = useState(false);
+  const [podiumTab, setPodiumTab] = useState<'heat' | 'series'>('heat');
+  const [toastAlert, setToastAlert] = useState<{
+    title: string;
+    subtitle?: string;
+    accent?: 'emerald' | 'sky';
+  } | null>(null);
   const lastSeenEventIdRef = useRef<number>(0);
+  const lastSeenChatIdRef = useRef<number>(0);
   const toastTimerRef = useRef<number>(0);
+
+  // Reset podium tab to current heat each time a new race finishes
+  useEffect(() => {
+    if (room.phase === 'finished') {
+      setPodiumTab('heat');
+    }
+    if (room.phase !== 'lobby') {
+      setQuickChatOpen(false);
+    }
+  }, [room.phase, room.heatNumber]);
 
   // Live waiting period countdown
   useEffect(() => {
@@ -117,19 +147,31 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
     return undefined;
   }, [room.phase, room.raceStartedAtMs, syncedNowMs]);
 
-  // Live toast notification when players join / leave / wait changes ("Vous êtes maintenant 3 pilotes !")
+  // Live toast notification when players join / ready / all_ready / leave
   useEffect(() => {
     const ev = room.lastEvent;
     if (!ev || ev.id === lastSeenEventIdRef.current) return;
     lastSeenEventIdRef.current = ev.id;
 
-    let nextToast: { title: string; subtitle?: string } | null = null;
-    if (ev.kind === 'joined') {
+    let nextToast: { title: string; subtitle?: string; accent?: 'emerald' | 'sky' } | null = null;
+    if (ev.kind === 'all_ready') {
+      nextToast = {
+        title: `Tous les pilotes sont prêts (${ev.playerCount}) !`,
+        subtitle: 'L’organisateur peut lancer le départ',
+        accent: 'emerald',
+      };
+    } else if (ev.kind === 'ready' && ev.actorName) {
+      nextToast = {
+        title: `${ev.actorName} est prêt sur la grille`,
+        accent: 'emerald',
+      };
+    } else if (ev.kind === 'joined') {
       nextToast = {
         title: `Vous êtes maintenant ${ev.playerCount} ${
           ev.playerCount > 1 ? 'pilotes' : 'pilote'
         } sur la plage !`,
         subtitle: ev.actorName ? `${ev.actorName} vient d’arriver sur la grille` : undefined,
+        accent: 'emerald',
       };
     } else if (ev.kind === 'left') {
       nextToast = {
@@ -137,25 +179,40 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
           ev.playerCount > 1 ? 'pilotes' : 'pilote'
         }`,
         subtitle: ev.actorName ? `${ev.actorName} a quitté le salon` : undefined,
+        accent: 'sky',
       };
     } else if (ev.kind === 'wait_extended') {
       nextToast = {
         title: 'Temps d’attente prolongé',
         subtitle: `${ev.playerCount} ${ev.playerCount > 1 ? 'pilotes sur la plage' : 'pilote sur la plage'}`,
+        accent: 'sky',
       };
     } else if (ev.kind === 'waiting_more') {
       nextToast = {
         title: 'En attente d’autres pilotes',
         subtitle: 'L’organisateur peut lancer manuellement à tout moment',
+        accent: 'sky',
       };
     }
 
     if (nextToast) {
       setToastAlert(nextToast);
       window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = window.setTimeout(() => setToastAlert(null), 4500);
+      toastTimerRef.current = window.setTimeout(() => setToastAlert(null), 4000);
     }
   }, [room.lastEvent]);
+
+  // Brief non-blocking chat toast when any pilot taps a Quick-Chat pill
+  useEffect(() => {
+    if (!latestChat || latestChat.id === lastSeenChatIdRef.current) return;
+    lastSeenChatIdRef.current = latestChat.id;
+    setToastAlert({
+      title: `${latestChat.senderName} : « ${latestChat.text} »`,
+      accent: 'sky',
+    });
+    window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastAlert(null), 3400);
+  }, [latestChat]);
 
   useEffect(() => {
     return () => window.clearTimeout(toastTimerRef.current);
@@ -197,12 +254,17 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
   };
 
   const standings = sortRaceStandings(room.players);
+  const seriesStandings = sortSeriesStandings(room.players);
   const localRankIdx = standings.findIndex((p) => p.id === localPlayerId);
   const localPlayer = localRankIdx >= 0 ? standings[localRankIdx] : null;
   const hostPlayer = room.players.find((p) => p.id === room.hostId);
   const isHost = Boolean(localPlayerId && room.hostId === localPlayerId);
   const localGridNumber = (localPlayer?.gridSlot ?? 0) + 1;
   const playerCount = room.players.length;
+  const connectedPlayers = room.players.filter((p) => p.connected !== false);
+  const readyCount = connectedPlayers.filter((p) => p.ready).length;
+  const allReady = connectedPlayers.length >= 2 && readyCount === connectedPlayers.length;
+  const heatNumber = room.heatNumber ?? 1;
   const showPodium =
     room.phase === 'finished' || (room.phase === 'running' && Boolean(localPlayer?.finished));
 
@@ -213,7 +275,7 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
       {/* On-Beach Staging & Starting Grid Dock (visible while waiting on the beach in lobby phase) */}
       {room.phase === 'lobby' && (
         <div
-          className="fixed inset-x-0 z-20 flex justify-center pointer-events-none px-2.5"
+          className="fixed inset-x-0 z-20 flex flex-col items-center pointer-events-none px-2.5 gap-1.5"
           style={{
             top:
               uiMode === 'mobile'
@@ -223,8 +285,12 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
                 : '4.1rem',
           }}
         >
-          <div className="pointer-events-auto w-full max-w-xl rounded-2xl bg-[#0b121e]/92 border border-emerald-400/35 shadow-2xl px-3 py-2 text-white">
-            {/* Top row: Code + Invite + Pilot count & Grid Slot + Timer + Quick Grid / Settings */}
+          <div
+            className={`pointer-events-auto w-full max-w-xl rounded-2xl bg-[#0b121e]/92 border shadow-2xl px-3 py-2 text-white ${
+              allReady ? 'border-emerald-400/70' : 'border-emerald-400/35'
+            }`}
+          >
+            {/* Top row: Code + Invite + Pilot/Ready count + Grid snap + Quick-chat + Settings */}
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex items-center gap-1.5 min-w-0">
                 <button
@@ -261,11 +327,13 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
 
                 <span className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-extrabold text-emerald-300 truncate">
                   <Users className="w-3.5 h-3.5 shrink-0" />
-                  {playerCount} {playerCount > 1 ? 'pilotes' : 'pilote'} · Place #{localGridNumber}
+                  {heatNumber > 1 ? `M${heatNumber} · ` : ''}
+                  {playerCount} {playerCount > 1 ? 'pilotes' : 'pilote'} · {readyCount}/
+                  {connectedPlayers.length} prêts
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
                 {room.waitEndsAtMs && waitRemSec > 0 && (
                   <span className="h-7 px-2 rounded-lg bg-amber-400/15 border border-amber-400/40 font-mono text-xs font-extrabold text-amber-300 flex items-center gap-1">
                     <Clock className="w-3 h-3" />
@@ -280,7 +348,21 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
                   className="h-7 px-2 rounded-lg bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/40 text-[11px] font-bold text-emerald-200 flex items-center gap-1 cursor-pointer"
                 >
                   <LocateFixed className="w-3 h-3 shrink-0" />
-                  {isShortLandscape ? `#${localGridNumber}` : `Ma grille #${localGridNumber}`}
+                  {isShortLandscape ? `#${localGridNumber}` : `Grille #${localGridNumber}`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setQuickChatOpen((v) => !v)}
+                  aria-label="Messages rapides"
+                  title="Messages rapides"
+                  className={`h-7 w-7 rounded-lg border flex items-center justify-center cursor-pointer ${
+                    quickChatOpen
+                      ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                      : 'bg-white/8 hover:bg-white/15 border-white/15 text-slate-200'
+                  }`}
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
                 </button>
 
                 <button
@@ -295,102 +377,126 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
               </div>
             </div>
 
-            {/* Second row: Host manual launch & wait timer controls OR Guest beach-warmup status */}
-            {!isShortLandscape && (
-              <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
-                {isHost ? (
-                  <>
-                    <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
-                      {room.waitEndsAtMs && waitRemSec > 0 ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onExtendWaitTimer(30)}
-                            className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-sky-200 flex items-center gap-1 cursor-pointer"
-                          >
-                            <Plus className="w-3 h-3" />
-                            30 s
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onSetWaitTimer(null)}
-                            className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer"
-                          >
-                            <Pause className="w-3 h-3" />
-                            Manuel
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onSetWaitTimer(60)}
-                          className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-sky-200 flex items-center gap-1 cursor-pointer"
-                        >
-                          <Clock className="w-3 h-3" />
-                          Attendre 60 s
-                        </button>
-                      )}
-                      <span className="hidden sm:inline text-slate-400">
-                        Échauffement libre sur la plage
-                      </span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={onStartRace}
-                      className="h-8 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow transition active:scale-[0.98] cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                      Lancer le départ ({playerCount})
-                    </button>
-                  </>
-                ) : (
-                  <div className="w-full flex items-center justify-between gap-2 text-[11px] text-slate-300">
-                    <span className="truncate">
-                      {room.waitEndsAtMs && waitRemSec > 0
-                        ? `Échauffe-toi sur la plage · Départ auto dans ${formatWaitClock(waitRemSec)} (ou manuel par ${hostPlayer?.name ?? "l'organisateur"})`
-                        : `Échauffe-toi sur la plage · ${hostPlayer?.name ?? "L'organisateur"} lance le départ quand tout le monde est là`}
-                    </span>
-                  </div>
-                )}
+            {/* Expandable 1-Tap Quick-Chat Strip (zero keyboard, auto-closes on send!) */}
+            {quickChatOpen && (
+              <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
+                {QUICK_CHAT_PRESETS.map((phrase) => (
+                  <button
+                    key={phrase}
+                    type="button"
+                    onClick={() => {
+                      onSendChat(phrase);
+                      setQuickChatOpen(false);
+                    }}
+                    className="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-sky-500/25 border border-white/15 text-[11px] font-bold text-slate-100 cursor-pointer"
+                  >
+                    {phrase}
+                  </button>
+                ))}
               </div>
             )}
 
-            {/* Compact host launch button on short phone landscape */}
-            {isShortLandscape && isHost && (
-              <div className="mt-1.5 pt-1.5 border-t border-white/10 flex items-center justify-between gap-2">
-                <span className="text-[10px] text-slate-300 truncate">
-                  Attente sur la plage · Échauffement libre
-                </span>
+            {/* Second row: 1-Tap Ready Toggle + Host Launch OR Guest Status */}
+            <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onToggleReady(!localPlayer?.ready)}
+                  className={`h-8 px-3 rounded-xl font-extrabold text-xs flex items-center gap-1.5 border transition active:scale-[0.98] cursor-pointer shrink-0 ${
+                    localPlayer?.ready
+                      ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                      : 'bg-white/10 hover:bg-white/15 border-white/20 text-white'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  {localPlayer?.ready ? 'Prêt ✓' : 'Je suis prêt'}
+                </button>
+
+                {isHost && !isShortLandscape && room.waitEndsAtMs && waitRemSec > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onExtendWaitTimer(30)}
+                      className="h-8 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-sky-200 flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      30s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSetWaitTimer(null)}
+                      className="h-8 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pause className="w-3 h-3" />
+                      Manuel
+                    </button>
+                  </>
+                )}
+
+                {!isHost && (
+                  <span className="text-[11px] text-slate-300 truncate">
+                    {room.waitEndsAtMs && waitRemSec > 0
+                      ? `Départ dans ${formatWaitClock(waitRemSec)}`
+                      : `Échauffement libre · ${hostPlayer?.name ?? "L'organisateur"} lance le départ`}
+                  </span>
+                )}
+              </div>
+
+              {isHost && (
                 <button
                   type="button"
                   onClick={onStartRace}
-                  className="h-7 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                  className={`h-8 px-3.5 rounded-xl text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow transition active:scale-[0.98] cursor-pointer shrink-0 ${
+                    allReady
+                      ? 'bg-emerald-400 hover:bg-emerald-300 ring-2 ring-emerald-300/50'
+                      : 'bg-emerald-500 hover:bg-emerald-400'
+                  }`}
                 >
-                  <Play className="w-3 h-3 fill-current shrink-0" />
-                  Lancer ({playerCount})
+                  <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                  {allReady
+                    ? `Tous prêts · Lancer (${playerCount})`
+                    : `Lancer M${heatNumber} (${playerCount})`}
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Live Player-Count Notification Toast ("Vous êtes maintenant 3 pilotes sur la plage !") */}
-      {toastAlert && room.phase === 'lobby' && (
+      {/* Live Notification / Quick-Chat Toast */}
+      {toastAlert && room.phase !== 'countdown' && (
         <div
           className="fixed inset-x-0 z-30 flex justify-center pointer-events-none px-4"
           style={{
-            top: isShortLandscape
-              ? 'max(7.6rem, calc(env(safe-area-inset-top) + 7.2rem))'
-              : uiMode === 'mobile'
-                ? 'max(10.6rem, calc(env(safe-area-inset-top) + 10rem))'
-                : '9.8rem',
+            top:
+              room.phase === 'lobby'
+                ? isShortLandscape
+                  ? 'max(8.2rem, calc(env(safe-area-inset-top) + 7.7rem))'
+                  : uiMode === 'mobile'
+                    ? 'max(11.1rem, calc(env(safe-area-inset-top) + 10.4rem))'
+                    : '10.2rem'
+                : uiMode === 'mobile'
+                  ? 'max(4.5rem, calc(env(safe-area-inset-top) + 4rem))'
+                  : '4.6rem',
           }}
         >
-          <div className="rounded-2xl bg-[#0b121e]/95 border border-emerald-400/50 px-4 py-2.5 shadow-2xl flex items-center gap-2.5 max-w-sm">
-            <span className="w-7 h-7 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0">
-              <Bell className="w-4 h-4" aria-hidden="true" />
+          <div
+            className={`rounded-2xl bg-[#0b121e]/95 border px-4 py-2.5 shadow-2xl flex items-center gap-2.5 max-w-sm ${
+              toastAlert.accent === 'sky' ? 'border-sky-400/50' : 'border-emerald-400/50'
+            }`}
+          >
+            <span
+              className={`w-7 h-7 rounded-xl border flex items-center justify-center shrink-0 ${
+                toastAlert.accent === 'sky'
+                  ? 'bg-sky-500/20 border-sky-400/40 text-sky-300'
+                  : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+              }`}
+            >
+              {toastAlert.accent === 'sky' ? (
+                <MessageCircle className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Bell className="w-4 h-4" aria-hidden="true" />
+              )}
             </span>
             <div className="min-w-0">
               <div className="text-xs sm:text-sm font-extrabold text-white leading-tight">
@@ -411,7 +517,7 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
         <div className="fixed inset-x-0 top-1/4 z-30 flex flex-col items-center pointer-events-none px-4">
           <div className="rounded-2xl bg-[#0b121e]/92 border border-emerald-400/40 px-7 py-4 text-center shadow-2xl">
             <div className="text-[11px] font-bold uppercase tracking-widest text-emerald-300">
-              Grille de départ · Place #{localGridNumber} · Salon {room.code}
+              Manche {heatNumber} · Place #{localGridNumber} · Salon {room.code}
             </div>
             <div className="text-6xl font-black font-mono tabular-nums text-white leading-none my-1">
               {Math.max(1, Math.ceil(countdownRem))}
@@ -429,7 +535,7 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
       {showGoBanner && (
         <div className="fixed inset-x-0 top-1/4 z-30 flex justify-center pointer-events-none">
           <div className="rounded-2xl bg-emerald-500 text-slate-950 px-8 py-3 font-black text-3xl tracking-wider shadow-2xl">
-            TOP DÉPART !
+            TOP DÉPART · M{heatNumber} !
           </div>
         </div>
       )}
@@ -462,7 +568,9 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
             >
               <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-300 tracking-wide">
                 <Users className="w-3.5 h-3.5" />
-                {room.phase === 'lobby' ? `Grille · ${room.code}` : `${room.code} · ${playerCount}`}
+                {room.phase === 'lobby'
+                  ? `Grille M${heatNumber} · ${room.code}`
+                  : `M${heatNumber} · ${room.code}`}
               </span>
               <span className="text-[11px] font-mono font-bold text-white">
                 {room.phase === 'lobby' && room.waitEndsAtMs && waitRemSec > 0 ? (
@@ -472,7 +580,7 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
                   </span>
                 ) : localRankIdx >= 0 ? (
                   room.phase === 'lobby'
-                    ? `P${localGridNumber}`
+                    ? `${readyCount}/${connectedPlayers.length} ✓`
                     : `#${localRankIdx + 1}/${standings.length}`
                 ) : (
                   'Salon'
@@ -503,13 +611,17 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
                         <span className="truncate">{p.name}</span>
                       </div>
                       <span className="font-mono text-[10px] text-slate-300 shrink-0 ml-1">
-                        {p.finished
-                          ? formatRaceTime(p.finishTimeSec)
-                          : room.phase === 'running'
-                            ? `T${p.currentLap}/${room.settings.laps}`
-                            : p.speedKmh < 2
-                              ? 'Grille'
-                              : `${Math.round(p.speedKmh)} km/h`}
+                        {p.finished ? (
+                          formatRaceTime(p.finishTimeSec)
+                        ) : room.phase === 'running' ? (
+                          `T${p.currentLap}/${room.settings.laps}`
+                        ) : p.ready ? (
+                          <span className="text-emerald-300 font-bold">Prêt ✓</span>
+                        ) : p.speedKmh < 2 ? (
+                          'Grille'
+                        ) : (
+                          `${Math.round(p.speedKmh)} km/h`
+                        )}
                       </span>
                     </div>
                   );
@@ -519,7 +631,7 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
         </div>
       )}
 
-      {/* Finish / Podium Modal */}
+      {/* Finish / Podium Modal with Heat Standings & FISLY Series Classification */}
       {showPodium && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-3">
           <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl bg-[#0b121e] border border-amber-400/40 shadow-2xl text-white">
@@ -538,14 +650,14 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
                 <div>
                   <div className="font-display text-lg font-extrabold leading-tight tracking-tight">
                     {localRankIdx === 0
-                      ? 'VICTOIRE · 1er !'
+                      ? `VICTOIRE · Manche ${heatNumber} !`
                       : localRankIdx === 1
-                        ? 'ARRIVÉE · 2e place !'
+                        ? `ARRIVÉE · 2e (Manche ${heatNumber})`
                         : localRankIdx === 2
-                          ? 'ARRIVÉE · 3e place !'
+                          ? `ARRIVÉE · 3e (Manche ${heatNumber})`
                           : localRankIdx > 2
-                            ? `ARRIVÉE · ${localRankIdx + 1}e place`
-                            : 'ARRIVÉE DE LA MANCHE !'}
+                            ? `ARRIVÉE · ${localRankIdx + 1}e (M${heatNumber})`
+                            : `ARRIVÉE · Manche ${heatNumber}`}
                   </div>
                   <div className="text-[11px] text-slate-300 mt-0.5">
                     Salon {room.code} ·{' '}
@@ -563,8 +675,34 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
               <Flag className="w-5 h-5 text-emerald-300 shrink-0" />
             </div>
 
-            <div className="p-4 space-y-2 max-h-72 overflow-y-auto">
-              {standings.map((p, idx) => {
+            {/* 2-Tab Switch: Current Heat vs FISLY Cumulative Series */}
+            <div className="px-4 pt-3 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPodiumTab('heat')}
+                className={`flex-1 h-9 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  podiumTab === 'heat'
+                    ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                    : 'bg-slate-900 border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                Manche {heatNumber}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPodiumTab('series')}
+                className={`flex-1 h-9 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  podiumTab === 'series'
+                    ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
+                    : 'bg-slate-900 border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                Général série ({heatNumber}M)
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2 max-h-68 overflow-y-auto">
+              {(podiumTab === 'heat' ? standings : seriesStandings).map((p, idx) => {
                 const isMe = p.id === localPlayerId;
                 const badgeColor =
                   idx === 0
@@ -599,12 +737,20 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
                           {p.isHost && <Crown className="w-3 h-3 text-amber-400 shrink-0" />}
                         </div>
                         <div className="text-[10px] font-mono text-slate-400">
-                          Voile {p.sailSizeId}m² · #{p.sailNumber}
+                          {podiumTab === 'series'
+                            ? `${p.racesCompleted} manche${p.racesCompleted > 1 ? 's' : ''} · ${p.wins} victoire${p.wins > 1 ? 's' : ''}`
+                            : `Voile ${p.sailSizeId}m² · #${p.sailNumber}`}
                         </div>
                       </div>
                     </div>
                     <div className="text-right font-mono text-xs font-bold shrink-0">
-                      {p.finished ? (
+                      {podiumTab === 'series' ? (
+                        <span className="text-amber-300">
+                          {p.racesCompleted > 0
+                            ? `${p.seriesPoints} pt${p.seriesPoints > 1 ? 's' : ''}`
+                            : '—'}
+                        </span>
+                      ) : p.finished ? (
                         <span className="text-emerald-300">
                           {formatRaceTime(p.finishTimeSec)}
                         </span>
@@ -617,18 +763,46 @@ export const MultiplayerHud: React.FC<MultiplayerHudProps> = ({
                   </div>
                 );
               })}
+              {podiumTab === 'series' && (
+                <p className="text-[10px] text-slate-400 text-center pt-1">
+                  Barème FISLY : 1er = 1 pt, 2e = 2 pts… le plus petit total mène la série.
+                </p>
+              )}
+            </div>
+
+            {/* Quick-Chat reaction row right on the podium ("Bien joué !", "Encore une ?") */}
+            <div className="px-4 pb-2 flex flex-wrap gap-1.5 justify-center">
+              {(['Bien joué !', 'Beau départ !', 'Encore une ?'] as const).map((phrase) => (
+                <button
+                  key={phrase}
+                  type="button"
+                  onClick={() => onSendChat(phrase)}
+                  className="h-7 px-2.5 rounded-lg bg-white/8 hover:bg-sky-500/20 border border-white/12 text-[11px] font-bold text-slate-200 cursor-pointer"
+                >
+                  {phrase}
+                </button>
+              ))}
             </div>
 
             <div className="p-4 pt-2 flex flex-col sm:flex-row gap-2 border-t border-white/10">
               {isHost ? (
-                <button
-                  type="button"
-                  onClick={onStartRace}
-                  className="flex-1 h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  Revanche sur la grille (5s)
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onStartRace}
+                    className="flex-1 h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    Manche {heatNumber + 1} (5s)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onReturnToLobby}
+                    className="h-11 px-3.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-bold text-sky-200 cursor-pointer"
+                  >
+                    Retour grille
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"

@@ -23,15 +23,20 @@ export interface MultiplayerRoomSettings {
   sandType: SandType;
   /** Seconds to wait for players before auto-starting the 5s grid countdown (0 = manual only) */
   waitDurationSec: number;
+  /** Public rooms appear in the live club lobby list; private rooms are joined by code/link only */
+  isPublic?: boolean;
 }
 
 export type RaceRoomEventKind =
   | 'joined'
   | 'left'
+  | 'ready'
+  | 'all_ready'
   | 'wait_started'
   | 'wait_extended'
   | 'manual_start'
-  | 'waiting_more';
+  | 'waiting_more'
+  | 'next_heat';
 
 export interface RaceRoomEvent {
   id: number;
@@ -39,6 +44,38 @@ export interface RaceRoomEvent {
   actorName?: string;
   playerCount: number;
   atMs: number;
+}
+
+export interface RaceChatMessage {
+  id: number;
+  playerId: string;
+  senderName: string;
+  hullColor: string;
+  text: string;
+  atMs: number;
+}
+
+export const QUICK_CHAT_PRESETS = [
+  'Prêt !',
+  'Bonne manche !',
+  'Beau départ !',
+  'À la bouée !',
+  'Bien joué !',
+  'Encore une ?',
+] as const;
+
+export interface PublicRoomSummary {
+  code: string;
+  hostName: string;
+  spotId: string;
+  courseMode: Exclude<QuickCourseMode, 'free'>;
+  laps: number;
+  windKts: number;
+  phase: RaceRoomPhase;
+  heatNumber: number;
+  playerCount: number;
+  maxPlayers: number;
+  readyCount: number;
 }
 
 export interface RaceKinematicsPayload {
@@ -62,9 +99,15 @@ export interface RacePlayerState extends MultiplayerProfile, RaceKinematicsPaylo
   id: string;
   isHost: boolean;
   connected: boolean;
+  ready: boolean;
   gridSlot: number;
   finished: boolean;
   finishTimeSec: number | null;
+  /** Cumulative FISLY low-point series score across heats in this room (lower is better) */
+  seriesPoints: number;
+  racesCompleted: number;
+  wins: number;
+  lastHeatRank: number | null;
   lastUpdatedMs: number;
 }
 
@@ -72,11 +115,13 @@ export interface RaceRoomSnapshot {
   code: string;
   phase: RaceRoomPhase;
   hostId: string;
+  heatNumber: number;
   settings: MultiplayerRoomSettings;
   waitEndsAtMs: number | null;
   countdownEndsAtMs: number | null;
   raceStartedAtMs: number | null;
   lastEvent: RaceRoomEvent | null;
+  chatMessages: RaceChatMessage[];
   players: RacePlayerState[];
   serverTimeMs: number;
 }
@@ -111,9 +156,19 @@ export type ClientToServerMessage =
   | {
       type: 'room:start_race';
       countdownSec?: number;
+      /** Required when intentionally interrupting an active countdown/running heat */
+      force?: boolean;
     }
   | {
       type: 'room:return_lobby';
+    }
+  | {
+      type: 'player:ready';
+      ready: boolean;
+    }
+  | {
+      type: 'room:chat';
+      text: string;
     }
   | {
       type: 'player:profile';
@@ -132,6 +187,7 @@ export type ClientToServerMessage =
     }
   | {
       type: 'ping';
+      clientSentMs?: number;
     };
 
 export type ServerToClientMessage =
@@ -143,6 +199,10 @@ export type ServerToClientMessage =
   | {
       type: 'room:snapshot';
       snapshot: RaceRoomSnapshot;
+    }
+  | {
+      type: 'room:chat';
+      message: RaceChatMessage;
     }
   | {
       type: 'player:delta';
@@ -157,6 +217,7 @@ export type ServerToClientMessage =
   | {
       type: 'pong';
       serverTimeMs: number;
+      clientSentMs?: number;
     };
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -181,6 +242,10 @@ export function sanitizePilotName(raw: string): string {
   return cleaned || 'Pilote CVBM';
 }
 
+export function sanitizeChatText(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').slice(0, 80);
+}
+
 export function sortRaceStandings(players: RacePlayerState[]): RacePlayerState[] {
   return [...players].sort((a, b) => {
     if (a.finished && b.finished) {
@@ -188,6 +253,26 @@ export function sortRaceStandings(players: RacePlayerState[]): RacePlayerState[]
     }
     if (a.finished !== b.finished) return a.finished ? -1 : 1;
     if (b.progressScore !== a.progressScore) return b.progressScore - a.progressScore;
+    return a.gridSlot - b.gridSlot;
+  });
+}
+
+/** FISLY low-point series standings across heats (1st = 1pt, 2nd = 2pts, fewer points wins) */
+export function sortSeriesStandings(players: RacePlayerState[]): RacePlayerState[] {
+  return [...players].sort((a, b) => {
+    const aHas = a.racesCompleted > 0;
+    const bHas = b.racesCompleted > 0;
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    if (aHas && bHas) {
+      // Compare average points per heat if a latecomer joined mid-series, or raw points if same heats
+      if (a.racesCompleted === b.racesCompleted && a.seriesPoints !== b.seriesPoints) {
+        return a.seriesPoints - b.seriesPoints;
+      }
+      if (a.seriesPoints !== b.seriesPoints) {
+        return a.seriesPoints - b.seriesPoints;
+      }
+      if (b.wins !== a.wins) return b.wins - a.wins;
+    }
     return a.gridSlot - b.gridSlot;
   });
 }

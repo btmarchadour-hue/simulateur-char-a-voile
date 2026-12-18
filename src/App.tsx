@@ -56,6 +56,8 @@ import {
   type MultiplayerProfile,
   type MultiplayerRoomSettings,
   type MultiplayerTransportKind,
+  type PublicRoomSummary,
+  type RaceChatMessage,
   type RaceRoomSnapshot,
   sanitizePilotName,
   sanitizeRoomCode,
@@ -463,6 +465,9 @@ export function App(): React.ReactElement {
   const [mpConnecting, setMpConnecting] = useState<boolean>(false);
   const [mpTransport, setMpTransport] = useState<MultiplayerTransportKind>('offline');
   const [mpError, setMpError] = useState<string | null>(null);
+  const [mpPublicRooms, setMpPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const [mpLoadingPublicRooms, setMpLoadingPublicRooms] = useState<boolean>(false);
+  const [mpLatestChat, setMpLatestChat] = useState<RaceChatMessage | null>(null);
 
   const mpClientRef = useRef<MultiplayerRaceClient | null>(null);
   const mpRoomRef = useRef<RaceRoomSnapshot | null>(null);
@@ -2607,6 +2612,9 @@ export function App(): React.ReactElement {
       onRemoteDelta: (playerId, state) => {
         sceneRef.current?.applyRemoteRacerDelta(playerId, state);
       },
+      onChatMessage: (message) => {
+        setMpLatestChat(message);
+      },
       onSnapshot: (snapshot, localId) => {
         mpRoomRef.current = snapshot;
         mpLocalIdRef.current = localId;
@@ -2614,6 +2622,7 @@ export function App(): React.ReactElement {
         setMpLocalId(localId);
 
         if (!snapshot) {
+          setMpLatestChat(null);
           sceneRef.current?.syncRemoteRacers([], null);
           sceneRef.current?.syncStartGrid(null);
           lastMpPhaseRef.current = 'idle';
@@ -2815,36 +2824,62 @@ export function App(): React.ReactElement {
     };
   }, [handleActivateGyro]);
 
-  const handleCreateMultiplayerRoom = useCallback(() => {
+  const refreshPublicRooms = useCallback(async () => {
     const client = mpClientRef.current;
-    const sim = simRef.current;
     if (!client) return;
-    ensureAudioReadyOnGesture();
-    const activeW = weatherMap[activeSpotId];
-    const roomSettings: MultiplayerRoomSettings = {
-      spotId: activeSpotId,
-      courseMode:
-        courseMode === 'triangle' || courseMode === 'test_2' || courseMode === 'test_3'
-          ? courseMode
-          : 'banane',
-      laps: chronoLaps,
-      windKts: sim ? sim.wind.speedKts : activeW.windKts,
-      windDirDeg: sim ? sim.wind.fromDeg : activeW.windFromDeg,
+    setMpLoadingPublicRooms(true);
+    try {
+      const list = await client.fetchPublicRooms();
+      setMpPublicRooms(list);
+    } finally {
+      setMpLoadingPublicRooms(false);
+    }
+  }, []);
+
+  // Poll live public rooms automatically whenever the user opens the Multiplayer modal outside a room
+  useEffect(() => {
+    if (!raceLobbyOpen || mpRoom) return;
+    void refreshPublicRooms();
+    const id = window.setInterval(() => {
+      void refreshPublicRooms();
+    }, 4500);
+    return () => window.clearInterval(id);
+  }, [raceLobbyOpen, mpRoom, refreshPublicRooms]);
+
+  const handleCreateMultiplayerRoom = useCallback(
+    (isPublic = true) => {
+      const client = mpClientRef.current;
+      const sim = simRef.current;
+      if (!client) return;
+      ensureAudioReadyOnGesture();
+      const activeW = weatherMap[activeSpotId];
+      const roomSettings: MultiplayerRoomSettings = {
+        spotId: activeSpotId,
+        courseMode:
+          courseMode === 'triangle' || courseMode === 'test_2' || courseMode === 'test_3'
+            ? courseMode
+            : 'banane',
+        laps: chronoLaps,
+        windKts: sim ? sim.wind.speedKts : activeW.windKts,
+        windDirDeg: sim ? sim.wind.fromDeg : activeW.windFromDeg,
+        sandType,
+        waitDurationSec: 0,
+        isPublic,
+      };
+      void client.createRoom(buildLocalMultiplayerProfile(), roomSettings).catch(() => {
+        // Error surfaced cleanly via onStatusChange
+      });
+    },
+    [
+      activeSpotId,
+      buildLocalMultiplayerProfile,
+      chronoLaps,
+      courseMode,
+      ensureAudioReadyOnGesture,
       sandType,
-      waitDurationSec: 60,
-    };
-    void client.createRoom(buildLocalMultiplayerProfile(), roomSettings).catch(() => {
-      // Error surfaced cleanly via onStatusChange
-    });
-  }, [
-    activeSpotId,
-    buildLocalMultiplayerProfile,
-    chronoLaps,
-    courseMode,
-    ensureAudioReadyOnGesture,
-    sandType,
-    weatherMap,
-  ]);
+      weatherMap,
+    ],
+  );
 
   const handleJoinMultiplayerRoom = useCallback(
     (code: string) => {
@@ -3408,8 +3443,12 @@ export function App(): React.ReactElement {
               room={mpRoom}
               localPlayerId={mpLocalId}
               syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
+              latestChat={mpLatestChat}
               onOpenLobby={() => setRaceLobbyOpen(true)}
-              onStartRace={() => mpClientRef.current?.startRace(5)}
+              onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
+              onSendChat={(text) => mpClientRef.current?.sendChat(text)}
+              onStartRace={() => mpClientRef.current?.startRace(5, false)}
+              onReturnToLobby={() => mpClientRef.current?.returnToLobby()}
               onExtendWaitTimer={(extraSec) => mpClientRef.current?.extendWaitTimer(extraSec)}
               onSetWaitTimer={(waitSec) => mpClientRef.current?.setWaitTimer(waitSec)}
               onAlignOnGrid={handleAlignOnStartGrid}
@@ -3452,6 +3491,9 @@ export function App(): React.ReactElement {
           connecting={mpConnecting}
           transport={mpTransport}
           error={mpError}
+          publicRooms={mpPublicRooms}
+          loadingPublicRooms={mpLoadingPublicRooms}
+          onRefreshPublicRooms={() => void refreshPublicRooms()}
           syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
           onChangePilotName={setPilotName}
           onCreateRoom={handleCreateMultiplayerRoom}
@@ -3459,7 +3501,9 @@ export function App(): React.ReactElement {
           onUpdateSettings={(partial) => mpClientRef.current?.updateSettings(partial)}
           onSetWaitTimer={(waitSec) => mpClientRef.current?.setWaitTimer(waitSec)}
           onExtendWaitTimer={(extraSec) => mpClientRef.current?.extendWaitTimer(extraSec)}
-          onStartRace={() => mpClientRef.current?.startRace(5)}
+          onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
+          onSendChat={(text) => mpClientRef.current?.sendChat(text)}
+          onStartRace={(force) => mpClientRef.current?.startRace(5, Boolean(force))}
           onReturnToLobby={() => mpClientRef.current?.returnToLobby()}
           onLeaveRoom={() => {
             mpClientRef.current?.leaveRoom();

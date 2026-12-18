@@ -25,6 +25,8 @@ import type {
   ClientToServerMessage,
   MultiplayerProfile,
   MultiplayerRoomSettings,
+  PublicRoomSummary,
+  RaceChatMessage,
   RacePlayerState,
   RaceRoomEvent,
   RaceRoomEventKind,
@@ -36,8 +38,10 @@ import {
   computeGridStartPose,
   generateRoomCode,
   getMultiplayerGridOrigin,
+  sanitizeChatText,
   sanitizePilotName,
   sanitizeRoomCode,
+  sortRaceStandings,
 } from './src/sim/multiplayerTypes.ts';
 
 interface ServerPlayer extends RacePlayerState {
@@ -49,6 +53,8 @@ interface ServerRoom {
   code: string;
   phase: RaceRoomPhase;
   hostId: string;
+  heatNumber: number;
+  heatScored: boolean;
   settings: MultiplayerRoomSettings;
   waitEndsAtMs: number | null;
   waitTimer: ReturnType<typeof setTimeout> | null;
@@ -57,6 +63,8 @@ interface ServerRoom {
   countdownTimer: ReturnType<typeof setTimeout> | null;
   lastEvent: RaceRoomEvent | null;
   eventSeq: number;
+  chatMessages: RaceChatMessage[];
+  chatSeq: number;
   players: Map<string, ServerPlayer>;
 }
 
@@ -108,11 +116,13 @@ function buildSnapshot(room: ServerRoom): RaceRoomSnapshot {
     code: room.code,
     phase: room.phase,
     hostId: room.hostId,
+    heatNumber: room.heatNumber,
     settings: { ...room.settings },
     waitEndsAtMs: room.waitEndsAtMs,
     countdownEndsAtMs: room.countdownEndsAtMs,
     raceStartedAtMs: room.raceStartedAtMs,
     lastEvent: room.lastEvent ? { ...room.lastEvent } : null,
+    chatMessages: room.chatMessages.slice(-20),
     players,
     serverTimeMs: Date.now(),
   };
@@ -127,6 +137,40 @@ function broadcastSnapshot(room: ServerRoom, excludePlayerId?: string): void {
     if (excludePlayerId && p.id === excludePlayerId) continue;
     sendRawSafe(p.ws, payload);
   }
+}
+
+function broadcastChatMessage(room: ServerRoom, message: RaceChatMessage): void {
+  const payload = JSON.stringify({
+    type: 'room:chat',
+    message,
+  } satisfies ServerToClientMessage);
+  for (const p of room.players.values()) {
+    sendRawSafe(p.ws, payload);
+  }
+}
+
+/** Award FISLY low-point series scores once per completed heat (1st = 1pt, 2nd = 2pts...) */
+function scoreCompletedHeat(room: ServerRoom): void {
+  if (room.heatScored) return;
+  const allPlayers = Array.from(room.players.values());
+  const anyFinished = allPlayers.some((p) => p.finished);
+  if (!anyFinished) return;
+
+  const ranked = sortRaceStandings(allPlayers);
+  ranked.forEach((rankedPlayer, idx) => {
+    const target = room.players.get(rankedPlayer.id);
+    if (!target) return;
+    if (target.finished || target.connected) {
+      const rank = idx + 1;
+      target.seriesPoints += rank;
+      target.racesCompleted += 1;
+      target.lastHeatRank = rank;
+      if (rank === 1 && target.finished) {
+        target.wins += 1;
+      }
+    }
+  });
+  room.heatScored = true;
 }
 
 function assignGridSlots(room: ServerRoom): void {
@@ -151,6 +195,13 @@ function startRoomCountdown(room: ServerRoom, countdownSec = 5, manualByHostName
     room.countdownTimer = null;
   }
 
+  const wasFinished = room.phase === 'finished';
+  if (wasFinished) {
+    scoreCompletedHeat(room);
+    room.heatNumber += 1;
+  }
+  room.heatScored = false;
+
   const sec = Math.max(3, Math.min(8, Math.round(countdownSec)));
   const now = Date.now();
   room.phase = 'countdown';
@@ -172,6 +223,7 @@ function startRoomCountdown(room: ServerRoom, countdownSec = 5, manualByHostName
     p.vz = 0;
     p.headingRad = pose.headingRad;
     p.speedKmh = 0;
+    p.ready = false;
     p.finished = false;
     p.finishTimeSec = null;
     p.currentLap = 1;
@@ -179,7 +231,9 @@ function startRoomCountdown(room: ServerRoom, countdownSec = 5, manualByHostName
     p.progressScore = 0;
   }
 
-  if (manualByHostName) {
+  if (wasFinished) {
+    setRoomEvent(room, 'next_heat', manualByHostName);
+  } else if (manualByHostName) {
     setRoomEvent(room, 'manual_start', manualByHostName);
   }
   broadcastSnapshot(room);
@@ -241,6 +295,7 @@ function makeDefaultPlayer(
     ws,
     disconnectTimer: null,
     connected: true,
+    ready: false,
     name: sanitizePilotName(profile.name),
     hullColor: profile.hullColor || '#1162c7',
     sailPrimaryColor: profile.sailPrimaryColor || '#1162c7',
@@ -265,6 +320,10 @@ function makeDefaultPlayer(
     progressScore: 0,
     finished: false,
     finishTimeSec: null,
+    seriesPoints: 0,
+    racesCompleted: 0,
+    wins: 0,
+    lastHeatRank: null,
     lastUpdatedMs: Date.now(),
   };
 }
@@ -348,6 +407,36 @@ async function startServer(): Promise<void> {
     let totalPlayers = 0;
     for (const r of rooms.values()) totalPlayers += r.players.size;
     res.json({ ok: true, activeRooms: rooms.size, totalPlayers });
+  });
+
+  // Live directory of public multiplayer race rooms (1-tap join like WindGP)
+  app.get('/api/race-rooms', (_req, res) => {
+    const publicRooms: PublicRoomSummary[] = [];
+    for (const r of rooms.values()) {
+      if (r.settings.isPublic === false) continue;
+      const connectedPlayers = Array.from(r.players.values()).filter((p) => p.connected);
+      if (connectedPlayers.length === 0) continue;
+      const host = r.players.get(r.hostId) ?? connectedPlayers[0];
+      publicRooms.push({
+        code: r.code,
+        hostName: host?.name ?? 'Organisateur',
+        spotId: r.settings.spotId,
+        courseMode: r.settings.courseMode,
+        laps: r.settings.laps,
+        windKts: Math.round(r.settings.windKts),
+        phase: r.phase,
+        heatNumber: r.heatNumber,
+        playerCount: r.players.size,
+        maxPlayers: MAX_PLAYERS_PER_ROOM,
+        readyCount: connectedPlayers.filter((p) => p.ready).length,
+      });
+    }
+    publicRooms.sort((a, b) => {
+      if (a.phase === 'lobby' && b.phase !== 'lobby') return -1;
+      if (b.phase === 'lobby' && a.phase !== 'lobby') return 1;
+      return b.playerCount - a.playerCount;
+    });
+    res.json({ rooms: publicRooms });
   });
 
   // ---------------------------------------------------------------------------
@@ -608,7 +697,11 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'ping') {
-        sendJson(ws, { type: 'pong', serverTimeMs: Date.now() });
+        sendJson(ws, {
+          type: 'pong',
+          serverTimeMs: Date.now(),
+          clientSentMs: msg.clientSentMs,
+        });
         return;
       }
 
@@ -625,12 +718,14 @@ async function startServer(): Promise<void> {
         const waitDurationSec =
           typeof msg.settings.waitDurationSec === 'number' && Number.isFinite(msg.settings.waitDurationSec)
             ? Math.max(0, Math.min(180, Math.round(msg.settings.waitDurationSec)))
-            : 60;
+            : 0;
 
         const room: ServerRoom = {
           code,
           phase: 'lobby',
           hostId: playerId,
+          heatNumber: 1,
+          heatScored: false,
           settings: {
             spotId: msg.settings.spotId || 'lestrevet',
             courseMode:
@@ -644,6 +739,7 @@ async function startServer(): Promise<void> {
             windDirDeg: ((Number(msg.settings.windDirDeg) || 295) % 360 + 360) % 360,
             sandType: msg.settings.sandType || 'lisse',
             waitDurationSec,
+            isPublic: msg.settings.isPublic !== false,
           },
           waitEndsAtMs: null,
           waitTimer: null,
@@ -652,6 +748,8 @@ async function startServer(): Promise<void> {
           countdownTimer: null,
           lastEvent: null,
           eventSeq: 0,
+          chatMessages: [],
+          chatSeq: 0,
           players: new Map(),
         };
 
@@ -833,6 +931,9 @@ async function startServer(): Promise<void> {
           room.settings.windDirDeg = ((s.windDirDeg % 360) + 360) % 360;
         }
         if (s.sandType) room.settings.sandType = s.sandType;
+        if (typeof s.isPublic === 'boolean') {
+          room.settings.isPublic = s.isPublic;
+        }
         if (typeof s.waitDurationSec === 'number' && Number.isFinite(s.waitDurationSec)) {
           const nextWait = Math.max(0, Math.min(180, Math.round(s.waitDurationSec)));
           room.settings.waitDurationSec = nextWait;
@@ -860,6 +961,10 @@ async function startServer(): Promise<void> {
 
       if (msg.type === 'room:start_race') {
         if (room.hostId !== playerId) return;
+        // Prevent accidental mid-race restarts unless explicitly forced by host confirmation
+        if ((room.phase === 'countdown' || room.phase === 'running') && !msg.force) {
+          return;
+        }
         startRoomCountdown(room, msg.countdownSec ?? 5, player.name);
         return;
       }
@@ -871,10 +976,33 @@ async function startServer(): Promise<void> {
           room.countdownTimer = null;
         }
         clearRoomWaitTimer(room);
+        const hadScoredOrFinished =
+          room.phase === 'finished' ||
+          Array.from(room.players.values()).some((p) => p.finished);
+        if (hadScoredOrFinished) {
+          scoreCompletedHeat(room);
+          room.heatNumber += 1;
+        }
+        room.heatScored = false;
         room.phase = 'lobby';
         room.countdownEndsAtMs = null;
         room.raceStartedAtMs = null;
+        const gridOrigin = getMultiplayerGridOrigin(room.settings.courseMode);
         for (const p of room.players.values()) {
+          const pose = computeGridStartPose(
+            gridOrigin.startX,
+            gridOrigin.startZ,
+            gridOrigin.nextX,
+            gridOrigin.nextZ,
+            p.gridSlot,
+          );
+          p.x = pose.x;
+          p.z = pose.z;
+          p.vx = 0;
+          p.vz = 0;
+          p.headingRad = pose.headingRad;
+          p.speedKmh = 0;
+          p.ready = false;
           p.finished = false;
           p.finishTimeSec = null;
           p.progressScore = 0;
@@ -883,6 +1011,50 @@ async function startServer(): Promise<void> {
           scheduleRoomWaitTimer(room, room.settings.waitDurationSec);
         }
         broadcastSnapshot(room);
+        return;
+      }
+
+      if (msg.type === 'player:ready') {
+        if (room.phase !== 'lobby') return;
+        player.ready = Boolean(msg.ready);
+        const connectedPlayers = Array.from(room.players.values()).filter((p) => p.connected);
+        const allReady =
+          connectedPlayers.length >= 2 && connectedPlayers.every((p) => p.ready);
+        if (allReady) {
+          setRoomEvent(room, 'all_ready', player.name);
+        } else if (player.ready) {
+          setRoomEvent(room, 'ready', player.name);
+        }
+        broadcastSnapshot(room);
+        return;
+      }
+
+      if (msg.type === 'room:chat') {
+        const text = sanitizeChatText(msg.text || '');
+        if (!text) return;
+        room.chatSeq += 1;
+        const chatMsg: RaceChatMessage = {
+          id: room.chatSeq,
+          playerId: player.id,
+          senderName: player.name,
+          hullColor: player.hullColor,
+          text,
+          atMs: Date.now(),
+        };
+        room.chatMessages.push(chatMsg);
+        if (room.chatMessages.length > 20) {
+          room.chatMessages.splice(0, room.chatMessages.length - 20);
+        }
+        broadcastChatMessage(room, chatMsg);
+        // Helpful shortcut: tapping "Prêt !" quick-chat while in lobby also marks pilot ready
+        if (room.phase === 'lobby' && !player.ready && /^pr[eê]t\b/i.test(text)) {
+          player.ready = true;
+          const connectedPlayers = Array.from(room.players.values()).filter((p) => p.connected);
+          const allReady =
+            connectedPlayers.length >= 2 && connectedPlayers.every((p) => p.ready);
+          setRoomEvent(room, allReady ? 'all_ready' : 'ready', player.name);
+          broadcastSnapshot(room);
+        }
         return;
       }
 
@@ -944,6 +1116,7 @@ async function startServer(): Promise<void> {
         const allFinished = Array.from(room.players.values()).every((p) => p.finished || !p.connected);
         if (allFinished) {
           room.phase = 'finished';
+          scoreCompletedHeat(room);
         }
         broadcastSnapshot(room);
         return;
