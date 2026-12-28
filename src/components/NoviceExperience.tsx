@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  Download,
   GraduationCap,
   Home,
   MoreHorizontal,
@@ -14,8 +15,10 @@ import {
   Navigation,
   Pause,
   Play,
+  QrCode,
   RotateCcw,
   Share2,
+  ShieldCheck,
   SkipBack,
   SkipForward,
   Volume2,
@@ -24,31 +27,54 @@ import {
   X,
 } from 'lucide-react';
 import type { AppUiMode } from '../sim/mobileMotion';
+import { downloadClubDiplomaPng } from '../sim/diplomaGenerator';
 import {
+  NOVICE_APPARENT_WIND_STAGES,
+  NOVICE_APPARENT_WIND_TARGET_SEC,
+  NOVICE_BEACH_HAZARDS_STAGES,
+  NOVICE_CLEAN_START_STAGES,
   NOVICE_DEMO_STEPS,
   NOVICE_GUST_STAGES,
   NOVICE_PARKING_STAGES,
   NOVICE_PRACTICE_STAGES,
+  NOVICE_RIGHT_OF_WAY_STAGES,
+  NOVICE_SMOOTH_GYBE_STAGES,
   NOVICE_TWO_WHEELS_STAGES,
   NOVICE_TWO_WHEELS_TARGET_SEC,
+  NOVICE_UPWIND_TACK_STAGES,
   type NoviceActivityId,
+  type NoviceApparentWindStageId,
+  type NoviceBeachHazardsStageId,
+  type NoviceCleanStartStageId,
+  type NoviceFinalCourseHudState,
   type NoviceGustStageId,
   type NoviceParkingStageId,
   type NovicePracticeStageId,
+  type NoviceRightOfWayStageId,
+  type NoviceSmoothGybeStageId,
   type NoviceTwoWheelsStageId,
+  type NoviceUpwindTackStageId,
 } from '../sim/noviceDemo';
 import {
+  ALL_SCHOOL_MODULE_IDS,
   classifyPointOfSail,
+  computeSchoolPrepStatus,
   countCompletedSchoolModules,
+  formatSchoolDurationSec,
+  SCHOOL_CATEGORY_LABELS,
   SCHOOL_MODULES,
+  SCHOOL_QUIZ_PASS_SCORE,
   SCHOOL_QUIZ_QUESTIONS,
+  type SchoolModuleCategory,
   type SchoolModuleId,
   type SchoolProgressState,
 } from '../sim/schoolCurriculum';
+import type { StageClientState } from '../sim/stageClient';
 import type { CameraMode, SimTelemetry } from '../sim/types';
 import { useViewportLayout } from '../sim/useViewportLayout';
 import { ClubLogo } from './ClubLogo';
 import { SchoolWindLabPanel } from './SchoolWindLabPanel';
+import type { SchoolModalAccessMode } from './SchoolStageModal';
 
 export type NovicePhase = 'intro' | 'demo' | 'practice';
 
@@ -71,6 +97,20 @@ interface NoviceExperienceProps {
   parkingStage: NoviceParkingStageId;
   parkingDistM: number;
   parkingFeedback: 'none' | 'short' | 'overshot';
+  cleanStartStage: NoviceCleanStartStageId;
+  cleanStartStallWarn: boolean;
+  upwindTackStage: NoviceUpwindTackStageId;
+  upwindTackCount: number;
+  upwindDistM: number;
+  smoothGybeStage: NoviceSmoothGybeStageId;
+  apparentWindStage: NoviceApparentWindStageId;
+  apparentWindHoldSec: number;
+  rightOfWayStage: NoviceRightOfWayStageId;
+  rightOfWayDistM: number;
+  beachHazardsStage: NoviceBeachHazardsStageId;
+  beachHazardsDistM: number;
+  beachHazardsInSoftSand: boolean;
+  finalCourseHud: NoviceFinalCourseHudState;
   showSailVectors: boolean;
   showWindRose: boolean;
   showWindField: boolean;
@@ -79,6 +119,7 @@ interface NoviceExperienceProps {
   labWindFromDeg: number;
   simTimeScale: number;
   schoolProgress: SchoolProgressState;
+  stageState: StageClientState;
   spotifyActive: boolean;
   onStartDemo: () => void;
   onStartPractice: (activity?: NoviceActivityId) => void;
@@ -93,7 +134,9 @@ interface NoviceExperienceProps {
   onChangeLabWindFromDeg: (deg: number) => void;
   onChangeSimTimeScale: (scale: number) => void;
   onUpdateStudentName: (name: string) => void;
+  onUpdateClubName: (clubName: string) => void;
   onRecordQuizScore: (score: number) => void;
+  onOpenStageModal: (mode?: SchoolModalAccessMode) => void;
   onOpenSpotify: () => void;
   onResetPractice: () => void;
   onTouchSteer: (steer: number | null) => void;
@@ -119,6 +162,20 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   parkingStage,
   parkingDistM,
   parkingFeedback,
+  cleanStartStage,
+  cleanStartStallWarn,
+  upwindTackStage,
+  upwindTackCount,
+  upwindDistM,
+  smoothGybeStage,
+  apparentWindStage,
+  apparentWindHoldSec,
+  rightOfWayStage,
+  rightOfWayDistM,
+  beachHazardsStage,
+  beachHazardsDistM,
+  beachHazardsInSoftSand,
+  finalCourseHud,
   showSailVectors,
   showWindRose,
   showWindField,
@@ -127,6 +184,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   labWindFromDeg,
   simTimeScale,
   schoolProgress,
+  stageState,
   spotifyActive,
   onStartDemo,
   onStartPractice,
@@ -141,7 +199,9 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   onChangeLabWindFromDeg,
   onChangeSimTimeScale,
   onUpdateStudentName,
+  onUpdateClubName,
   onRecordQuizScore,
+  onOpenStageModal,
   onOpenSpotify,
   onResetPractice,
   onTouchSteer,
@@ -164,6 +224,13 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   const [sheetDragging, setSheetDragging] = useState(false);
   const [dismissedVictory, setDismissedVictory] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [labDockOpen, setLabDockOpen] = useState<boolean>(() => !(width < 960 || isShortLandscape));
+
+  useEffect(() => {
+    if (activity === 'wind_lab') {
+      setLabDockOpen(!(isCompactScreen || isShortLandscape));
+    }
+  }, [activity, isCompactScreen, isShortLandscape]);
 
   const steerTrackRef = useRef<HTMLDivElement | null>(null);
   const sheetTrackRef = useRef<HTMLDivElement | null>(null);
@@ -177,8 +244,57 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   const currentGustSpec = NOVICE_GUST_STAGES[gustStage];
   const currentTwoWheelsSpec = NOVICE_TWO_WHEELS_STAGES[twoWheelsStage];
   const currentParkingSpec = NOVICE_PARKING_STAGES[parkingStage];
+  const currentCleanStartSpec = NOVICE_CLEAN_START_STAGES[cleanStartStage];
+  const currentUpwindTackSpec = NOVICE_UPWIND_TACK_STAGES[upwindTackStage];
+  const currentSmoothGybeSpec = NOVICE_SMOOTH_GYBE_STAGES[smoothGybeStage];
+  const currentApparentWindSpec = NOVICE_APPARENT_WIND_STAGES[apparentWindStage];
+  const currentRightOfWaySpec = NOVICE_RIGHT_OF_WAY_STAGES[rightOfWayStage];
+  const currentBeachHazardsSpec = NOVICE_BEACH_HAZARDS_STAGES[beachHazardsStage];
   const isLastDemoStep = demoStepIndex >= NOVICE_DEMO_STEPS.length - 1;
-  const completedModulesCount = countCompletedSchoolModules(schoolProgress);
+
+  // Custom session filtering: when a student joins a programmed stage from Jérôme,
+  // filter the curriculum & completion tracking to the exact chosen ateliers & Quiz toggle.
+  const isCustomStudentSession = Boolean(
+    stageState.role === 'student' &&
+      stageState.session?.selectedModules &&
+      stageState.session.selectedModules.length > 0,
+  );
+  const activeModuleIds: SchoolModuleId[] = isCustomStudentSession
+    ? (stageState.session!.selectedModules as SchoolModuleId[])
+    : ALL_SCHOOL_MODULE_IDS;
+  const activeIncludeQuiz: boolean = isCustomStudentSession
+    ? stageState.session!.includeQuiz !== false
+    : true;
+  const activeModules = SCHOOL_MODULES.filter((m) => activeModuleIds.includes(m.id));
+  const activePracticeModules = activeModules.filter(
+    (m): m is (typeof SCHOOL_MODULES)[number] & { id: NoviceActivityId } => m.id !== 'demo',
+  );
+
+  const completedModulesCount = countCompletedSchoolModules(schoolProgress, activeModuleIds);
+  const prepStatus = computeSchoolPrepStatus(
+    schoolProgress.completedModules,
+    schoolProgress.bestQuizScore,
+    activeModuleIds,
+    activeIncludeQuiz,
+  );
+  const activeDirectiveMod =
+    stageState.role === 'student' && stageState.session?.activeDirective
+      ? SCHOOL_MODULES.find((m) => m.id === stageState.session?.activeDirective) ?? null
+      : null;
+
+  const handleDownloadMyDiploma = () => {
+    downloadClubDiplomaPng({
+      studentName: schoolProgress.studentName,
+      clubName: stageState.session?.clubName || schoolProgress.clubName,
+      groupName: stageState.session?.groupName,
+      instructorName: stageState.session?.instructorName,
+      completedModules: schoolProgress.completedModules,
+      bestQuizScore: schoolProgress.bestQuizScore,
+      bestFinalCourseSec: schoolProgress.bestFinalCourseSec,
+      selectedModules: activeModuleIds,
+      includeQuiz: activeIncludeQuiz,
+    });
+  };
 
   const displaySteer =
     touchSteerVal !== null ? touchSteerVal : telemetry ? telemetry.steer : 0;
@@ -195,7 +311,17 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   };
 
   const nextRecommendedModule =
-    SCHOOL_MODULES.find((m) => !schoolProgress.completedModules[m.id]) ?? SCHOOL_MODULES[0];
+    activeModules.find((m) => !schoolProgress.completedModules[m.id]) ??
+    activeModules[0] ??
+    SCHOOL_MODULES[0];
+
+  const getNextAfterActivity = (currentId: NoviceActivityId) => {
+    const idx = activeModules.findIndex((m) => m.id === currentId);
+    if (idx >= 0 && idx + 1 < activeModules.length) {
+      return activeModules[idx + 1];
+    }
+    return null;
+  };
 
   const handleOpenClubMode = () => {
     onSwitchUiMode(isCompactScreen ? 'mobile' : 'pc');
@@ -229,14 +355,15 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
 
   const handleSharePassport = async () => {
     const name = schoolProgress.studentName.trim() || 'Pilote stagiaire';
-    const quizLine =
-      schoolProgress.bestQuizScore !== null
-        ? `Quiz sécurité : ${schoolProgress.bestQuizScore}/${SCHOOL_QUIZ_QUESTIONS.length}`
-        : 'Quiz sécurité : en cours';
-    const text = `Passeport École Char à Voile (CVBM Lestrevet) — ${name} · ${completedModulesCount}/${SCHOOL_MODULES.length} ateliers validés · ${quizLine}. Prêt pour la plage !`;
+    const quizLine = activeIncludeQuiz
+      ? schoolProgress.bestQuizScore !== null
+        ? ` · Quiz sécurité : ${schoolProgress.bestQuizScore}/${SCHOOL_QUIZ_QUESTIONS.length}`
+        : ' · Quiz sécurité : en cours'
+      : '';
+    const text = `Carnet de préparation Char à Voile (CVBM Lestrevet) — ${name} · ${completedModulesCount}/${activeModules.length} ateliers validés${quizLine}. Prêt pour la plage !`;
     try {
       if (navigator.share) {
-        await navigator.share({ title: 'Passeport École CVBM', text });
+        await navigator.share({ title: 'Carnet École CVBM', text });
         return;
       }
       await navigator.clipboard?.writeText(text);
@@ -319,14 +446,13 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   // =========================================================================
   if (phase === 'intro') {
     const activeQuestion = SCHOOL_QUIZ_QUESTIONS[quizIndex];
-    const passportReady =
-      completedModulesCount >= 4 && (schoolProgress.bestQuizScore ?? 0) >= 5;
+    const passportReady = prepStatus.isReadyForBeach;
 
     return (
       <div className="fixed inset-0 z-30 pointer-events-none flex flex-col">
         {/* Strict 3-Zone Editorial Top Bar (Single row, crisp daylight coastal style) */}
         <header
-          className="pointer-events-auto shrink-0 bg-[#f8fafc]/96 border-b border-slate-900/10 text-slate-900 flex items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6"
+          className="pointer-events-auto shrink-0 bg-[#f8fafc]/96 border-b border-slate-900/10 text-slate-900 flex items-center justify-between gap-3 sm:gap-6 px-3.5 sm:px-6"
           style={{
             paddingTop: isShortLandscape
               ? 'max(0.45rem, env(safe-area-inset-top))'
@@ -345,7 +471,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
           {/* Zone 2: Clean Single-Line Navigation Links */}
           <nav
             aria-label="Navigation École"
-            className="flex items-center gap-4 sm:gap-7 text-xs sm:text-sm font-semibold overflow-x-auto no-scrollbar"
+            className="flex items-center gap-3.5 sm:gap-5 text-xs sm:text-sm font-semibold overflow-x-auto no-scrollbar"
           >
             <button
               type="button"
@@ -356,14 +482,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                   : 'border-transparent text-slate-500 hover:text-slate-900'
               }`}
             >
-              Parcours École
-            </button>
-            <button
-              type="button"
-              onClick={() => launchModule('wind_lab')}
-              className="py-1 whitespace-nowrap shrink-0 border-b-2 border-transparent text-slate-500 hover:text-slate-900 transition-colors cursor-pointer"
-            >
-              Briefing Moniteur
+              Parcours
             </button>
             <button
               type="button"
@@ -374,7 +493,27 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                   : 'border-transparent text-slate-500 hover:text-slate-900'
               }`}
             >
-              Quiz &amp; Passeport
+              Carnet &amp; Attestation
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenStageModal('student')}
+              className={`py-1 whitespace-nowrap shrink-0 border-b-2 border-transparent transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                stageState.session
+                  ? 'text-emerald-700 hover:text-emerald-900'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {stageState.session ? `Séance · ${stageState.session.code}` : 'Rejoindre séance'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenStageModal('admin')}
+              className="py-1 whitespace-nowrap shrink-0 border-b-2 border-transparent text-slate-500 hover:text-sky-800 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Espace Moniteur
             </button>
           </nav>
 
@@ -383,7 +522,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             <button
               type="button"
               onClick={handleOpenClubMode}
-              className="min-h-[38px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
             >
               Plage &amp; Club
             </button>
@@ -429,85 +568,221 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             >
               {introTab === 'curriculum' ? (
                 <>
-                  {/* Editorial Heading + Quiet Unboxed Metadata */}
+                  {/* Programmed Session Banner & Optional Instructor Welcome Note */}
+                  {isCustomStudentSession && stageState.session && (
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-900">
+                        <span>
+                          Programme · {stageState.session.groupName} ({stageState.session.instructorName})
+                        </span>
+                        <span className="font-mono-tabular text-emerald-700">
+                          Code {stageState.session.code}
+                        </span>
+                      </div>
+                      {stageState.session.instructorNote && (
+                        <p className="text-xs text-emerald-950 leading-relaxed">
+                          « {stageState.session.instructorNote} »
+                        </p>
+                      )}
+                      <div className="text-[11px] text-emerald-800 font-medium">
+                        {activeModules.length} atelier{activeModules.length > 1 ? 's' : ''} sélectionné
+                        {activeModules.length > 1 ? 's' : ''}
+                        {activeIncludeQuiz ? ' + Quiz sécurité' : ' · Sans quiz'}
+                        {stageState.session.scheduledDate
+                          ? ` · Plage le ${stageState.session.scheduledDate}`
+                          : ''}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Class Directive Banner when student is connected to an instructor session */}
+                  {activeDirectiveMod && (
+                    <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-sky-800">
+                          Consigne en direct · {stageState.session?.groupName}
+                        </div>
+                        <div className="font-display text-sm font-bold text-slate-950 truncate">
+                          {activeDirectiveMod.number}. {activeDirectiveMod.title}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => launchModule(activeDirectiveMod.id)}
+                        className="min-h-[38px] px-3.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer"
+                      >
+                        Lancer
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Editorial Heading + Honest Preparation Status */}
                   <div className="space-y-2">
-                    <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
-                      <span>Plage de Lestrevet · Finistère</span>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-500">
+                      <span className="font-bold" style={{ color: prepStatus.sealHex }}>
+                        {prepStatus.statusLabel}
+                      </span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular font-semibold text-sky-800">
-                        {completedModulesCount}/{SCHOOL_MODULES.length} ateliers validés
+                      <span className="font-mono-tabular text-slate-600">
+                        {prepStatus.overallPercent}%
                       </span>
                     </div>
-                    <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-slate-950 leading-[1.15] [text-wrap:balance]">
-                      Comprendre le char à voile avant de monter sur le sable.
+                    <h1 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-slate-950 leading-[1.15] [text-wrap:balance]">
+                      {isCustomStudentSession
+                        ? `Préparation · ${stageState.session?.groupName}`
+                        : 'Se préparer au char à voile avant d’arriver sur le sable.'}
                     </h1>
-                    <p className="text-sm text-slate-600 leading-relaxed">
-                      Un simulateur conçu pour les séances d’école : lis le vent, observe les 3
-                      flèches sur la voile et valide tes réflexes en six ateliers courts.
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {prepStatus.nextStepHint}
                     </p>
                   </div>
 
                   {/* Clean Slim Progress Track */}
-                  <div className="space-y-1.5">
-                    <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-emerald-600 transition-[width] duration-300"
-                        style={{
-                          width: `${Math.round((completedModulesCount / SCHOOL_MODULES.length) * 100)}%`,
-                        }}
-                      />
-                    </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-[width] duration-300"
+                      style={{ width: `${prepStatus.overallPercent}%` }}
+                    />
                   </div>
 
-                  {/* 5 Numbered Curriculum Rows separated by clean hairline dividers (Zero nested cards!) */}
-                  <div className="divide-y divide-slate-200 border-t border-b border-slate-200">
-                    {SCHOOL_MODULES.map((mod) => {
-                      const done = schoolProgress.completedModules[mod.id];
-                      const isNext = nextRecommendedModule.id === mod.id && !done;
-                      return (
-                        <button
-                          key={mod.id}
-                          type="button"
-                          onClick={() => launchModule(mod.id)}
-                          className="w-full py-3 text-left flex items-start justify-between gap-3 group hover:bg-slate-100/80 -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
-                        >
-                          <div className="flex items-start gap-3 min-w-0">
-                            <span
-                              className={`font-mono-tabular text-xs font-bold mt-0.5 shrink-0 ${
-                                done
-                                  ? 'text-emerald-700'
-                                  : isNext
-                                    ? 'text-sky-700'
-                                    : 'text-slate-400'
-                              }`}
-                            >
-                              {mod.number}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="font-display text-[15px] font-bold text-slate-950 group-hover:text-sky-800 leading-snug">
-                                {mod.title}
-                              </div>
-                              <p className="text-xs text-slate-600 leading-relaxed mt-0.5">
-                                {mod.subtitle}
-                              </p>
+                  {/* Curriculum List: Custom Session OR Full 13 Ateliers grouped by 3 categories */}
+                  <div className="space-y-4">
+                    {(['fondamentaux', 'manoeuvres', 'securite'] as SchoolModuleCategory[]).map(
+                      (cat) => {
+                        const mods = activeModules.filter(
+                          (m) => m.category === cat && !m.isFinalTest,
+                        );
+                        if (mods.length === 0) return null;
+                        return (
+                          <div key={cat} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs pb-1">
+                              <span className="font-display font-bold text-slate-800">
+                                {SCHOOL_CATEGORY_LABELS[cat]}
+                              </span>
+                              <span className="font-mono-tabular text-slate-500">
+                                {mods.filter((m) => schoolProgress.completedModules[m.id]).length}/
+                                {mods.length}
+                              </span>
+                            </div>
+                            <div className="divide-y divide-slate-200 border-t border-b border-slate-200">
+                              {mods.map((mod) => {
+                                const done = schoolProgress.completedModules[mod.id];
+                                const isNext = nextRecommendedModule.id === mod.id && !done;
+                                return (
+                                  <button
+                                    key={mod.id}
+                                    type="button"
+                                    onClick={() => launchModule(mod.id)}
+                                    className="w-full py-2.5 text-left flex items-start justify-between gap-3 group hover:bg-slate-100/80 -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
+                                  >
+                                    <div className="flex items-start gap-3 min-w-0">
+                                      <span
+                                        className={`font-mono-tabular text-xs font-bold mt-0.5 shrink-0 ${
+                                          done
+                                            ? 'text-emerald-700'
+                                            : isNext
+                                              ? 'text-sky-700'
+                                              : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {mod.number}
+                                      </span>
+                                      <div className="min-w-0">
+                                        <div className="font-display text-[15px] font-bold text-slate-950 group-hover:text-sky-800 leading-snug">
+                                          {mod.title}
+                                        </div>
+                                        <p className="text-xs text-slate-600 leading-relaxed mt-0.5">
+                                          {mod.subtitle}
+                                        </p>
+                                      </div>
+                                    </div>
+
+                                    <div className="shrink-0 flex flex-col items-end gap-1 pt-0.5">
+                                      {done ? (
+                                        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 whitespace-nowrap">
+                                          <CheckCircle2
+                                            className="w-4 h-4 shrink-0"
+                                            aria-hidden="true"
+                                          />
+                                          Validé
+                                        </span>
+                                      ) : (
+                                        <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+                                          {mod.durationLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                );
+                              })}
                             </div>
                           </div>
+                        );
+                      },
+                    )}
 
-                          <div className="shrink-0 flex flex-col items-end gap-1 pt-0.5">
-                            {done ? (
-                              <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 whitespace-nowrap">
-                                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                                Validé
+                    {/* Test Final (3 bouées · 2 tours) Highlighted Block if included */}
+                    {activeModules
+                      .filter((m) => m.isFinalTest)
+                      .map((mod) => {
+                        const done = schoolProgress.completedModules[mod.id];
+                        const bestTime = formatSchoolDurationSec(schoolProgress.bestFinalCourseSec);
+                        return (
+                          <div key={mod.id} className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-display font-bold text-sky-900">
+                                Test final avant la plage
                               </span>
-                            ) : (
-                              <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                                {mod.durationLabel}
-                              </span>
-                            )}
+                              {done && schoolProgress.bestFinalCourseSec ? (
+                                <span className="font-mono-tabular font-semibold text-emerald-700">
+                                  Chrono {bestTime}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">3 bouées · 2 tours</span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => launchModule(mod.id)}
+                              className={`w-full p-3.5 rounded-xl border text-left flex items-start justify-between gap-3 transition-colors cursor-pointer ${
+                                done
+                                  ? 'bg-emerald-50 border-emerald-300 hover:bg-emerald-100/70'
+                                  : 'bg-sky-50/75 border-sky-300 hover:bg-sky-100/70'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3 min-w-0">
+                                <span
+                                  className={`font-mono-tabular text-xs font-bold mt-0.5 shrink-0 ${
+                                    done ? 'text-emerald-700' : 'text-sky-800'
+                                  }`}
+                                >
+                                  {mod.number}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="font-display text-[15px] font-bold text-slate-950 leading-snug">
+                                    {mod.title}
+                                  </div>
+                                  <p className="text-xs text-slate-600 leading-relaxed mt-0.5">
+                                    {mod.subtitle}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="shrink-0 pt-0.5">
+                                {done ? (
+                                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 whitespace-nowrap">
+                                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                    Réussi
+                                  </span>
+                                ) : (
+                                  <span className="text-xs font-bold text-sky-800 whitespace-nowrap">
+                                    Lancer
+                                  </span>
+                                )}
+                              </div>
+                            </button>
                           </div>
-                        </button>
-                      );
-                    })}
+                        );
+                      })}
                   </div>
 
                   {/* Quiet 3-Arrow Sail Reading Key */}
@@ -527,40 +802,124 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                   </div>
                 </>
               ) : (
-                /* ==================== TAB 2 : QUIZ & PASSEPORT ==================== */
+                /* ==================== TAB 2 : CARNET, QUIZ SÉCURITÉ & ATTESTATION PRÉPARATION ==================== */
                 <div className="space-y-5">
                   <div className="space-y-1.5">
-                    <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
-                      <span>Carnet de Stage École</span>
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
+                      <span className="font-bold" style={{ color: prepStatus.sealHex }}>
+                        {prepStatus.statusLabel}
+                      </span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular font-semibold text-sky-800">
-                        {completedModulesCount}/{SCHOOL_MODULES.length} ateliers
+                      <span className="font-mono-tabular font-semibold text-slate-700">
+                        Quiz {schoolProgress.bestQuizScore ?? 0}/{SCHOOL_QUIZ_QUESTIONS.length}
                       </span>
                     </div>
                     <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950 leading-tight [text-wrap:balance]">
-                      Quiz express &amp; Passeport « Prêt pour la plage »
+                      Carnet de préparation avant la plage
                     </h1>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {prepStatus.nextStepHint}
+                    </p>
                   </div>
 
-                  {/* Student First Name Input */}
-                  <label className="block space-y-1">
-                    <span className="text-xs font-semibold text-slate-600">Prénom de l’élève</span>
-                    <input
-                      type="text"
-                      maxLength={28}
-                      value={schoolProgress.studentName}
-                      onChange={(e) => onUpdateStudentName(e.target.value)}
-                      placeholder="Ex. Camille, Léo, Maëlle…"
-                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-white border border-slate-300 focus:border-sky-700 focus:outline-none text-sm font-semibold text-slate-950 placeholder:text-slate-400"
-                    />
-                  </label>
+                  {/* Honest Readiness Summary (Adapts to Custom Stage Selection) */}
+                  <div className={`grid gap-2.5 pt-1 ${activeIncludeQuiz ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                    <div
+                      className={`p-3 rounded-xl border space-y-0.5 ${
+                        completedModulesCount === activeModules.length
+                          ? 'bg-emerald-50 border-emerald-300'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <div className="text-[11px] font-medium text-slate-500">
+                        {isCustomStudentSession ? 'Ateliers du programme' : 'Ateliers & Test 3 bouées'}
+                      </div>
+                      <div className="font-mono-tabular text-lg font-bold text-slate-950">
+                        {completedModulesCount} / {activeModules.length}
+                      </div>
+                      {schoolProgress.bestFinalCourseSec && (
+                        <div className="text-[11px] font-semibold text-emerald-700">
+                          3 bouées : {formatSchoolDurationSec(schoolProgress.bestFinalCourseSec)}
+                        </div>
+                      )}
+                    </div>
+                    {activeIncludeQuiz && (
+                      <div
+                        className={`p-3 rounded-xl border space-y-0.5 ${
+                          (schoolProgress.bestQuizScore ?? 0) >= SCHOOL_QUIZ_PASS_SCORE
+                            ? 'bg-emerald-50 border-emerald-300'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Quiz sécurité (min. {SCHOOL_QUIZ_PASS_SCORE}/{SCHOOL_QUIZ_QUESTIONS.length})
+                        </div>
+                        <div className="font-mono-tabular text-lg font-bold text-slate-950">
+                          {schoolProgress.bestQuizScore !== null
+                            ? `${schoolProgress.bestQuizScore} / ${SCHOOL_QUIZ_QUESTIONS.length}`
+                            : 'À passer'}
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
-                  {/* Interactive 5-Question Quiz */}
-                  {!quizFinished && activeQuestion ? (
+                  {/* Student & Club Inputs for Personalized Attestation */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-slate-600">
+                        Prénom de l’élève
+                      </span>
+                      <input
+                        type="text"
+                        maxLength={28}
+                        value={schoolProgress.studentName}
+                        onChange={(e) => onUpdateStudentName(e.target.value)}
+                        placeholder="Ex. Camille, Léo…"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-white border border-slate-300 focus:border-sky-700 focus:outline-none text-sm font-semibold text-slate-950 placeholder:text-slate-400"
+                      />
+                      <span className="block text-[11px] text-slate-500">
+                        Prénom (ou prénom + initiale) uniquement.
+                      </span>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-slate-600">Nom du club</span>
+                      <input
+                        type="text"
+                        maxLength={52}
+                        value={stageState.session?.clubName || schoolProgress.clubName}
+                        disabled={Boolean(stageState.session)}
+                        onChange={(e) => onUpdateClubName(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-white disabled:bg-slate-100 border border-slate-300 focus:border-sky-700 focus:outline-none text-xs font-semibold text-slate-900"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Direct Attestation PNG Download + Class Sync Shortcut */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadMyDiploma}
+                      className="min-h-[44px] px-3 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      Attestation (PNG)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenStageModal('student')}
+                      className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      {stageState.session ? `Séance ${stageState.session.code}` : 'Rejoindre séance'}
+                    </button>
+                  </div>
+
+                  {/* Interactive 6-Question Quiz (when included in program) */}
+                  {activeIncludeQuiz && !quizFinished && activeQuestion ? (
                     <div className="pt-4 border-t border-slate-200 space-y-3">
                       <div className="flex items-center justify-between text-xs text-slate-500">
                         <span className="font-semibold text-sky-800">
-                          Question {quizIndex + 1} sur {SCHOOL_QUIZ_QUESTIONS.length}
+                          Quiz sécurité · Question {quizIndex + 1}/{SCHOOL_QUIZ_QUESTIONS.length}
                         </span>
                         <span className="font-mono-tabular font-semibold text-slate-700">
                           Score : {quizScore}/{SCHOOL_QUIZ_QUESTIONS.length}
@@ -591,11 +950,14 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                               type="button"
                               disabled={answered}
                               onClick={() => handleAnswerQuiz(idx)}
-                              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border text-left text-xs sm:text-[13px] font-semibold leading-snug flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:cursor-default ${cls}`}
+                              className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left text-xs sm:text-[13px] font-semibold leading-snug flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:cursor-default ${cls}`}
                             >
                               <span>{choice}</span>
                               {answered && isCorrect && (
-                                <Check className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                                <Check
+                                  className="w-4 h-4 text-emerald-700 shrink-0"
+                                  aria-hidden="true"
+                                />
                               )}
                             </button>
                           );
@@ -614,45 +976,50 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                           >
                             {quizIndex + 1 < SCHOOL_QUIZ_QUESTIONS.length
                               ? 'Question suivante'
-                              : 'Voir mon Passeport École'}
+                              : 'Valider le quiz & voir le bilan'}
                           </button>
                         </div>
                       )}
                     </div>
                   ) : (
-                    /* Passport Result Summary */
+                    /* Passport & Diploma Result Summary */
                     <div className="pt-4 border-t border-slate-200 space-y-4">
                       <div className="flex items-start justify-between gap-3">
                         <div className="space-y-1">
                           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800">
                             <Award className="w-4 h-4 shrink-0" aria-hidden="true" />
                             {passportReady
-                              ? 'Passeport validé · Prêt pour la plage'
-                              : 'Bilan du Quiz enregistré'}
+                              ? 'Préparation validée · Prêt pour la plage'
+                              : 'Bilan de préparation'}
                           </div>
                           <div className="font-display text-lg font-bold text-slate-950">
                             {schoolProgress.studentName.trim() || 'Pilote stagiaire'}
                           </div>
                         </div>
-                        <div className="text-right font-mono-tabular">
-                          <div className="text-xl font-bold text-sky-800">
-                            {schoolProgress.bestQuizScore ?? quizScore}/{SCHOOL_QUIZ_QUESTIONS.length}
+                        {activeIncludeQuiz && (
+                          <div className="text-right font-mono-tabular">
+                            <div className="text-xl font-bold text-sky-800">
+                              {schoolProgress.bestQuizScore ?? quizScore}/
+                              {SCHOOL_QUIZ_QUESTIONS.length}
+                            </div>
+                            <div className="text-[11px] text-slate-500">Quiz sécurité</div>
                           </div>
-                          <div className="text-[11px] text-slate-500">Quiz sécurité</div>
-                        </div>
+                        )}
                       </div>
 
                       <div className="space-y-1.5 border-t border-slate-200 pt-3">
-                        {SCHOOL_MODULES.map((mod) => {
+                        {activeModules.map((mod) => {
                           const ok = schoolProgress.completedModules[mod.id];
                           return (
                             <div
                               key={mod.id}
-                              className="flex items-center justify-between text-xs py-1"
+                              className="flex items-center justify-between text-xs py-1 gap-2"
                             >
-                              <span className="text-slate-700 font-medium">{mod.competency}</span>
+                              <span className="text-slate-700 font-medium">
+                                {mod.number}. {mod.competency}
+                              </span>
                               <span
-                                className={`font-semibold ${
+                                className={`font-semibold shrink-0 ${
                                   ok ? 'text-emerald-700' : 'text-slate-400'
                                 }`}
                               >
@@ -663,21 +1030,23 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                         })}
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={handleRestartQuiz}
-                          className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold hover:bg-slate-100 cursor-pointer"
-                        >
-                          Refaire le quiz
-                        </button>
+                      <div className={`grid gap-2 ${activeIncludeQuiz ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                        {activeIncludeQuiz && (
+                          <button
+                            type="button"
+                            onClick={handleRestartQuiz}
+                            className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold hover:bg-slate-100 cursor-pointer"
+                          >
+                            Refaire le quiz
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={handleSharePassport}
-                          className="min-h-[44px] px-3 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Share2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          {passportCopied ? 'Copié !' : 'Partager moniteur'}
+                          {passportCopied ? 'Copié !' : 'Partager résumé'}
                         </button>
                       </div>
                     </div>
@@ -697,7 +1066,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                   <Play className="w-4 h-4 fill-white shrink-0" aria-hidden="true" />
                   <span className="truncate">
                     {completedModulesCount === 0
-                      ? 'Démarrer · 01. Démonstration guidée'
+                      ? `Démarrer · ${nextRecommendedModule.number}. ${nextRecommendedModule.title}`
                       : `Continuer · ${nextRecommendedModule.number}. ${nextRecommendedModule.title}`}
                   </span>
                 </button>
@@ -978,11 +1347,17 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => launchModule('first_lap')}
+                    onClick={() => {
+                      const nextMod = activePracticeModules[0];
+                      if (nextMod) launchModule(nextMod.id);
+                      else onOpenIntro();
+                    }}
                     className="min-h-[36px] px-3 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap ml-1"
                   >
                     <Play className="w-3.5 h-3.5 fill-white shrink-0" aria-hidden="true" />
-                    {isLastDemoStep ? 'Atelier 02' : 'Pratiquer'}
+                    {isLastDemoStep && activePracticeModules[0]
+                      ? `Atelier ${activePracticeModules[0].number}`
+                      : 'Pratiquer'}
                   </button>
                 </div>
               </div>
@@ -1055,11 +1430,17 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => launchModule('first_lap')}
+                      onClick={() => {
+                        const nextMod = activePracticeModules[0];
+                        if (nextMod) launchModule(nextMod.id);
+                        else onOpenIntro();
+                      }}
                       className="min-h-[42px] px-4 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-xs sm:text-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
                       <Play className="w-4 h-4 fill-white shrink-0" aria-hidden="true" />
-                      {isLastDemoStep ? 'Passer à l’atelier 02' : 'Passer à la pratique'}
+                      {isLastDemoStep && activePracticeModules[0]
+                        ? `Passer à l’atelier ${activePracticeModules[0].number}`
+                        : 'Passer à la pratique'}
                     </button>
                   </div>
                 </div>
@@ -1391,6 +1772,8 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
           showSailVectors={showSailVectors}
           showWindField={showWindField}
           compact={isCompactScreen || isShortLandscape}
+          dockOpen={labDockOpen}
+          onToggleDock={() => setLabDockOpen((v) => !v)}
           onChangeWindKts={onChangeLabWindKts}
           onChangeWindFromDeg={onChangeLabWindFromDeg}
           onChangeTimeScale={onChangeSimTimeScale}
@@ -1403,54 +1786,119 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
       ) : (
         (() => {
           const isVictory =
+            (activity === 'clean_start' && cleanStartStage === 'completed') ||
             (activity === 'first_lap' && practiceStage === 'completed') ||
             (activity === 'gust_reflex' && gustStage === 'saved') ||
+            (activity === 'parking_garage' && parkingStage === 'parked') ||
+            (activity === 'upwind_tack' && upwindTackStage === 'completed') ||
+            (activity === 'smooth_gybe' && smoothGybeStage === 'completed') ||
+            (activity === 'apparent_wind' && apparentWindStage === 'completed') ||
             (activity === 'two_wheels' && twoWheelsStage === 'validated') ||
-            (activity === 'parking_garage' && parkingStage === 'parked');
-          const isDrillCapsized =
+            (activity === 'right_of_way' && rightOfWayStage === 'completed') ||
+            (activity === 'beach_hazards' && beachHazardsStage === 'completed') ||
+            (activity === 'final_course' && finalCourseHud.stage === 'completed');
+
+          const isDrillFault =
             (activity === 'gust_reflex' && gustStage === 'capsized') ||
-            (activity === 'two_wheels' && twoWheelsStage === 'capsized');
+            (activity === 'two_wheels' && twoWheelsStage === 'capsized') ||
+            (activity === 'smooth_gybe' && smoothGybeStage === 'capsized') ||
+            (activity === 'right_of_way' && rightOfWayStage === 'near_miss') ||
+            (activity === 'beach_hazards' && beachHazardsStage === 'zone_fault');
+
           const isUrgentGust = activity === 'gust_reflex' && gustStage === 'gust_alert';
           const isTwoWheelsWarning =
             activity === 'two_wheels' && twoWheelsStage === 'balancing' && twoWheelsHeelDeg >= 28;
-          const isUrgentBanner = isUrgentGust || isTwoWheelsWarning;
+          const isCleanStartWarn = activity === 'clean_start' && cleanStartStallWarn;
+          const isSoftSandWarn = activity === 'beach_hazards' && beachHazardsInSoftSand;
+          const isUrgentBanner =
+            isUrgentGust || isTwoWheelsWarning || isCleanStartWarn || isSoftSandWarn;
 
-          const bannerTitle =
-            activity === 'first_lap'
-              ? currentPracticeSpec.title
-              : activity === 'gust_reflex'
-                ? currentGustSpec.title
-                : activity === 'two_wheels'
-                  ? isTwoWheelsWarning
-                    ? 'Attention : choque légèrement l’écoute !'
-                    : currentTwoWheelsSpec.title
-                  : currentParkingSpec.title;
+          const turnCueLabel =
+            finalCourseHud.turnCue === 'left'
+              ? '← Gauche'
+              : finalCourseHud.turnCue === 'right'
+                ? 'Droite →'
+                : '↑ Cap bon';
 
-          let bannerInstruction =
-            activity === 'first_lap'
-              ? currentPracticeSpec.instruction
-              : activity === 'gust_reflex'
-                ? currentGustSpec.instruction
-                : activity === 'two_wheels'
-                  ? isTwoWheelsWarning
-                    ? 'Le char monte fort : relâche quelques centimètres d’écoute sans tout lâcher pour tenir l’équilibre.'
-                    : currentTwoWheelsSpec.instruction
-                  : currentParkingSpec.instruction;
+          let bannerTitle = currentPracticeSpec.title;
+          let bannerInstruction = currentPracticeSpec.instruction;
 
-          if (activity === 'parking_garage' && parkingStage !== 'parked') {
-            if (parkingFeedback === 'overshot') {
-              bannerInstruction =
-                'Tu as dépassé les 4 plots ! Appuie sur Recommencer et tourne face au vent un peu plus tôt.';
-            } else if (parkingFeedback === 'short') {
-              bannerInstruction =
-                'Un peu trop court : repars quelques mètres au travers pour entrer dans le rectangle vert.';
-            }
+          switch (activity) {
+            case 'clean_start':
+              bannerTitle = isCleanStartWarn
+                ? 'Voile trop bordée à l’arrêt !'
+                : currentCleanStartSpec.title;
+              bannerInstruction = isCleanStartWarn
+                ? 'Relâche ton écoute (< 30 %) pour sortir de la zone morte sans bloquer la voile.'
+                : currentCleanStartSpec.instruction;
+              break;
+            case 'first_lap':
+              bannerTitle = currentPracticeSpec.title;
+              bannerInstruction = currentPracticeSpec.instruction;
+              break;
+            case 'gust_reflex':
+              bannerTitle = currentGustSpec.title;
+              bannerInstruction = currentGustSpec.instruction;
+              break;
+            case 'parking_garage':
+              bannerTitle = currentParkingSpec.title;
+              bannerInstruction = currentParkingSpec.instruction;
+              if (parkingStage !== 'parked') {
+                if (parkingFeedback === 'overshot') {
+                  bannerInstruction =
+                    'Tu as dépassé les 4 plots ! Appuie sur Recommencer et tourne face au vent un peu plus tôt.';
+                } else if (parkingFeedback === 'short') {
+                  bannerInstruction =
+                    'Un peu trop court : repars quelques mètres au travers pour entrer dans le rectangle vert.';
+                }
+              }
+              break;
+            case 'upwind_tack':
+              bannerTitle = currentUpwindTackSpec.title;
+              bannerInstruction = currentUpwindTackSpec.instruction;
+              break;
+            case 'smooth_gybe':
+              bannerTitle = currentSmoothGybeSpec.title;
+              bannerInstruction = currentSmoothGybeSpec.instruction;
+              break;
+            case 'apparent_wind':
+              bannerTitle = currentApparentWindSpec.title;
+              bannerInstruction = currentApparentWindSpec.instruction;
+              break;
+            case 'two_wheels':
+              bannerTitle = isTwoWheelsWarning
+                ? 'Attention : choque légèrement l’écoute !'
+                : currentTwoWheelsSpec.title;
+              bannerInstruction = isTwoWheelsWarning
+                ? 'Le char monte fort : relâche quelques centimètres d’écoute sans tout lâcher pour tenir l’équilibre.'
+                : currentTwoWheelsSpec.instruction;
+              break;
+            case 'right_of_way':
+              bannerTitle = currentRightOfWaySpec.title;
+              bannerInstruction = currentRightOfWaySpec.instruction;
+              break;
+            case 'beach_hazards':
+              bannerTitle = isSoftSandWarn
+                ? 'Sable mou côté dune : tu perds de la vitesse !'
+                : currentBeachHazardsSpec.title;
+              bannerInstruction = isSoftSandWarn
+                ? 'Reviens vers le sable dur au centre de la plage pour garder ton élan.'
+                : currentBeachHazardsSpec.instruction;
+              break;
+            case 'final_course':
+              bannerTitle = `Tour ${finalCourseHud.lap}/${finalCourseHud.totalLaps} · ${finalCourseHud.targetLabel}`;
+              bannerInstruction = finalCourseHud.legTip;
+              break;
           }
 
           const heelPct = Math.max(0, Math.min(100, (twoWheelsHeelDeg / 45) * 100));
           const holdPct = Math.max(
             0,
             Math.min(100, (twoWheelsHoldSec / NOVICE_TWO_WHEELS_TARGET_SEC) * 100),
+          );
+          const apparentPct = Math.max(
+            0,
+            Math.min(100, (apparentWindHoldSec / NOVICE_APPARENT_WIND_TARGET_SEC) * 100),
           );
           const heelZoneLabel =
             twoWheelsHeelDeg < 7
@@ -1459,9 +1907,86 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                 ? 'Équilibre ✓'
                 : 'Choque !';
 
+          const victoryCopyMap: Record<
+            Exclude<NoviceActivityId, 'wind_lab'>,
+            { title: string; body: string }
+          > = {
+            clean_start: {
+              title: currentCleanStartSpec.title,
+              body: currentCleanStartSpec.instruction,
+            },
+            first_lap: {
+              title: 'Premier aller-retour validé !',
+              body: 'Bravo ! Tu maîtrises le départ voile ouverte, le bordage, l’empannage large et l’arrêt face au vent.',
+            },
+            gust_reflex: {
+              title: 'Réflexe rafale validé !',
+              body: 'Excellent réflexe : en relâchant l’écoute dès que la roue lève, tu gardes toujours le contrôle sur la plage.',
+            },
+            parking_garage: {
+              title: 'Arrêt parfait dans le garage !',
+              body: 'Char immobilisé entre les 4 plots, nez face au vent et écoute relâchée : validation moniteur 100 % !',
+            },
+            upwind_tack: {
+              title: currentUpwindTackSpec.title,
+              body: currentUpwindTackSpec.instruction,
+            },
+            smooth_gybe: {
+              title: currentSmoothGybeSpec.title,
+              body: currentSmoothGybeSpec.instruction,
+            },
+            apparent_wind: {
+              title: currentApparentWindSpec.title,
+              body: currentApparentWindSpec.instruction,
+            },
+            two_wheels: {
+              title: 'Équilibre sur deux roues validé !',
+              body: 'Superbe toucher d’écoute ! Tu as tenu 4 secondes d’équilibre roue au vent levée sans chavirer.',
+            },
+            right_of_way: {
+              title: currentRightOfWaySpec.title,
+              body: currentRightOfWaySpec.instruction,
+            },
+            beach_hazards: {
+              title: currentBeachHazardsSpec.title,
+              body: currentBeachHazardsSpec.instruction,
+            },
+            final_course: {
+              title: 'Test final 3 bouées (2 tours) réussi !',
+              body: `2 tours complets autour des 3 bouées en ${formatSchoolDurationSec(finalCourseHud.elapsedSec)} : tu as enchaîné près, largue et passages de ligne !`,
+            },
+          };
+
+          const victoryCopy =
+            victoryCopyMap[activity as Exclude<NoviceActivityId, 'wind_lab'>] ??
+            victoryCopyMap.first_lap;
+          const nextAfterThis = getNextAfterActivity(activity);
+
+          const faultTitle =
+            activity === 'two_wheels'
+              ? currentTwoWheelsSpec.title
+              : activity === 'smooth_gybe'
+                ? currentSmoothGybeSpec.title
+                : activity === 'right_of_way'
+                  ? currentRightOfWaySpec.title
+                  : activity === 'beach_hazards'
+                    ? currentBeachHazardsSpec.title
+                    : currentGustSpec.title;
+
+          const faultInstruction =
+            activity === 'two_wheels'
+              ? currentTwoWheelsSpec.instruction
+              : activity === 'smooth_gybe'
+                ? currentSmoothGybeSpec.instruction
+                : activity === 'right_of_way'
+                  ? currentRightOfWaySpec.instruction
+                  : activity === 'beach_hazards'
+                    ? currentBeachHazardsSpec.instruction
+                    : currentGustSpec.instruction;
+
           return (
             <>
-              {!isVictory && !isDrillCapsized && (
+              {!isVictory && !isDrillFault && (
                 <div
                   className={`fixed z-15 flex pointer-events-none ${
                     isShortLandscape
@@ -1478,18 +2003,11 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                     right: 'max(0.625rem, env(safe-area-inset-right))',
                   }}
                 >
-                  {/* Segmented 5-Atelier Bar */}
+                  {/* Dynamic Practice Switcher Bar (filters cleanly to active session or all practice modules) */}
                   <div className="pointer-events-auto inline-flex items-center gap-0.5 p-1 rounded-xl bg-[#f8fafc]/95 border border-slate-900/12 shadow-sm shrink-0 overflow-x-auto max-w-full no-scrollbar">
-                    {(
-                      [
-                        { id: 'first_lap', label: '02 · 1er tour', short: '1er tour' },
-                        { id: 'gust_reflex', label: '03 · Rafale', short: 'Rafale' },
-                        { id: 'two_wheels', label: '04 · 2 roues', short: '2 roues' },
-                        { id: 'parking_garage', label: '05 · Garage', short: 'Garage' },
-                        { id: 'wind_lab', label: '06 · Labo', short: 'Labo' },
-                      ] as Array<{ id: NoviceActivityId; label: string; short: string }>
-                    ).map((item) => {
+                    {activePracticeModules.map((item) => {
                       const active = activity === item.id;
+                      const done = schoolProgress.completedModules[item.id];
                       return (
                         <button
                           key={item.id}
@@ -1498,10 +2016,12 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                           className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
                             active
                               ? 'bg-sky-700 text-white'
-                              : 'text-slate-600 hover:text-slate-950'
+                              : done
+                                ? 'text-emerald-700 hover:bg-emerald-50'
+                                : 'text-slate-600 hover:text-slate-950'
                           }`}
                         >
-                          {compactHint ? item.short : item.label}
+                          {compactHint ? item.shortTitle : `${item.number} · ${item.shortTitle}`}
                         </button>
                       );
                     })}
@@ -1523,6 +2043,9 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                       >
                         {bannerTitle}
                         {activity === 'parking_garage' ? ` · ${parkingDistM} m` : ''}
+                        {activity === 'upwind_tack' ? ` · ${upwindDistM} m` : ''}
+                        {activity === 'right_of_way' ? ` · ${rightOfWayDistM} m` : ''}
+                        {activity === 'beach_hazards' ? ` · ${beachHazardsDistM} m` : ''}
                       </span>
                       {activity === 'two_wheels' ? (
                         <span
@@ -1532,6 +2055,16 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                         >
                           {twoWheelsHeelDeg}° · {twoWheelsHoldSec.toFixed(1)}/
                           {NOVICE_TWO_WHEELS_TARGET_SEC.toFixed(1)}s
+                        </span>
+                      ) : activity === 'apparent_wind' ? (
+                        <span className="font-mono-tabular text-[11px] font-bold text-emerald-700 shrink-0">
+                          Vert : {apparentWindHoldSec.toFixed(1)}/
+                          {NOVICE_APPARENT_WIND_TARGET_SEC.toFixed(1)}s
+                        </span>
+                      ) : activity === 'final_course' ? (
+                        <span className="font-mono-tabular text-[11px] font-bold text-emerald-700 shrink-0">
+                          {finalCourseHud.distM} m · {turnCueLabel} ·{' '}
+                          {formatSchoolDurationSec(finalCourseHud.elapsedSec)}
                         </span>
                       ) : (
                         <span
@@ -1552,7 +2085,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                       }`}
                     >
                       <div
-                        className={`text-xs font-display font-bold flex items-center justify-center gap-2 ${
+                        className={`text-xs font-display font-bold flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 ${
                           isUrgentBanner ? 'text-white' : 'text-sky-800'
                         }`}
                       >
@@ -1560,6 +2093,27 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                         {activity === 'parking_garage' && (
                           <span className="font-mono-tabular text-emerald-700">
                             · {parkingDistM} m
+                          </span>
+                        )}
+                        {activity === 'upwind_tack' && (
+                          <span className="font-mono-tabular text-emerald-700">
+                            · {upwindDistM} m · Virements : {upwindTackCount}
+                          </span>
+                        )}
+                        {activity === 'right_of_way' && (
+                          <span className="font-mono-tabular text-emerald-700">
+                            · Arrivée {rightOfWayDistM} m
+                          </span>
+                        )}
+                        {activity === 'beach_hazards' && (
+                          <span className="font-mono-tabular text-emerald-700">
+                            · Arrivée {beachHazardsDistM} m
+                          </span>
+                        )}
+                        {activity === 'final_course' && (
+                          <span className="font-mono-tabular text-emerald-700">
+                            · {finalCourseHud.distM} m · {turnCueLabel} ·{' '}
+                            {formatSchoolDurationSec(finalCourseHud.elapsedSec)}
                           </span>
                         )}
                       </div>
@@ -1570,6 +2124,39 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                       >
                         {bannerInstruction}
                       </p>
+
+                      {/* Integrated Live Apparent Wind 6.0s Optimal Trim Bar */}
+                      {activity === 'apparent_wind' && (
+                        <div className="mt-2 pt-2 border-t border-slate-900/10 space-y-1 text-left">
+                          <div className="flex items-center justify-between text-[11px] font-mono-tabular font-bold">
+                            <span
+                              className={
+                                telemetry?.sailFlow === 'optimal' && speedKmh >= 18
+                                  ? 'text-emerald-700'
+                                  : 'text-slate-600'
+                              }
+                            >
+                              {speedKmh < 18
+                                ? `Accélère (${speedKmh}/18 km/h)`
+                                : telemetry?.sailFlow === 'optimal'
+                                  ? 'Écoulement VERT ✓'
+                                  : telemetry?.sailFlow === 'faseye'
+                                    ? 'Borde un peu +'
+                                    : 'Choque un peu -'}
+                            </span>
+                            <span className="text-sky-800">
+                              {apparentWindHoldSec.toFixed(1)} /{' '}
+                              {NOVICE_APPARENT_WIND_TARGET_SEC.toFixed(1)} s
+                            </span>
+                          </div>
+                          <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-emerald-600 transition-[width] duration-75"
+                              style={{ width: `${apparentPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
 
                       {/* Integrated Live Two-Wheels Balance Gauge (0°–45° + 4.0s hold bar) */}
                       {activity === 'two_wheels' && (
@@ -1592,7 +2179,6 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                             </span>
                           </div>
 
-                          {/* Angle Track (0°..45°) with green sweet spot (7°..28°) */}
                           <div className="relative h-2.5 rounded-full bg-slate-200 overflow-hidden">
                             <div
                               className="absolute top-0 bottom-0 bg-emerald-500/75"
@@ -1612,7 +2198,6 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                             />
                           </div>
 
-                          {/* 4.0s Hold Validation Progress Bar */}
                           <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
                             <div
                               className="h-full rounded-full bg-emerald-600 transition-[width] duration-75"
@@ -1641,65 +2226,36 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                     )}
                     <div className="space-y-1.5">
                       <div className="text-xs font-semibold text-emerald-700">
-                        Compétence enregistrée au Carnet de Stage
+                        Compétence enregistrée au Carnet de Préparation
                       </div>
                       <h2 className="font-display text-lg sm:text-xl font-bold text-slate-950">
-                        {activity === 'first_lap'
-                          ? 'Premier aller-retour validé !'
-                          : activity === 'gust_reflex'
-                            ? 'Réflexe rafale validé !'
-                            : activity === 'two_wheels'
-                              ? 'Équilibre sur deux roues validé !'
-                              : 'Arrêt parfait dans le garage !'}
+                        {victoryCopy.title}
                       </h2>
                       <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                        {activity === 'first_lap'
-                          ? 'Bravo ! Tu maîtrises le départ voile ouverte, le bordage, l’empannage large et l’arrêt face au vent.'
-                          : activity === 'gust_reflex'
-                            ? 'Excellent réflexe : en relâchant l’écoute dès que la roue lève, tu gardes toujours le contrôle sur la plage.'
-                            : activity === 'two_wheels'
-                              ? 'Superbe toucher d’écoute ! Tu as tenu 4 secondes d’équilibre roue au vent levée sans chavirer.'
-                              : 'Char immobilisé entre les 4 plots, nez face au vent et écoute relâchée : validation moniteur 100 % !'}
+                        {victoryCopy.body}
                       </p>
                     </div>
                     <div className="space-y-2 pt-1">
-                      {activity === 'first_lap' && (
+                      {nextAfterThis ? (
                         <button
                           type="button"
-                          onClick={() => launchModule('gust_reflex')}
-                          className="w-full min-h-[46px] rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-sm cursor-pointer"
+                          onClick={() => launchModule(nextAfterThis.id)}
+                          className="w-full min-h-[46px] rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-sm cursor-pointer px-4"
                         >
-                          Atelier suivant · 03. Réflexe rafale
+                          Atelier suivant · {nextAfterThis.number}. {nextAfterThis.shortTitle}
                         </button>
-                      )}
-                      {activity === 'gust_reflex' && (
-                        <button
-                          type="button"
-                          onClick={() => launchModule('two_wheels')}
-                          className="w-full min-h-[46px] rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-sm cursor-pointer"
-                        >
-                          Atelier suivant · 04. Équilibre sur 2 roues
-                        </button>
-                      )}
-                      {activity === 'two_wheels' && (
-                        <button
-                          type="button"
-                          onClick={() => launchModule('parking_garage')}
-                          className="w-full min-h-[46px] rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-sm cursor-pointer"
-                        >
-                          Atelier suivant · 05. Arrêt au garage
-                        </button>
-                      )}
-                      {activity === 'parking_garage' && (
+                      ) : (
                         <button
                           type="button"
                           onClick={() => {
                             setIntroTab('passport');
                             onOpenIntro();
                           }}
-                          className="w-full min-h-[46px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-display font-bold text-sm cursor-pointer"
+                          className="w-full min-h-[46px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-display font-bold text-sm cursor-pointer px-4"
                         >
-                          Passer le Quiz &amp; obtenir mon Passeport
+                          {activeIncludeQuiz
+                            ? 'Passer le Quiz & obtenir mon Attestation'
+                            : 'Voir mon Carnet & Attestation'}
                         </button>
                       )}
 
@@ -1716,10 +2272,10 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => launchModule('wind_lab')}
+                          onClick={onOpenIntro}
                           className="min-h-[42px] rounded-xl bg-white border border-slate-300 text-xs font-bold text-sky-800 hover:bg-slate-100 cursor-pointer"
                         >
-                          Labo des Allures
+                          Retour au programme
                         </button>
                       </div>
                     </div>
@@ -1727,8 +2283,8 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                 </div>
               )}
 
-              {/* Gust Reflex / Two-Wheels Capsize Coaching Modal */}
-              {isDrillCapsized && (
+              {/* Safety / Fault Coaching Modal */}
+              {isDrillFault && (
                 <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/45 pointer-events-auto overflow-y-auto">
                   <div
                     className={`w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-2xl bg-[#f8fafc] border border-amber-500/50 text-center text-slate-900 shadow-2xl ${
@@ -1742,14 +2298,10 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                     )}
                     <div className="space-y-1">
                       <h2 className="font-display text-lg sm:text-xl font-bold text-slate-950">
-                        {activity === 'two_wheels'
-                          ? currentTwoWheelsSpec.title
-                          : currentGustSpec.title}
+                        {faultTitle}
                       </h2>
                       <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                        {activity === 'two_wheels'
-                          ? currentTwoWheelsSpec.instruction
-                          : currentGustSpec.instruction}
+                        {faultInstruction}
                       </p>
                     </div>
                     <button
@@ -1761,16 +2313,14 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                       className="w-full min-h-[46px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                      {activity === 'two_wheels'
-                        ? 'Réessayer sur 2 roues'
-                        : 'Réessayer la rafale'}
+                      Réessayer l’atelier
                     </button>
                   </div>
                 </div>
               )}
 
               {/* Capsize Recovery Button */}
-              {telemetry?.capsized && !isDrillCapsized && (
+              {telemetry?.capsized && !isDrillFault && (
                 <div
                   className="fixed inset-x-0 z-20 flex justify-center px-4 pointer-events-none"
                   style={{ top: isShortLandscape ? '5.75rem' : '9rem' }}
@@ -1791,18 +2341,19 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* COMMAND 1 (Bottom-Left): DIRECTION (Hidden on compact Wind Lab to leave dock clean) */}
+      {/* COMMAND 1 (Bottom-Left): DIRECTION (Visible on mobile Wind Lab unless Labo sheet is open) */}
       {/* ================================================================= */}
-      {(!isWindLab || !isCompactScreen) && (
+      {(!isWindLab || !(isCompactScreen || isShortLandscape) || !labDockOpen) && (
         <div
           className="fixed z-20 pointer-events-auto select-none touch-none space-y-1"
           style={{
             left: 'max(0.75rem, env(safe-area-inset-left))',
-            bottom: isWindLab
-              ? 'max(9.5rem, env(safe-area-inset-bottom))'
-              : isShortLandscape
-                ? 'max(0.6rem, env(safe-area-inset-bottom))'
-                : 'max(0.9rem, env(safe-area-inset-bottom))',
+            bottom:
+              isWindLab && !(isCompactScreen || isShortLandscape) && labDockOpen
+                ? 'max(11.5rem, env(safe-area-inset-bottom))'
+                : isShortLandscape
+                  ? 'max(0.6rem, env(safe-area-inset-bottom))'
+                  : 'max(0.9rem, env(safe-area-inset-bottom))',
           }}
         >
           {!isShortLandscape && (
@@ -1879,16 +2430,17 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
       {/* ================================================================= */}
       {/* COMMAND 2 (Bottom-Right): ÉCOUTE (Relâcher / Border)              */}
       {/* ================================================================= */}
-      {(!isWindLab || !isCompactScreen) && (
+      {(!isWindLab || !(isCompactScreen || isShortLandscape) || !labDockOpen) && (
         <div
           className="fixed z-20 flex flex-col items-end gap-1 pointer-events-auto select-none touch-none"
           style={{
             right: 'max(0.75rem, env(safe-area-inset-right))',
-            bottom: isWindLab
-              ? 'max(9.5rem, env(safe-area-inset-bottom))'
-              : isShortLandscape
-                ? 'max(0.6rem, env(safe-area-inset-bottom))'
-                : 'max(0.9rem, env(safe-area-inset-bottom))',
+            bottom:
+              isWindLab && !(isCompactScreen || isShortLandscape) && labDockOpen
+                ? 'max(11.5rem, env(safe-area-inset-bottom))'
+                : isShortLandscape
+                  ? 'max(0.6rem, env(safe-area-inset-bottom))'
+                  : 'max(0.9rem, env(safe-area-inset-bottom))',
           }}
         >
           {!isShortLandscape && (

@@ -737,8 +737,11 @@ export class LandYachtSimulation {
     this.suspensionY = 0;
     this.suspensionVelY = 0;
     this.surfaceRollRad = 0;
+    const spawnWindFromRad = this.wind.fromDeg * DEG_TO_RAD;
+    const spawnRelWind = normalizeAngleRad(spawnWindFromRad - headingRad);
+    this.sailSideSign = spawnRelWind >= 0 ? -1 : 1;
+    this.boomAngleRad = this.sailSideSign * 0.42;
     this.boomVelRadS = 0;
-    this.sailSideSign = this.boomAngleRad >= 0 ? 1 : -1;
     this.roundingTracker.reset();
     this.axleFlexDeg = 0;
     this.capsized = false;
@@ -1063,7 +1066,8 @@ export class LandYachtSimulation {
     this.mastBendRatio += (targetMastBend - this.mastBendRatio) * (1 - Math.exp(-7 * dt));
 
     // 4. Continuous Aerodynamic Polar Driven by LIVE Boom Side & Angle (zero force-teleport on gybe!)
-    const boomAlignment = clamp((this.boomAngleRad * windSideSign) / 0.16, -0.35, 1.0);
+    // Full laminar power once the boom is >2.6° onto the leeward side (fixes 31% power loss when sheeted tight!)
+    const boomAlignment = clamp((this.boomAngleRad * windSideSign) / 0.045, -0.35, 1.0);
     const sailFillFactor = clamp((boomAlignment + 0.1) / 1.1, 0, 1);
     const rawAoaDeg =
       boomAlignment > 0
@@ -1184,14 +1188,14 @@ export class LandYachtSimulation {
       waterDragN = surfaceInfo.waterDepthM * 680 * absSpeed * absSpeed;
     }
 
-    // Induced cornering tire-slip scrub: smooth wide arcs around buoys preserve momentum,
-    // while abrupt hard carving & sideways sand drift scrub speed realistically!
-    const slipRadAbs = Math.abs(this.slipAngleDeg) * DEG_TO_RAD;
-    const latLoadForScrub = Math.abs(lateralForceN - totalMassKg * this.speedMs * this.yawRateRadS * 0.68);
-    const tireDriftScrubN = slipRadAbs * latLoadForScrub * 0.56;
-    const frontPlowN = Math.abs(this.steerRad) * absSpeed * (16 + this.realismLevel * 14);
+    // Induced cornering tire-slip scrub: zero phantom braking in a straight line;
+    // real speed scrub only builds when carving hard and sliding the rear tires on sand!
+    const excessSlipRad = Math.max(0, Math.abs(this.slipAngleDeg) - 2.0) * DEG_TO_RAD;
+    const cornerLatForceN = Math.abs(totalMassKg * this.speedMs * this.yawRateRadS);
+    const tireDriftScrubN = excessSlipRad * cornerLatForceN * 0.48;
+    const frontPlowN = Math.abs(this.steerRad) * absSpeed * (11 + this.realismLevel * 10);
     const sharpCarveBoost =
-      this.noviceUpwindBrakeAssist && Math.abs(this.steerRad) > 0.34 ? 1.38 : 1.0;
+      this.noviceUpwindBrakeAssist && Math.abs(this.steerRad) > 0.34 ? 1.32 : 1.0;
     const steerScrubN = (tireDriftScrubN + frontPlowN) * sharpCarveBoost;
 
     // Brisk upwind stop assist ("arrêt face au vent") ONLY in Version Découverte;
@@ -1301,22 +1305,22 @@ export class LandYachtSimulation {
       this.yawRateRadS += (targetYawRate - this.yawRateRadS) * (1 - Math.exp(-yawResponseLambda * dt));
       this.headingRad = normalizeAngleRad(this.headingRad + this.yawRateRadS * dt);
 
-      // Progressive lateral tire sand drift: rails cleanly at moderate load, slides smoothly when carving hard!
-      const maxGripForceN = totalMassKg * 9.81 * grip * 1.02;
+      // Authentic balloon-tire lateral tracking: straight-line sailing holds on rails (minimal leeway <= 1.8°),
+      // while aggressive high-speed buoy carving progressively kicks the rear axle into controllable sand drift!
+      const maxGripForceN = totalMassKg * 9.81 * grip * 1.15;
       const turnCentrifugalN = totalMassKg * this.speedMs * this.yawRateRadS;
-      const totalLatLoadN = lateralForceN - turnCentrifugalN * 0.68;
-      const loadFrac = clamp(totalLatLoadN / Math.max(260, maxGripForceN), -0.95, 0.95);
-      const absLoadFrac = Math.abs(loadFrac);
-      // Progressive slip curve: gentle linear slip below 45% grip, steeper controllable sand drift above!
-      const nonlinearSlip =
-        absLoadFrac <= 0.45
-          ? absLoadFrac * 5.2
-          : 2.34 + Math.pow(absLoadFrac - 0.45, 1.35) * 24.0;
-      const targetSlipDeg =
-        this.speedMs > 1.8
-          ? clamp(Math.sign(loadFrac) * (nonlinearSlip / Math.max(0.75, grip)), -16.5, 16.5)
-          : 0;
-      this.slipAngleDeg += (targetSlipDeg - this.slipAngleDeg) * (1 - Math.exp(-5.4 * dt));
+      const sailLeewayDeg =
+        clamp(lateralForceN / Math.max(320, maxGripForceN), -1, 1) * (1.8 / Math.max(0.7, grip));
+      const cornerLoadFrac = clamp(-turnCentrifugalN / Math.max(280, maxGripForceN), -1.1, 1.1);
+      const absCorner = Math.abs(cornerLoadFrac);
+      const cornerDriftDeg =
+        absCorner <= 0.35
+          ? absCorner * 3.0
+          : 1.05 + Math.pow(absCorner - 0.35, 1.45) * 16.0;
+      const rawSlipDeg =
+        sailLeewayDeg + Math.sign(cornerLoadFrac) * (cornerDriftDeg / Math.max(0.75, grip));
+      const targetSlipDeg = this.speedMs > 1.8 ? clamp(rawSlipDeg, -14.0, 14.0) : 0;
+      this.slipAngleDeg += (targetSlipDeg - this.slipAngleDeg) * (1 - Math.exp(-7.5 * dt));
 
       const travelHeading = this.headingRad + this.slipAngleDeg * DEG_TO_RAD;
       const newFwdX = Math.sin(travelHeading);
@@ -1356,12 +1360,13 @@ export class LandYachtSimulation {
       this.speedMs *= 0.65;
     }
 
-    // 7. Lively Elastic Heeling (real 2-wheel lift in gusts, upwind carves & gybe exits!)
+    // 7. Authentic Newtonian Elastic Heeling (true single-pivot 2-wheel lift & controllable balance!)
     const activeSailPreset = SAIL_SIZE_PRESETS[this.tuning.sailSizeId];
     const effectiveMastH = activeSailPreset ? activeSailPreset.mastHeightM : spec.mastHeightM;
     const ceHeightM = effectiveMastH * 0.45;
     const halfTrackM = spec.axleWidthM * 0.5 * chassis.stiffnessMul;
-    const rightingBaseNm = totalMassKg * 9.81 * halfTrackM * 0.62;
+    // Static righting moment about leeward wheel contact patch (N·m)
+    const rightingBaseNm = totalMassKg * 9.81 * halfTrackM * 1.02;
     this.lastRightingMomentNm = rightingBaseNm;
 
     let aeroTorqueNm = 0;
@@ -1369,39 +1374,39 @@ export class LandYachtSimulation {
       // True achieved centripetal acceleration (v * yawRate) with realistic seated pilot CG height (0.33 m)
       const turnLatAccel = clamp(this.speedMs * this.yawRateRadS, -11, 11);
       const centrifugalTorque = -turnLatAccel * totalMassKg * 0.33;
-      aeroTorqueNm = lateralForceN * ceHeightM * Math.cos(this.heelRad) + centrifugalTorque;
+      const absHeel = Math.abs(this.heelRad);
+      // Natural sail twist & vertical projection spill as the rig heels over
+      const heelAeroSpill = Math.pow(Math.max(0.25, Math.cos(absHeel)), 1.4);
+      aeroTorqueNm = lateralForceN * ceHeightM * heelAeroSpill + centrifugalTorque;
       this.lastHeelingMomentNm = Math.abs(aeroTorqueNm);
 
-      const excessTorque =
-        Math.abs(aeroTorqueNm) > rightingBaseNm
-          ? Math.sign(aeroTorqueNm) * (Math.abs(aeroTorqueNm) - rightingBaseNm)
-          : 0;
+      // True single-pivot righting arm: gravity lever decreases smoothly as CG rises toward tipping angle
+      const rightingRatio = clamp(Math.cos(absHeel) - 0.24 * Math.sin(absHeel), 0.14, 1.0);
+      const currentRightingNm = rightingBaseNm * rightingRatio;
 
-      const restoringTorque =
-        Math.abs(this.heelRad) > 0.004
-          ? -Math.sign(this.heelRad) * rightingBaseNm * Math.cos(this.heelRad) * 0.92
-          : 0;
+      const inertia = totalMassKg * 1.65;
+      const damping = -this.heelVelRadS * 5.8;
 
-      const inertia = totalMassKg * 1.72;
-      const damping = -this.heelVelRadS * 6.8;
-      const netRollTorque = excessTorque + restoringTorque;
-
-      if (Math.abs(this.heelRad) < 0.008 && Math.abs(excessTorque) < 1) {
+      if (absHeel < 0.004 && Math.abs(aeroTorqueNm) <= rightingBaseNm) {
+        // Planted solidly on all 3 wheels with zero chatter
         this.heelRad = 0;
         this.heelVelRadS = 0;
       } else {
         const prevSign = Math.sign(this.heelRad);
         const prevVel = this.heelVelRadS;
+        const activeSide = absHeel >= 0.004 ? prevSign : Math.sign(aeroTorqueNm);
+        const netRollTorque = aeroTorqueNm - activeSide * currentRightingNm;
+
         this.heelVelRadS += (netRollTorque / inertia + damping) * dt;
         this.heelRad += this.heelVelRadS * dt;
 
         if (
           prevSign !== 0 &&
           Math.sign(this.heelRad) !== prevSign &&
-          Math.abs(excessTorque) < 15
+          Math.abs(aeroTorqueNm) <= rightingBaseNm * 1.04
         ) {
           // Tire & fiberglass-axle touchdown cushion thump instead of dead snap!
-          const touchdownImpact = clamp(Math.abs(prevVel) * 0.16, 0, 0.38);
+          const touchdownImpact = clamp(Math.abs(prevVel) * 0.16, 0, 0.36);
           this.suspensionVelY -= touchdownImpact;
           this.heelRad = 0;
           this.heelVelRadS = 0;

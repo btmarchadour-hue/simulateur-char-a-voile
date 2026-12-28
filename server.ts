@@ -21,6 +21,7 @@ import {
   renderOAuthCallbackHtml,
   saveSpotifySession,
 } from './server/spotifyOAuth.ts';
+import { createStageWebSocketServer } from './server/stageServer.ts';
 import type {
   ClientToServerMessage,
   MultiplayerProfile,
@@ -653,14 +654,19 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Authoritative WebSocket Server for Multiplayer Land-Yacht Racing
+  // Authoritative WebSocket Servers: Multiplayer Racing (/ws/race) + School Stage Classroom (/ws/stage)
   const wss = new WebSocketServer({ noServer: true });
+  const stageWss = createStageWebSocketServer(server);
 
   server.on('upgrade', (request, socket, head) => {
     const reqUrl = request.url || '';
     if (reqUrl.startsWith('/ws/race')) {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
+      });
+    } else if (reqUrl.startsWith('/ws/stage')) {
+      stageWss.handleUpgrade(request, socket, head, (ws) => {
+        stageWss.emit('connection', ws, request);
       });
     }
   });

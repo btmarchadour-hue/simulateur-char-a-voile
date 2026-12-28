@@ -10,6 +10,17 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 180 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidStageCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidEmailKey(email) {
+      return email is string &&
+        email.size() >= 5 &&
+        email.size() <= 128 &&
+        email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -24,6 +35,35 @@ service cloud.firestore {
 
     function isVerifiedUser() {
       return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'btmarchadour@gmail.com';
+    }
+
+    function isInstructor() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/instructors/$(request.auth.token.email.lower()))
+      );
+    }
+
+    function isValidInstructorEntry(data) {
+      return data.keys().hasAll(['email', 'displayName', 'addedByUid', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'addedByUid', 'createdAt']) &&
+        isValidEmailKey(data.email) &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 36 &&
+        data.addedByUid is string &&
+        data.addedByUid.size() >= 1 &&
+        data.addedByUid.size() <= 128 &&
+        data.addedByUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.addedByUid == request.auth.uid &&
+        data.createdAt is timestamp;
     }
 
     function isValidLeaderboardEntry(data) {
@@ -119,6 +159,202 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSchoolStage(data) {
+      return data.keys().hasAll([
+          'code',
+          'ownerUid',
+          'clubName',
+          'groupName',
+          'instructorName',
+          'scheduledDate',
+          'selectedModules',
+          'includeQuiz',
+          'instructorNote',
+          'activeDirective',
+          'isOpen',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code',
+          'ownerUid',
+          'clubName',
+          'groupName',
+          'instructorName',
+          'scheduledDate',
+          'selectedModules',
+          'includeQuiz',
+          'instructorNote',
+          'activeDirective',
+          'isOpen',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidStageCode(data.code) &&
+        data.ownerUid is string &&
+        data.ownerUid.size() >= 1 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.clubName is string &&
+        data.clubName.size() >= 1 &&
+        data.clubName.size() <= 52 &&
+        data.groupName is string &&
+        data.groupName.size() >= 1 &&
+        data.groupName.size() <= 42 &&
+        data.instructorName is string &&
+        data.instructorName.size() >= 1 &&
+        data.instructorName.size() <= 32 &&
+        data.scheduledDate is string &&
+        data.scheduledDate.size() <= 24 &&
+        data.selectedModules is list &&
+        data.selectedModules.size() >= 1 &&
+        data.selectedModules.size() <= 13 &&
+        data.selectedModules[0] is string &&
+        data.selectedModules.hasOnly([
+          'demo',
+          'clean_start',
+          'first_lap',
+          'gust_reflex',
+          'parking_garage',
+          'upwind_tack',
+          'smooth_gybe',
+          'apparent_wind',
+          'two_wheels',
+          'wind_lab',
+          'right_of_way',
+          'beach_hazards',
+          'final_course'
+        ]) &&
+        data.includeQuiz is bool &&
+        data.instructorNote is string &&
+        data.instructorNote.size() <= 180 &&
+        data.activeDirective is string &&
+        data.activeDirective.size() <= 24 &&
+        data.activeDirective in [
+          '',
+          'demo',
+          'clean_start',
+          'first_lap',
+          'gust_reflex',
+          'parking_garage',
+          'upwind_tack',
+          'smooth_gybe',
+          'apparent_wind',
+          'two_wheels',
+          'wind_lab',
+          'right_of_way',
+          'beach_hazards',
+          'final_course'
+        ] &&
+        data.isOpen is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStageSubmission(data) {
+      return data.keys().hasAll([
+          'uid',
+          'stageCode',
+          'stageOwnerUid',
+          'studentName',
+          'currentActivity',
+          'mod_demo',
+          'mod_clean_start',
+          'mod_first_lap',
+          'mod_gust_reflex',
+          'mod_parking_garage',
+          'mod_upwind_tack',
+          'mod_smooth_gybe',
+          'mod_apparent_wind',
+          'mod_two_wheels',
+          'mod_wind_lab',
+          'mod_right_of_way',
+          'mod_beach_hazards',
+          'mod_final_course',
+          'bestQuizScore',
+          'bestFinalCourseSec',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'stageCode',
+          'stageOwnerUid',
+          'studentName',
+          'currentActivity',
+          'mod_demo',
+          'mod_clean_start',
+          'mod_first_lap',
+          'mod_gust_reflex',
+          'mod_parking_garage',
+          'mod_upwind_tack',
+          'mod_smooth_gybe',
+          'mod_apparent_wind',
+          'mod_two_wheels',
+          'mod_wind_lab',
+          'mod_right_of_way',
+          'mod_beach_hazards',
+          'mod_final_course',
+          'bestQuizScore',
+          'bestFinalCourseSec',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == request.auth.uid &&
+        isValidStageCode(data.stageCode) &&
+        data.stageOwnerUid is string &&
+        data.stageOwnerUid.size() >= 1 &&
+        data.stageOwnerUid.size() <= 128 &&
+        data.stageOwnerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.studentName is string &&
+        data.studentName.size() >= 1 &&
+        data.studentName.size() <= 28 &&
+        data.currentActivity is string &&
+        data.currentActivity.size() <= 24 &&
+        data.currentActivity in [
+          'intro',
+          'quiz',
+          'demo',
+          'clean_start',
+          'first_lap',
+          'gust_reflex',
+          'parking_garage',
+          'upwind_tack',
+          'smooth_gybe',
+          'apparent_wind',
+          'two_wheels',
+          'wind_lab',
+          'right_of_way',
+          'beach_hazards',
+          'final_course'
+        ] &&
+        data.mod_demo is bool &&
+        data.mod_clean_start is bool &&
+        data.mod_first_lap is bool &&
+        data.mod_gust_reflex is bool &&
+        data.mod_parking_garage is bool &&
+        data.mod_upwind_tack is bool &&
+        data.mod_smooth_gybe is bool &&
+        data.mod_apparent_wind is bool &&
+        data.mod_two_wheels is bool &&
+        data.mod_wind_lab is bool &&
+        data.mod_right_of_way is bool &&
+        data.mod_beach_hazards is bool &&
+        data.mod_final_course is bool &&
+        data.bestQuizScore is int &&
+        data.bestQuizScore >= -1 &&
+        data.bestQuizScore <= 6 &&
+        data.bestFinalCourseSec is number &&
+        data.bestFinalCourseSec >= 0 &&
+        data.bestFinalCourseSec <= 1800 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /leaderboard_entries/{entryId} {
       allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
       allow list: if existing().isPublic == true;
@@ -158,6 +394,144 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() &&
         isValidId(entryId) &&
         existing().uid == request.auth.uid;
+    }
+
+    match /instructors/{emailKey} {
+      allow get: if isVerifiedUser() &&
+        isValidEmailKey(emailKey) &&
+        (emailKey == request.auth.token.email.lower() || isInstructor());
+
+      allow list: if isInstructor() &&
+        existing().email is string &&
+        existing().email.size() <= 128;
+
+      allow create: if isInstructor() &&
+        isValidEmailKey(emailKey) &&
+        isValidInstructorEntry(incoming()) &&
+        incoming().email == emailKey &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isInstructor() &&
+        isValidEmailKey(emailKey) &&
+        emailKey != 'btmarchadour@gmail.com';
+    }
+
+    match /school_stages/{stageCode} {
+      allow get: if isValidStageCode(stageCode) &&
+        (resource == null || existing().isOpen == true || isInstructor());
+
+      allow list: if isInstructor() &&
+        (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isInstructor() &&
+        isValidStageCode(stageCode) &&
+        isValidSchoolStage(incoming()) &&
+        incoming().code == stageCode &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isInstructor() &&
+        isValidStageCode(stageCode) &&
+        isValidSchoolStage(incoming()) &&
+        (existing().ownerUid == request.auth.uid || isBootstrappedAdmin()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'clubName',
+          'groupName',
+          'instructorName',
+          'scheduledDate',
+          'selectedModules',
+          'includeQuiz',
+          'instructorNote',
+          'activeDirective',
+          'isOpen',
+          'updatedAt'
+        ]);
+
+      allow delete: if isInstructor() &&
+        isValidStageCode(stageCode) &&
+        (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
+
+      match /submissions/{studentUid} {
+        allow get: if isVerifiedUser() &&
+          isValidStageCode(stageCode) &&
+          isValidId(studentUid) &&
+          (studentUid == request.auth.uid ||
+            isBootstrappedAdmin() ||
+            (isInstructor() &&
+              exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
+              get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid == request.auth.uid));
+
+        allow list: if isInstructor() &&
+          isValidStageCode(stageCode) &&
+          existing().stageCode == stageCode &&
+          (existing().stageOwnerUid == request.auth.uid || isBootstrappedAdmin()) &&
+          exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
+          (get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+
+        allow create: if isVerifiedUser() &&
+          isValidStageCode(stageCode) &&
+          isValidId(studentUid) &&
+          studentUid == request.auth.uid &&
+          isValidStageSubmission(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().stageCode == stageCode &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
+          get(/databases/$(database)/documents/school_stages/$(stageCode)).data.isOpen == true &&
+          incoming().stageOwnerUid == get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid;
+
+        allow update: if isVerifiedUser() &&
+          isValidStageCode(stageCode) &&
+          isValidId(studentUid) &&
+          studentUid == request.auth.uid &&
+          isValidStageSubmission(incoming()) &&
+          existing().uid == request.auth.uid &&
+          incoming().uid == existing().uid &&
+          incoming().stageCode == existing().stageCode &&
+          incoming().stageOwnerUid == existing().stageOwnerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'studentName',
+            'currentActivity',
+            'mod_demo',
+            'mod_clean_start',
+            'mod_first_lap',
+            'mod_gust_reflex',
+            'mod_parking_garage',
+            'mod_upwind_tack',
+            'mod_smooth_gybe',
+            'mod_apparent_wind',
+            'mod_two_wheels',
+            'mod_wind_lab',
+            'mod_right_of_way',
+            'mod_beach_hazards',
+            'mod_final_course',
+            'bestQuizScore',
+            'bestFinalCourseSec',
+            'updatedAt'
+          ]) &&
+          exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
+          get(/databases/$(database)/documents/school_stages/$(stageCode)).data.isOpen == true;
+
+        allow delete: if isVerifiedUser() &&
+          isValidStageCode(stageCode) &&
+          isValidId(studentUid) &&
+          (existing().uid == request.auth.uid ||
+            isBootstrappedAdmin() ||
+            (isInstructor() &&
+              exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
+              get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid == request.auth.uid));
+      }
     }
   }
 }

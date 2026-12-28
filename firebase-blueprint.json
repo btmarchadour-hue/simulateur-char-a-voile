@@ -33,7 +33,7 @@
         },
         "categoryKey": {
           "type": "string",
-          "description": "Leaderboard category identifier (e.g. test_2_2, daily_2026-12-06, speed30, twowheel)",
+          "description": "Leaderboard category identifier",
           "minLength": 1,
           "maxLength": 48,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
@@ -122,6 +122,257 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ClubInstructor": {
+      "title": "ClubInstructor",
+      "description": "Authorized club instructor allowed to access the Admin portal, program custom virtual preparation sessions, and review student progress.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Lowercase verified Google email of the authorized instructor matching the document ID",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Instructor display label (e.g. Jérôme · Moniteur CVBM)",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "addedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who granted access",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when instructor access was granted"
+        }
+      },
+      "required": ["email", "displayName", "addedByUid", "createdAt"]
+    },
+    "SchoolStage": {
+      "title": "SchoolStage",
+      "description": "Persistent custom instructor preparation session with selected ateliers, optional quiz, and welcome note. Contains no PII.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "6-character uppercase stage invite code matching the document ID",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the instructor who owns this stage",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clubName": {
+          "type": "string",
+          "description": "Club name displayed on stage welcome screen and attestations",
+          "minLength": 1,
+          "maxLength": 52
+        },
+        "groupName": {
+          "type": "string",
+          "description": "Class or group label for this stage",
+          "minLength": 1,
+          "maxLength": 42
+        },
+        "instructorName": {
+          "type": "string",
+          "description": "Instructor display name or first name",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "scheduledDate": {
+          "type": "string",
+          "description": "Optional date/time label for the upcoming beach session",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "selectedModules": {
+          "type": "array",
+          "description": "Ordered bounded list of 1..13 selected school module IDs chosen by the instructor for this session"
+        },
+        "includeQuiz": {
+          "type": "boolean",
+          "description": "Whether the 6-question safety quiz is part of this session's preparation checklist"
+        },
+        "instructorNote": {
+          "type": "string",
+          "description": "Optional welcome message or practical briefing note for students",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "activeDirective": {
+          "type": "string",
+          "description": "Optional focused school module ID pushed to students, or empty string for free pace",
+          "enum": [
+            "",
+            "demo",
+            "clean_start",
+            "first_lap",
+            "gust_reflex",
+            "parking_garage",
+            "upwind_tack",
+            "smooth_gybe",
+            "apparent_wind",
+            "two_wheels",
+            "wind_lab",
+            "right_of_way",
+            "beach_hazards",
+            "final_course"
+          ]
+        },
+        "isOpen": {
+          "type": "boolean",
+          "description": "Whether students can join and submit preparation progress"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the stage was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last stage update"
+        }
+      },
+      "required": [
+        "code",
+        "ownerUid",
+        "clubName",
+        "groupName",
+        "instructorName",
+        "scheduledDate",
+        "selectedModules",
+        "includeQuiz",
+        "instructorNote",
+        "activeDirective",
+        "isOpen",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SchoolStageSubmission": {
+      "title": "SchoolStageSubmission",
+      "description": "Persistent student preparation record for a specific stage, readable by the student and authorized instructors. Contains no PII beyond chosen first name.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the student matching the document ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "stageCode": {
+          "type": "string",
+          "description": "Parent stage code",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "stageOwnerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the parent stage instructor",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "description": "Student first name or nickname",
+          "minLength": 1,
+          "maxLength": 28
+        },
+        "currentActivity": {
+          "type": "string",
+          "description": "Last active school module or screen",
+          "enum": [
+            "intro",
+            "quiz",
+            "demo",
+            "clean_start",
+            "first_lap",
+            "gust_reflex",
+            "parking_garage",
+            "upwind_tack",
+            "smooth_gybe",
+            "apparent_wind",
+            "two_wheels",
+            "wind_lab",
+            "right_of_way",
+            "beach_hazards",
+            "final_course"
+          ]
+        },
+        "mod_demo": { "type": "boolean" },
+        "mod_clean_start": { "type": "boolean" },
+        "mod_first_lap": { "type": "boolean" },
+        "mod_gust_reflex": { "type": "boolean" },
+        "mod_parking_garage": { "type": "boolean" },
+        "mod_upwind_tack": { "type": "boolean" },
+        "mod_smooth_gybe": { "type": "boolean" },
+        "mod_apparent_wind": { "type": "boolean" },
+        "mod_two_wheels": { "type": "boolean" },
+        "mod_wind_lab": { "type": "boolean" },
+        "mod_right_of_way": { "type": "boolean" },
+        "mod_beach_hazards": { "type": "boolean" },
+        "mod_final_course": { "type": "boolean" },
+        "bestQuizScore": {
+          "type": "integer",
+          "description": "Best quiz score (-1 when not yet taken, 0..6 otherwise)"
+        },
+        "bestFinalCourseSec": {
+          "type": "number",
+          "description": "Best 2-lap 3-buoy final test completion time in seconds (0 when not yet completed)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of first submission"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest progress update"
+        }
+      },
+      "required": [
+        "uid",
+        "stageCode",
+        "stageOwnerUid",
+        "studentName",
+        "currentActivity",
+        "mod_demo",
+        "mod_clean_start",
+        "mod_first_lap",
+        "mod_gust_reflex",
+        "mod_parking_garage",
+        "mod_upwind_tack",
+        "mod_smooth_gybe",
+        "mod_apparent_wind",
+        "mod_two_wheels",
+        "mod_wind_lab",
+        "mod_right_of_way",
+        "mod_beach_hazards",
+        "mod_final_course",
+        "bestQuizScore",
+        "bestFinalCourseSec",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -129,7 +380,25 @@
       "schema": {
         "$ref": "#/entities/LeaderboardEntry"
       },
-      "description": "Public club leaderboard best entries, one document per authenticated user per category (entryId = uid + '_' + categoryKey)."
+      "description": "Public club leaderboard best entries, one document per authenticated user per category."
+    },
+    "/instructors/{emailKey}": {
+      "schema": {
+        "$ref": "#/entities/ClubInstructor"
+      },
+      "description": "Authorized club instructor emails managed by admins (keyed by lowercase verified email)."
+    },
+    "/school_stages/{stageCode}": {
+      "schema": {
+        "$ref": "#/entities/SchoolStage"
+      },
+      "description": "Persistent club instructor stage sessions with custom exercise programs, keyed by uppercase 6-char invite code."
+    },
+    "/school_stages/{stageCode}/submissions/{studentUid}": {
+      "schema": {
+        "$ref": "#/entities/SchoolStageSubmission"
+      },
+      "description": "Student preparation submissions for a stage, keyed by the student's Firebase Auth UID."
     }
   }
 }

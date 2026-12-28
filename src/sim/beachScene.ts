@@ -531,6 +531,7 @@ export class BeachSceneController {
   private marksGroup = new THREE.Group();
   private markTiltPivots: Array<{ key: string; pivot: THREE.Group }> = [];
   private stopZoneGroup = new THREE.Group();
+  private hazardZoneGroup = new THREE.Group();
   private startGridGroup = new THREE.Group();
   private startGridSig = '';
   private startGridPhase: RaceRoomPhase = 'lobby';
@@ -681,6 +682,7 @@ export class BeachSceneController {
     this.scene.add(this.kartingGroup);
     this.scene.add(this.marksGroup);
     this.scene.add(this.stopZoneGroup);
+    this.scene.add(this.hazardZoneGroup);
     this.scene.add(this.startGridGroup);
     this.scene.add(this.pedagogicalRoseGroup);
 
@@ -2265,6 +2267,109 @@ export class BeachSceneController {
     g.add(arrow);
 
     this.stopZoneGroup.add(g);
+  }
+
+  public syncHazardZones(
+    zones: Array<{
+      id: string;
+      kind: 'pedestrians' | 'water_pool' | 'soft_sand';
+      label: string;
+      x: number;
+      z: number;
+      radiusM: number;
+    }>,
+  ): void {
+    while (this.hazardZoneGroup.children.length > 0) {
+      const child = this.hazardZoneGroup.children[0];
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mat) => mat.dispose());
+          } else {
+            m.material?.dispose();
+          }
+        }
+      });
+      this.hazardZoneGroup.remove(child);
+    }
+    if (!zones || zones.length === 0) return;
+
+    for (const hz of zones) {
+      const g = new THREE.Group();
+      g.position.set(hz.x, 0.05, hz.z);
+
+      const colorHex =
+        hz.kind === 'pedestrians'
+          ? 0xe11d48
+          : hz.kind === 'water_pool'
+            ? 0x0284c7
+            : 0xd97706;
+
+      // Ground disc & crisp warning ring
+      const disc = new THREE.Mesh(
+        new THREE.CircleGeometry(hz.radiusM, 36),
+        new THREE.MeshStandardMaterial({
+          color: colorHex,
+          transparent: true,
+          opacity: hz.kind === 'water_pool' ? 0.52 : 0.24,
+          roughness: hz.kind === 'water_pool' ? 0.12 : 0.85,
+          metalness: hz.kind === 'water_pool' ? 0.35 : 0.0,
+        }),
+      );
+      disc.rotation.x = -Math.PI / 2;
+      g.add(disc);
+
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(hz.radiusM - 0.55, hz.radiusM, 40),
+        new THREE.MeshBasicMaterial({
+          color: colorHex,
+          side: THREE.DoubleSide,
+        }),
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.03;
+      g.add(ring);
+
+      if (hz.kind === 'pedestrians') {
+        // 3 stylized walker figures + safety cones around perimeter
+        const walkerOffsets = [
+          [-2.4, -1.2],
+          [1.8, 0.8],
+          [0.2, 2.8],
+        ];
+        const bodyGeo = new THREE.CylinderGeometry(0.28, 0.35, 1.35, 10);
+        const headGeo = new THREE.SphereGeometry(0.24, 10, 10);
+        const walkerColors = [0x1e293b, 0x0f766e, 0xb91c1c];
+        walkerOffsets.forEach(([ox, oz], idx) => {
+          const body = new THREE.Mesh(
+            bodyGeo,
+            new THREE.MeshStandardMaterial({ color: walkerColors[idx % walkerColors.length], roughness: 0.7 }),
+          );
+          body.position.set(ox, 0.72, oz);
+          g.add(body);
+          const head = new THREE.Mesh(
+            headGeo,
+            new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.6 }),
+          );
+          head.position.set(ox, 1.62, oz);
+          g.add(head);
+        });
+      }
+
+      // Perimeter marker cones (4 cardinal points)
+      const coneGeo = new THREE.ConeGeometry(0.45, 1.15, 10);
+      const coneMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.45 });
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * Math.PI) / 2 + Math.PI / 4;
+        const cone = new THREE.Mesh(coneGeo, coneMat);
+        cone.position.set(Math.cos(ang) * (hz.radiusM - 0.5), 0.58, Math.sin(ang) * (hz.radiusM - 0.5));
+        g.add(cone);
+      }
+
+      this.hazardZoneGroup.add(g);
+    }
   }
 
   private clearStartGrid(): void {

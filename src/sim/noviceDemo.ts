@@ -158,11 +158,18 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
 ];
 
 export type NoviceActivityId =
+  | 'clean_start'
   | 'first_lap'
   | 'gust_reflex'
-  | 'two_wheels'
   | 'parking_garage'
-  | 'wind_lab';
+  | 'upwind_tack'
+  | 'smooth_gybe'
+  | 'apparent_wind'
+  | 'two_wheels'
+  | 'wind_lab'
+  | 'right_of_way'
+  | 'beach_hazards'
+  | 'final_course';
 
 export type NovicePracticeStageId =
   | 'start_open'
@@ -325,6 +332,317 @@ export const NOVICE_PARKING_STAGES: Record<NoviceParkingStageId, NoviceDrillStag
       'Char immobilisé entre les 4 plots, nez face au vent et écoute relâchée : validation moniteur 100 % !',
     voiceHint:
       'Bravo ! Arrêt parfait en plein dans le garage, face au vent et écoute relâchée. Tu es prêt pour ta vraie séance sur la plage de Lestrevet !',
+  },
+};
+
+export const NOVICE_FINAL_COURSE_LAPS = 2;
+
+export const NOVICE_FINAL_COURSE_START_POSE = {
+  x: 10,
+  z: 68,
+  headingRad: -0.22, // Aimed smoothly toward Buoy 1 (Près · Mer)
+};
+
+export const NOVICE_FINAL_COURSE_MARKS: CourseMark[] = [
+  {
+    id: 'final_start',
+    label: 'Bouée 3 · Passage / Arrivée',
+    x: 10,
+    z: 68,
+    radiusM: 15,
+    kind: 'start',
+  },
+  {
+    id: 'final_b1',
+    label: 'Bouée 1 · Près (Mer)',
+    x: -24,
+    z: -46,
+    radiusM: 14,
+    kind: 'bouee',
+  },
+  {
+    id: 'final_b2',
+    label: 'Bouée 2 · Largue (Dune)',
+    x: 34,
+    z: 8,
+    radiusM: 14,
+    kind: 'bouee',
+  },
+];
+
+export type NoviceFinalCourseStageId = 'running' | 'completed';
+
+export interface NoviceFinalCourseHudState {
+  stage: NoviceFinalCourseStageId;
+  lap: number;
+  totalLaps: number;
+  targetMarkIdx: number;
+  targetLabel: string;
+  legTip: string;
+  distM: number;
+  elapsedSec: number;
+  turnCue: 'left' | 'straight' | 'right';
+}
+
+export const NOVICE_FINAL_COURSE_LEG_TIPS: Record<number, string> = {
+  1: 'Bord au près vers la mer : borde bien ton écoute (~75 %) en gardant les flèches vertes.',
+  2: 'Bord au largue vers la dune : contourne large et choque légèrement ton écoute (~45 %).',
+  0: 'Retour vers la porte Départ / Arrivée : re-borde progressivement et vise entre les deux mâts.',
+};
+
+// =========================================================================
+// NEW ATELIER 02: DÉPART PROPRE DEPUIS L'ARRÊT (clean_start)
+// =========================================================================
+export type NoviceCleanStartStageId = 'release_and_bear_away' | 'trim_and_accel' | 'completed';
+
+export const NOVICE_CLEAN_START_STAGES: Record<NoviceCleanStartStageId, NoviceDrillStageSpec> = {
+  release_and_bear_away: {
+    title: 'Départ propre · 1. Relâche & abats !',
+    instruction:
+      'Tu es arrêté face au vent : garde l’écoute relâchée (< 30 %) et tourne à droite (abattre vers le travers) sans bloquer la voile.',
+    voiceHint:
+      'Atelier départ propre ! Tu es arrêté face au vent. Ne tire surtout pas sur l’écoute : relâche la corde et tourne doucement à droite pour sortir de la zone morte.',
+  },
+  trim_and_accel: {
+    title: 'Départ propre · 2. Borde progressivement !',
+    instruction:
+      'Le char roule ! Tire maintenant ton écoute en douceur (45–80 %) pour franchir 18 km/h sans faire décrocher la voile.',
+    voiceHint:
+      'Parfait, le char avance ! Maintenant borde progressivement ton écoute pour prendre de la vitesse en douceur.',
+  },
+  completed: {
+    title: 'Départ propre validé !',
+    instruction:
+      'Tu as abattu voile ouverte puis bordé avec l’élan : c’est exactement le geste pour démarrer sans jamais bloquer sa voile.',
+    voiceHint:
+      'Bravo ! Départ super propre : voile ouverte pour lancer le char, puis écoute bordée en douceur avec la vitesse.',
+  },
+};
+
+// =========================================================================
+// NEW ATELIER 06: REMONTER AU VENT EN LOUVOYAGE (upwind_tack)
+// =========================================================================
+export type NoviceUpwindTackStageId = 'first_board' | 'after_tack' | 'completed';
+
+export const NOVICE_UPWIND_START_POSE = {
+  x: 34,
+  z: 42,
+  headingRad: -0.78, // Close-hauled North-West on starboard tack (wind from West 270°)
+};
+
+export const NOVICE_UPWIND_MARK: CourseMark = {
+  id: 'upwind_goal',
+  label: 'Bouée au vent (Face au vent)',
+  x: -46,
+  z: 42,
+  radiusM: 15,
+  kind: 'bouee',
+};
+
+export const NOVICE_UPWIND_TACK_STAGES: Record<NoviceUpwindTackStageId, NoviceDrillStageSpec> = {
+  first_board: {
+    title: 'Louvoyage · 1. Tire un 1er bord au près',
+    instruction:
+      'La bouée verte est exactement face au vent (zone morte) ! Avance en diagonale au près (voile bordée ~75 %) puis vire de bord face au vent.',
+    voiceHint:
+      'La bouée verte est juste face au vent : impossible d’y aller tout droit ! Tire un premier bord en diagonale au près, puis vire de bord pour rejoindre la bouée.',
+  },
+  after_tack: {
+    title: 'Louvoyage · 2. Super virement ! Rejoins la bouée',
+    instruction:
+      'Virement réussi ! Garde le près sur ce nouveau bord (ou vire encore si besoin) pour toucher la bouée verte face au vent.',
+    voiceHint:
+      'Super virement de bord ! Continue au près sur ce bord pour aller valider la bouée verte au vent.',
+  },
+  completed: {
+    title: 'Remontée au vent réussie !',
+    instruction:
+      'Tu sais désormais remonter vers un objectif face au vent en tirant des bords au près sans rester coincé en zone morte.',
+    voiceHint:
+      'Bravo ! Tu as remonté au vent en louvoyant proprement pour atteindre la bouée. Super maîtrise du près !',
+  },
+};
+
+// =========================================================================
+// NEW ATELIER 07: EMPANNAGE EN DOUCEUR (smooth_gybe)
+// =========================================================================
+export type NoviceSmoothGybeStageId = 'approach_broad' | 'gybe_through' | 'completed' | 'capsized';
+
+export const NOVICE_SMOOTH_GYBE_STAGES: Record<NoviceSmoothGybeStageId, NoviceDrillStageSpec> = {
+  approach_broad: {
+    title: 'Empannage · 1. Prends de l’élan au largue',
+    instruction:
+      'Roule au largue (vent 3/4 arrière) vers 14 km/h puis prépare-toi à tourner doucement à gauche dos au vent.',
+    voiceHint:
+      'Atelier empannage en douceur ! Prends un peu d’élan au largue, puis prépare-toi à tourner large vers la gauche en accompagnant la bôme.',
+  },
+  gybe_through: {
+    title: 'Empannage · 2. Choque un peu & passe dos au vent !',
+    instruction:
+      'Relâche légèrement l’écoute (≤ 55 %) et fais une courbe ample à gauche pour passer dos au vent et repartir sur l’autre bord.',
+    voiceHint:
+      'Allez, choque légèrement ton écoute et tourne doucement à gauche sur une belle courbe large pour passer dos au vent sans à-coup.',
+  },
+  completed: {
+    title: 'Empannage en douceur validé !',
+    instruction:
+      'Courbe fluide et écoute accompagnée : la bôme est passée sans claquer et tu repars stable sur l’autre bord.',
+    voiceHint:
+      'Superbe empannage tout en douceur ! Aucun coup de bôme brutal, trajectoire propre et char parfaitement stable.',
+  },
+  capsized: {
+    title: 'Empannage trop brusque !',
+    instruction:
+      'Choque davantage ton écoute avant de tourner et élargis ta courbe pour éviter que le char bascule.',
+    voiceHint:
+      'Oups, virage un peu sec ! Choque ton écoute un peu plus tôt et prends une courbe plus large. On réessaie !',
+  },
+};
+
+// =========================================================================
+// NEW ATELIER 08: MAÎTRISER LE VENT APPARENT (apparent_wind)
+// =========================================================================
+export type NoviceApparentWindStageId = 'trim_green' | 'completed';
+export const NOVICE_APPARENT_WIND_TARGET_SEC = 6.0;
+
+export const NOVICE_APPARENT_WIND_STAGES: Record<NoviceApparentWindStageId, NoviceDrillStageSpec> = {
+  trim_green: {
+    title: 'Vent apparent · Garde les flèches vertes (6 s)',
+    instruction:
+      'Accélère au-dessus de 18 km/h et borde progressivement au fur et à mesure que la vitesse monte pour garder l’écoulement dans le VERT.',
+    voiceHint:
+      'Atelier vent apparent ! Plus tu accélères, plus le vent apparent vient de devant. Borde millimètre par millimètre pour garder les flèches de la voile vertes pendant six secondes.',
+  },
+  completed: {
+    title: 'Réglage du vent apparent validé !',
+    instruction:
+      '6 secondes d’écoulement optimal en pleine vitesse : tu sais suivre la rotation du vent apparent sans jamais sur-border.',
+    voiceHint:
+      'Bravo ! Six secondes d’écoulement parfait ! Tu as compris comment le vent apparent refuse avec la vitesse et comment suivre avec ton écoute.',
+  },
+};
+
+// =========================================================================
+// NEW ATELIER 11: PRIORITÉS & CROISEMENTS PLAGE (right_of_way)
+// =========================================================================
+export type NoviceRightOfWayStageId = 'navigate_traffic' | 'near_miss' | 'completed';
+
+export const NOVICE_RIGHT_OF_WAY_START = {
+  x: 6,
+  z: 78,
+  headingRad: 0, // Sailing North (port tack with West wind = NON-prioritaire!)
+};
+
+export const NOVICE_RIGHT_OF_WAY_GOAL: CourseMark = {
+  id: 'row_goal',
+  label: 'Porte d’arrivée · Croisements validés',
+  x: 6,
+  z: -86,
+  radiusM: 16,
+  kind: 'start',
+};
+
+export const NOVICE_RIGHT_OF_WAY_STAGES: Record<NoviceRightOfWayStageId, NoviceDrillStageSpec> = {
+  navigate_traffic: {
+    title: 'Priorités · Laisse passer tribord & garde ta marge',
+    instruction:
+      'Rejoins la porte verte au bout en gardant > 10 m d’écart : le char rouge arrive tribord amure (prioritaire), passe derrière lui puis double le char lent au large.',
+    voiceHint:
+      'Atelier priorités sur la plage ! Tu roules bâbord amure : laisse passer le char rouge qui arrive en sens inverse tribord amure, puis double le char jaune en gardant une bonne marge.',
+  },
+  near_miss: {
+    title: 'Trop près d’un autre char !',
+    instruction:
+      'Garde toujours au moins 10 mètres de marge de sécurité autour des autres chars et passe derrière le prioritaire. On réessaie !',
+    voiceHint:
+      'Attention, tu es passé trop près d’un autre char ! Sur la plage, on anticipe tôt et on garde une grande marge de sécurité. On recommence !',
+  },
+  completed: {
+    title: 'Croisements & priorités maîtrisés !',
+    instruction:
+      'Priorité tribord respectée et dépassement au large sans frôler personne : comportement exemplaire sur la plage.',
+    voiceHint:
+      'Bravo ! Tu as respecté la priorité et gardé de belles marges de sécurité avec tous les autres chars.',
+  },
+};
+
+// =========================================================================
+// NEW ATELIER 12: LECTURE DE PLAGE & OBSTACLES (beach_hazards)
+// =========================================================================
+export type NoviceBeachHazardsStageId = 'slalom_clean' | 'zone_fault' | 'completed';
+
+export interface NoviceBeachHazardZone {
+  id: string;
+  kind: 'pedestrians' | 'water_pool' | 'soft_sand';
+  label: string;
+  x: number;
+  z: number;
+  radiusM: number;
+}
+
+export const NOVICE_BEACH_HAZARDS_START = {
+  x: 6,
+  z: 82,
+  headingRad: 0,
+};
+
+export const NOVICE_BEACH_HAZARDS_GOAL: CourseMark = {
+  id: 'hazards_goal',
+  label: 'Arrivée · Plage lue sans faute',
+  x: 8,
+  z: -92,
+  radiusM: 16,
+  kind: 'start',
+};
+
+export const NOVICE_BEACH_HAZARD_ZONES: NoviceBeachHazardZone[] = [
+  {
+    id: 'hz_pedestrians',
+    kind: 'pedestrians',
+    label: 'Zone promeneurs (Éviter)',
+    x: 6,
+    z: 24,
+    radiusM: 14,
+  },
+  {
+    id: 'hz_water',
+    kind: 'water_pool',
+    label: 'Bâche d’eau (Contourner)',
+    x: -14,
+    z: -24,
+    radiusM: 15,
+  },
+  {
+    id: 'hz_soft_sand',
+    kind: 'soft_sand',
+    label: 'Sable mou · Dune (Freine)',
+    x: 24,
+    z: -48,
+    radiusM: 16,
+  },
+];
+
+export const NOVICE_BEACH_HAZARDS_STAGES: Record<NoviceBeachHazardsStageId, NoviceDrillStageSpec> = {
+  slalom_clean: {
+    title: 'Lecture de plage · Contourne les 3 zones',
+    instruction:
+      'Rejoins la porte verte au nord en évitant la zone promeneurs (rouge), la bâche d’eau (bleue) et le sable mou côté dune (ambre).',
+    voiceHint:
+      'Atelier lecture de plage ! Anticipe ton trajet pour contourner largement la zone des promeneurs, la bâche d’eau côté mer et la bande de sable mou près de la dune.',
+  },
+  zone_fault: {
+    title: 'Attention : tu as traversé une zone à éviter !',
+    instruction:
+      'Sur la plage de Lestrevet, contourne toujours largement les promeneurs et les bâches d’eau. On reprend !',
+    voiceHint:
+      'Oups, tu es entré dans une zone à éviter ! Regarde loin devant pour anticiper tes courbes autour des promeneurs et des bâches d’eau.',
+  },
+  completed: {
+    title: 'Lecture de plage validée !',
+    instruction:
+      'Tu as anticipé chaque obstacle et choisi le bon couloir de sable dur jusqu’à l’arrivée.',
+    voiceHint:
+      'Bravo ! Trajectoire super propre sur le sable dur en respectant toutes les zones de la plage.',
   },
 };
 

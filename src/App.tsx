@@ -17,6 +17,10 @@ import {
 } from './components/RaceChronoOverlay';
 import { RaceLobbyModal } from './components/RaceLobbyModal';
 import { SailProfileWidget } from './components/SailProfileWidget';
+import {
+  SchoolStageModal,
+  type SchoolModalAccessMode,
+} from './components/SchoolStageModal';
 import { SheetRail } from './components/SheetRail';
 import { SpotifyMiniPlayer } from './components/SpotifyMiniPlayer';
 import { SpotsModal } from './components/SpotsModal';
@@ -58,6 +62,7 @@ import {
   type MultiplayerTransportKind,
   type PublicRoomSummary,
   type RaceChatMessage,
+  type RacePlayerState,
   type RaceRoomSnapshot,
   sanitizePilotName,
   sanitizeRoomCode,
@@ -66,30 +71,85 @@ import {
 import { LandYachtSimulation, MarkRoundingTracker } from './sim/physics';
 import {
   computeNoviceDemoAutopilot,
+  NOVICE_APPARENT_WIND_STAGES,
+  NOVICE_APPARENT_WIND_TARGET_SEC,
+  NOVICE_BEACH_HAZARD_ZONES,
+  NOVICE_BEACH_HAZARDS_GOAL,
+  NOVICE_BEACH_HAZARDS_STAGES,
+  NOVICE_BEACH_HAZARDS_START,
+  NOVICE_CLEAN_START_STAGES,
   NOVICE_COURSE_MARKS,
   NOVICE_DEMO_STEPS,
+  NOVICE_FINAL_COURSE_LAPS,
+  NOVICE_FINAL_COURSE_LEG_TIPS,
+  NOVICE_FINAL_COURSE_MARKS,
+  NOVICE_FINAL_COURSE_START_POSE,
   NOVICE_GUST_STAGES,
   NOVICE_PARKING_STAGES,
   NOVICE_PARKING_ZONE,
   NOVICE_PRACTICE_STAGES,
+  NOVICE_RIGHT_OF_WAY_GOAL,
+  NOVICE_RIGHT_OF_WAY_STAGES,
+  NOVICE_RIGHT_OF_WAY_START,
+  NOVICE_SMOOTH_GYBE_STAGES,
   NOVICE_START_POSE,
   NOVICE_TWO_WHEELS_STAGES,
   NOVICE_TWO_WHEELS_TARGET_SEC,
+  NOVICE_UPWIND_MARK,
+  NOVICE_UPWIND_START_POSE,
+  NOVICE_UPWIND_TACK_STAGES,
   NOVICE_WIND_FROM_DEG,
   NOVICE_WIND_KTS,
   type NoviceActivityId,
+  type NoviceApparentWindStageId,
+  type NoviceBeachHazardsStageId,
+  type NoviceCleanStartStageId,
+  type NoviceFinalCourseHudState,
   type NoviceGustStageId,
   type NoviceParkingStageId,
   type NovicePracticeStageId,
+  type NoviceRightOfWayStageId,
+  type NoviceSmoothGybeStageId,
   type NoviceTwoWheelsStageId,
+  type NoviceUpwindTackStageId,
   NoviceVoiceOver,
 } from './sim/noviceDemo';
 import {
+  DEFAULT_SCHOOL_CLUB_NAME,
   loadSchoolProgress,
   saveSchoolProgress,
+  SCHOOL_MODULES,
   type SchoolModuleId,
   type SchoolProgressState,
 } from './sim/schoolCurriculum';
+import {
+  loadPersistedHostCredentials,
+  loadPersistedStudentSession,
+  SchoolStageClient,
+  type StageClientState,
+} from './sim/stageClient';
+import {
+  addClubInstructor,
+  checkCurrentUserInstructorAccess,
+  createInstructorCloudStage,
+  deleteCloudStage,
+  listClubInstructors,
+  listInstructorCloudStages,
+  lookupCloudStage,
+  removeCloudStageStudent,
+  removeClubInstructor,
+  subscribeInstructorCloudStage,
+  subscribeStudentCloudStage,
+  updateCloudStageFields,
+  upsertStudentCloudSubmission,
+  type CloudStageSummary,
+  type ClubInstructorRecord,
+} from './sim/stageFirestore';
+import {
+  sanitizeStageCode,
+  type StageSessionSnapshot,
+  type StageStudentActivity,
+} from './sim/stageTypes';
 import { ScreenWakeLockManager } from './sim/wakeLock';
 import {
   vibrateBuoy,
@@ -454,6 +514,36 @@ export function App(): React.ReactElement {
   const [noviceParkingFeedback, setNoviceParkingFeedback] = useState<
     'none' | 'short' | 'overshot'
   >('none');
+  const [noviceCleanStartStage, setNoviceCleanStartStage] =
+    useState<NoviceCleanStartStageId>('release_and_bear_away');
+  const [noviceCleanStartStallWarn, setNoviceCleanStartStallWarn] = useState<boolean>(false);
+  const [noviceUpwindTackStage, setNoviceUpwindTackStage] =
+    useState<NoviceUpwindTackStageId>('first_board');
+  const [noviceUpwindTackCount, setNoviceUpwindTackCount] = useState<number>(0);
+  const [noviceUpwindDistM, setNoviceUpwindDistM] = useState<number>(80);
+  const [noviceSmoothGybeStage, setNoviceSmoothGybeStage] =
+    useState<NoviceSmoothGybeStageId>('approach_broad');
+  const [noviceApparentWindStage, setNoviceApparentWindStage] =
+    useState<NoviceApparentWindStageId>('trim_green');
+  const [noviceApparentWindHoldSec, setNoviceApparentWindHoldSec] = useState<number>(0);
+  const [noviceRightOfWayStage, setNoviceRightOfWayStage] =
+    useState<NoviceRightOfWayStageId>('navigate_traffic');
+  const [noviceRightOfWayDistM, setNoviceRightOfWayDistM] = useState<number>(164);
+  const [noviceBeachHazardsStage, setNoviceBeachHazardsStage] =
+    useState<NoviceBeachHazardsStageId>('slalom_clean');
+  const [noviceBeachHazardsDistM, setNoviceBeachHazardsDistM] = useState<number>(174);
+  const [noviceBeachHazardsInSoftSand, setNoviceBeachHazardsInSoftSand] = useState<boolean>(false);
+  const [noviceFinalCourseHud, setNoviceFinalCourseHud] = useState<NoviceFinalCourseHudState>({
+    stage: 'running',
+    lap: 1,
+    totalLaps: NOVICE_FINAL_COURSE_LAPS,
+    targetMarkIdx: 1,
+    targetLabel: NOVICE_FINAL_COURSE_MARKS[1].label,
+    legTip: NOVICE_FINAL_COURSE_LEG_TIPS[1],
+    distM: 120,
+    elapsedSec: 0,
+    turnCue: 'straight',
+  });
   const [showWindRose, setShowWindRose] = useState<boolean>(true);
   const [simTimeScale, setSimTimeScale] = useState<number>(1);
   const [labWindKts, setLabWindKts] = useState<number>(NOVICE_WIND_KTS);
@@ -461,6 +551,32 @@ export function App(): React.ReactElement {
   const [schoolProgress, setSchoolProgress] = useState<SchoolProgressState>(() =>
     loadSchoolProgress(),
   );
+  const stageClientRef = useRef<SchoolStageClient | null>(null);
+  const [stageState, setStageState] = useState<StageClientState>({
+    role: 'none',
+    connected: false,
+    session: null,
+    studentId: '',
+    error: null,
+  });
+  const [isAuthorizedInstructor, setIsAuthorizedInstructor] = useState<boolean>(false);
+  const [checkingInstructorAccess, setCheckingInstructorAccess] = useState<boolean>(false);
+  const [instructorsList, setInstructorsList] = useState<ClubInstructorRecord[]>([]);
+  const [loadingInstructors, setLoadingInstructors] = useState<boolean>(false);
+  const [cloudStages, setCloudStages] = useState<CloudStageSummary[]>([]);
+  const [loadingCloudStages, setLoadingCloudStages] = useState<boolean>(false);
+  const [activeCloudHostCode, setActiveCloudHostCode] = useState<string | null>(null);
+  const [cloudHostSnapshot, setCloudHostSnapshot] = useState<StageSessionSnapshot | null>(null);
+  const [activeCloudStudentStage, setActiveCloudStudentStage] = useState<CloudStageSummary | null>(
+    null,
+  );
+  const [cloudStudentDirectiveSeq, setCloudStudentDirectiveSeq] = useState<number>(0);
+  const [cloudStageError, setCloudStageError] = useState<string | null>(null);
+  const [stageModalOpen, setStageModalOpen] = useState<boolean>(false);
+  const [stageModalDefaultMode, setStageModalDefaultMode] =
+    useState<SchoolModalAccessMode>('student');
+  const [stageUrlCode, setStageUrlCode] = useState<string | null>(null);
+  const [dismissedDirectiveSeq, setDismissedDirectiveSeq] = useState<number>(0);
 
   const novicePhaseRef = useRef<NovicePhase>(novicePhase);
   const noviceActivityRef = useRef<NoviceActivityId>(noviceActivity);
@@ -483,6 +599,74 @@ export function App(): React.ReactElement {
   const noviceParkingStageRef = useRef<NoviceParkingStageId>(noviceParkingStage);
   const noviceParkingFeedbackRef = useRef<'none' | 'short' | 'overshot'>('none');
   const noviceParkingLastHudSyncMsRef = useRef<number>(0);
+  const noviceCleanStartStageRef = useRef<NoviceCleanStartStageId>('release_and_bear_away');
+  const noviceCleanStartStallWarnRef = useRef<boolean>(false);
+  const noviceUpwindRef = useRef<{
+    stage: NoviceUpwindTackStageId;
+    tackSign: 1 | -1;
+    tackCount: number;
+    lastHudSyncMs: number;
+  }>({
+    stage: 'first_board',
+    tackSign: 1,
+    tackCount: 0,
+    lastHudSyncMs: 0,
+  });
+  const noviceSmoothGybeRef = useRef<{
+    stage: NoviceSmoothGybeStageId;
+    passedDownwind: boolean;
+  }>({
+    stage: 'approach_broad',
+    passedDownwind: false,
+  });
+  const noviceApparentWindRef = useRef<{
+    stage: NoviceApparentWindStageId;
+    holdSec: number;
+    lastHudSyncMs: number;
+  }>({
+    stage: 'trim_green',
+    holdSec: 0,
+    lastHudSyncMs: 0,
+  });
+  const noviceRightOfWayRef = useRef<{
+    stage: NoviceRightOfWayStageId;
+    aiRedX: number;
+    aiRedZ: number;
+    aiYellowX: number;
+    aiYellowZ: number;
+    lastHudSyncMs: number;
+  }>({
+    stage: 'navigate_traffic',
+    aiRedX: 8,
+    aiRedZ: -18,
+    aiYellowX: 6,
+    aiYellowZ: 22,
+    lastHudSyncMs: 0,
+  });
+  const noviceBeachHazardsRef = useRef<{
+    stage: NoviceBeachHazardsStageId;
+    inSoftSand: boolean;
+    lastHudSyncMs: number;
+  }>({
+    stage: 'slalom_clean',
+    inSoftSand: false,
+    lastHudSyncMs: 0,
+  });
+  const noviceFinalCourseRef = useRef<{
+    stage: 'running' | 'completed';
+    lap: number;
+    targetMarkIdx: number;
+    startMs: number;
+    elapsedSec: number;
+    lastHudSyncMs: number;
+  }>({
+    stage: 'running',
+    lap: 1,
+    targetMarkIdx: 1,
+    startMs: 0,
+    elapsedSec: 0,
+    lastHudSyncMs: 0,
+  });
   const noviceVoiceRef = useRef<NoviceVoiceOver | null>(null);
 
   // Multiplayer Race Mode state
@@ -1746,6 +1930,357 @@ export function App(): React.ReactElement {
                 setNoviceParkingFeedback('none');
               }
             }
+          } else if (activity === 'final_course') {
+            const fc = noviceFinalCourseRef.current;
+            if (fc.stage === 'running') {
+              const target =
+                NOVICE_FINAL_COURSE_MARKS[fc.targetMarkIdx] ?? NOVICE_FINAL_COURSE_MARKS[1];
+              const dx = target.x - s.x;
+              const dz = target.z - s.z;
+              const distM = Math.hypot(dx, dz);
+              const elapsedSec = Math.max(0, (now - fc.startMs) / 1000);
+              fc.elapsedSec = elapsedSec;
+
+              const desiredHeading = Math.atan2(dx, -dz);
+              let rel = desiredHeading - s.headingRad;
+              while (rel > Math.PI) rel -= Math.PI * 2;
+              while (rel < -Math.PI) rel += Math.PI * 2;
+              const turnCue: 'left' | 'straight' | 'right' =
+                rel < -0.22 ? 'left' : rel > 0.22 ? 'right' : 'straight';
+
+              const captureRadius = target.radiusM + 2.5;
+              if (distM <= captureRadius) {
+                if (fc.targetMarkIdx === 1) {
+                  fc.targetMarkIdx = 2;
+                  sceneRef.current?.syncCourseMarks(NOVICE_FINAL_COURSE_MARKS, 2);
+                  vibrateBuoy(null);
+                  noviceVoiceRef.current?.speak(
+                    'Bouée 1 validée ! Abats vers la dune pour la bouée 2 en choquant légèrement l’écoute.',
+                  );
+                } else if (fc.targetMarkIdx === 2) {
+                  fc.targetMarkIdx = 0;
+                  sceneRef.current?.syncCourseMarks(NOVICE_FINAL_COURSE_MARKS, 0);
+                  vibrateBuoy(null);
+                  noviceVoiceRef.current?.speak(
+                    fc.lap < NOVICE_FINAL_COURSE_LAPS
+                      ? 'Bouée 2 validée ! Remonte vers la porte pour boucler le premier tour.'
+                      : 'Bouée 2 validée ! Dernière ligne droite vers la porte d’arrivée !',
+                  );
+                } else if (fc.targetMarkIdx === 0) {
+                  if (fc.lap < NOVICE_FINAL_COURSE_LAPS) {
+                    fc.lap += 1;
+                    fc.targetMarkIdx = 1;
+                    sceneRef.current?.syncCourseMarks(NOVICE_FINAL_COURSE_MARKS, 1);
+                    vibrateBuoy(null);
+                    noviceVoiceRef.current?.speak(
+                      'Tour 1 terminé ! C’est parti pour le deuxième et dernier tour vers la bouée 1 côté mer.',
+                    );
+                  } else {
+                    fc.stage = 'completed';
+                    vibrateFinish(true);
+                    noviceVoiceRef.current?.speak(
+                      'Bravo ! Deux tours complets autour des trois bouées réussis ! Ton test final avant la plage est validé.',
+                    );
+                    setNoviceFinalCourseHud({
+                      stage: 'completed',
+                      lap: NOVICE_FINAL_COURSE_LAPS,
+                      totalLaps: NOVICE_FINAL_COURSE_LAPS,
+                      targetMarkIdx: 0,
+                      targetLabel: target.label,
+                      legTip: NOVICE_FINAL_COURSE_LEG_TIPS[0],
+                      distM: 0,
+                      elapsedSec,
+                      turnCue: 'straight',
+                    });
+                  }
+                }
+              }
+
+              if (fc.stage === 'running' && now - fc.lastHudSyncMs > 100) {
+                fc.lastHudSyncMs = now;
+                const activeMark =
+                  NOVICE_FINAL_COURSE_MARKS[fc.targetMarkIdx] ?? NOVICE_FINAL_COURSE_MARKS[1];
+                setNoviceFinalCourseHud({
+                  stage: 'running',
+                  lap: fc.lap,
+                  totalLaps: NOVICE_FINAL_COURSE_LAPS,
+                  targetMarkIdx: fc.targetMarkIdx,
+                  targetLabel: activeMark.label,
+                  legTip: NOVICE_FINAL_COURSE_LEG_TIPS[fc.targetMarkIdx] ?? '',
+                  distM: Math.round(Math.hypot(activeMark.x - s.x, activeMark.z - s.z)),
+                  elapsedSec,
+                  turnCue,
+                });
+              }
+            }
+          } else if (activity === 'clean_start') {
+            const cStage = noviceCleanStartStageRef.current;
+            if (cStage === 'release_and_bear_away') {
+              const overSheeted = s.speedMs < 1.3 && s.input.sheetTrim > 0.45;
+              if (overSheeted !== noviceCleanStartStallWarnRef.current) {
+                noviceCleanStartStallWarnRef.current = overSheeted;
+                setNoviceCleanStartStallWarn(overSheeted);
+              }
+              if (
+                Math.abs(s.lastTrueWindRelDeg) >= 50 &&
+                speedKmh >= 6.5 &&
+                s.input.sheetTrim <= 0.48
+              ) {
+                noviceCleanStartStallWarnRef.current = false;
+                setNoviceCleanStartStallWarn(false);
+                noviceCleanStartStageRef.current = 'trim_and_accel';
+                setNoviceCleanStartStage('trim_and_accel');
+                noviceVoiceRef.current?.speak(NOVICE_CLEAN_START_STAGES.trim_and_accel.voiceHint);
+              }
+            } else if (cStage === 'trim_and_accel') {
+              if (
+                speedKmh >= 18 &&
+                s.input.sheetTrim >= 0.42 &&
+                s.lastSailFlow !== 'decroche'
+              ) {
+                noviceCleanStartStageRef.current = 'completed';
+                setNoviceCleanStartStage('completed');
+                vibrateFinish(true);
+                noviceVoiceRef.current?.speak(NOVICE_CLEAN_START_STAGES.completed.voiceHint);
+              }
+            }
+          } else if (activity === 'upwind_tack') {
+            const uw = noviceUpwindRef.current;
+            if (uw.stage !== 'completed') {
+              const cosH = Math.cos(s.headingRad);
+              if (speedKmh >= 4.0) {
+                const newSign: 1 | -1 | 0 = cosH > 0.28 ? 1 : cosH < -0.28 ? -1 : 0;
+                if (newSign !== 0 && newSign !== uw.tackSign) {
+                  uw.tackSign = newSign;
+                  uw.tackCount += 1;
+                  setNoviceUpwindTackCount(uw.tackCount);
+                  if (uw.stage === 'first_board') {
+                    uw.stage = 'after_tack';
+                    setNoviceUpwindTackStage('after_tack');
+                    vibrateBuoy(null);
+                    noviceVoiceRef.current?.speak(NOVICE_UPWIND_TACK_STAGES.after_tack.voiceHint);
+                  }
+                }
+              }
+
+              const distM = Math.hypot(NOVICE_UPWIND_MARK.x - s.x, NOVICE_UPWIND_MARK.z - s.z);
+              if (now - uw.lastHudSyncMs > 110) {
+                uw.lastHudSyncMs = now;
+                setNoviceUpwindDistM(Math.round(distM));
+              }
+
+              if (distM <= NOVICE_UPWIND_MARK.radiusM + 3.0) {
+                uw.stage = 'completed';
+                setNoviceUpwindTackStage('completed');
+                setNoviceUpwindDistM(0);
+                vibrateFinish(true);
+                noviceVoiceRef.current?.speak(NOVICE_UPWIND_TACK_STAGES.completed.voiceHint);
+              }
+            }
+          } else if (activity === 'smooth_gybe') {
+            const sg = noviceSmoothGybeRef.current;
+            if (sg.stage === 'approach_broad') {
+              if (s.capsized) {
+                sg.stage = 'capsized';
+                setNoviceSmoothGybeStage('capsized');
+                noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.capsized.voiceHint);
+              } else if (speedKmh >= 13) {
+                sg.stage = 'gybe_through';
+                setNoviceSmoothGybeStage('gybe_through');
+                noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.gybe_through.voiceHint);
+              }
+            } else if (sg.stage === 'gybe_through') {
+              if (s.capsized) {
+                sg.stage = 'capsized';
+                setNoviceSmoothGybeStage('capsized');
+                noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.capsized.voiceHint);
+              } else {
+                if (Math.abs(s.lastTrueWindRelDeg) >= 132) {
+                  sg.passedDownwind = true;
+                }
+                // Completed downwind curve onto opposite (North / Port) board cleanly
+                if (
+                  sg.passedDownwind &&
+                  Math.cos(s.headingRad) > 0.32 &&
+                  speedKmh >= 6.5 &&
+                  Math.abs(s.heelRad) * (180 / Math.PI) < 28
+                ) {
+                  sg.stage = 'completed';
+                  setNoviceSmoothGybeStage('completed');
+                  vibrateFinish(true);
+                  noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.completed.voiceHint);
+                }
+              }
+            }
+          } else if (activity === 'apparent_wind') {
+            const aw = noviceApparentWindRef.current;
+            if (aw.stage === 'trim_green') {
+              if (speedKmh >= 18 && s.lastSailFlow === 'optimal' && !s.capsized) {
+                aw.holdSec = Math.min(NOVICE_APPARENT_WIND_TARGET_SEC, aw.holdSec + dt);
+                if (aw.holdSec >= NOVICE_APPARENT_WIND_TARGET_SEC) {
+                  aw.stage = 'completed';
+                  setNoviceApparentWindHoldSec(NOVICE_APPARENT_WIND_TARGET_SEC);
+                  setNoviceApparentWindStage('completed');
+                  vibrateFinish(true);
+                  noviceVoiceRef.current?.speak(NOVICE_APPARENT_WIND_STAGES.completed.voiceHint);
+                }
+              }
+              if (aw.stage === 'trim_green' && now - aw.lastHudSyncMs > 90) {
+                aw.lastHudSyncMs = now;
+                setNoviceApparentWindHoldSec(aw.holdSec);
+              }
+            }
+          } else if (activity === 'right_of_way') {
+            const row = noviceRightOfWayRef.current;
+            if (row.stage === 'navigate_traffic') {
+              // Move the 2 realistic 3D AI training yachts smoothly along the beach
+              row.aiRedZ += 5.2 * dt; // Heading South (Starboard tack = Priority!)
+              if (row.aiRedZ > 110) row.aiRedZ = -95;
+              row.aiYellowZ -= 2.8 * dt; // Slow yacht ahead heading North
+              if (row.aiYellowZ < -95) row.aiYellowZ = 45;
+
+              const aiYachts: RacePlayerState[] = [
+                {
+                  id: 'ai_priority_red',
+                  name: 'Prioritaire (Tribord)',
+                  hullColor: '#dc2626',
+                  sailPrimaryColor: '#ef4444',
+                  sailAccentColor: '#fef2f2',
+                  sailNumber: 'PRIO',
+                  sailSizeId: '4.5',
+                  x: row.aiRedX,
+                  z: row.aiRedZ,
+                  vx: 0,
+                  vz: 5.2,
+                  headingRad: Math.PI,
+                  heelRad: 0.08,
+                  boomAngleRad: -0.45,
+                  steerRad: 0,
+                  speedKmh: 19,
+                  sheetTrim: 0.58,
+                  luffing: false,
+                  currentLap: 1,
+                  nextMarkIndex: 0,
+                  progressScore: 0,
+                  isHost: false,
+                  connected: true,
+                  ready: true,
+                  gridSlot: 0,
+                  finished: false,
+                  finishTimeSec: null,
+                  seriesPoints: 0,
+                  racesCompleted: 0,
+                  wins: 0,
+                  lastHeatRank: null,
+                  lastUpdatedMs: now,
+                },
+                {
+                  id: 'ai_slow_yellow',
+                  name: 'Char lent',
+                  hullColor: '#d97706',
+                  sailPrimaryColor: '#f59e0b',
+                  sailAccentColor: '#fffbeb',
+                  sailNumber: 'LENT',
+                  sailSizeId: '3.5',
+                  x: row.aiYellowX,
+                  z: row.aiYellowZ,
+                  vx: 0,
+                  vz: -2.8,
+                  headingRad: 0,
+                  heelRad: -0.04,
+                  boomAngleRad: 0.55,
+                  steerRad: 0,
+                  speedKmh: 10,
+                  sheetTrim: 0.42,
+                  luffing: false,
+                  currentLap: 1,
+                  nextMarkIndex: 0,
+                  progressScore: 0,
+                  isHost: false,
+                  connected: true,
+                  ready: true,
+                  gridSlot: 1,
+                  finished: false,
+                  finishTimeSec: null,
+                  seriesPoints: 0,
+                  racesCompleted: 0,
+                  wins: 0,
+                  lastHeatRank: null,
+                  lastUpdatedMs: now,
+                },
+              ];
+              sceneRef.current?.syncRemoteRacers(aiYachts, 'local_student');
+
+              const distRed = Math.hypot(s.x - row.aiRedX, s.z - row.aiRedZ);
+              const distYellow = Math.hypot(s.x - row.aiYellowX, s.z - row.aiYellowZ);
+              const distGoal = Math.hypot(
+                NOVICE_RIGHT_OF_WAY_GOAL.x - s.x,
+                NOVICE_RIGHT_OF_WAY_GOAL.z - s.z,
+              );
+
+              if (now - row.lastHudSyncMs > 110) {
+                row.lastHudSyncMs = now;
+                setNoviceRightOfWayDistM(Math.round(distGoal));
+              }
+
+              if (distRed < 9.5 || distYellow < 9.5) {
+                row.stage = 'near_miss';
+                setNoviceRightOfWayStage('near_miss');
+                vibrateBuoy(false);
+                noviceVoiceRef.current?.speak(NOVICE_RIGHT_OF_WAY_STAGES.near_miss.voiceHint);
+              } else if (distGoal <= NOVICE_RIGHT_OF_WAY_GOAL.radiusM + 3.0) {
+                row.stage = 'completed';
+                setNoviceRightOfWayStage('completed');
+                setNoviceRightOfWayDistM(0);
+                vibrateFinish(true);
+                noviceVoiceRef.current?.speak(NOVICE_RIGHT_OF_WAY_STAGES.completed.voiceHint);
+              }
+            }
+          } else if (activity === 'beach_hazards') {
+            const bh = noviceBeachHazardsRef.current;
+            if (bh.stage === 'slalom_clean') {
+              let inSoftSand = false;
+              let fault = false;
+              for (const hz of NOVICE_BEACH_HAZARD_ZONES) {
+                const d = Math.hypot(s.x - hz.x, s.z - hz.z);
+                if (hz.kind === 'soft_sand') {
+                  if (d < hz.radiusM) {
+                    inSoftSand = true;
+                    s.speedMs *= Math.max(0.92, 1 - dt * 1.45);
+                  }
+                } else if (d < hz.radiusM - 1.5) {
+                  fault = true;
+                }
+              }
+
+              if (inSoftSand !== bh.inSoftSand) {
+                bh.inSoftSand = inSoftSand;
+                setNoviceBeachHazardsInSoftSand(inSoftSand);
+              }
+
+              const distGoal = Math.hypot(
+                NOVICE_BEACH_HAZARDS_GOAL.x - s.x,
+                NOVICE_BEACH_HAZARDS_GOAL.z - s.z,
+              );
+              if (now - bh.lastHudSyncMs > 110) {
+                bh.lastHudSyncMs = now;
+                setNoviceBeachHazardsDistM(Math.round(distGoal));
+              }
+
+              if (fault) {
+                bh.stage = 'zone_fault';
+                setNoviceBeachHazardsStage('zone_fault');
+                vibrateBuoy(false);
+                noviceVoiceRef.current?.speak(NOVICE_BEACH_HAZARDS_STAGES.zone_fault.voiceHint);
+              } else if (distGoal <= NOVICE_BEACH_HAZARDS_GOAL.radiusM + 3.0) {
+                bh.stage = 'completed';
+                setNoviceBeachHazardsStage('completed');
+                setNoviceBeachHazardsDistM(0);
+                setNoviceBeachHazardsInSoftSand(false);
+                vibrateFinish(true);
+                noviceVoiceRef.current?.speak(NOVICE_BEACH_HAZARDS_STAGES.completed.voiceHint);
+              }
+            }
           }
         }
       }
@@ -1862,23 +2397,300 @@ export function App(): React.ReactElement {
 
   useEffect(() => {
     if (uiMode !== 'novice' || novicePhase !== 'practice') return;
-    if (noviceActivity === 'first_lap' && novicePracticeStage === 'completed') {
+    if (noviceActivity === 'clean_start' && noviceCleanStartStage === 'completed') {
+      markSchoolModuleDone('clean_start');
+    } else if (noviceActivity === 'first_lap' && novicePracticeStage === 'completed') {
       markSchoolModuleDone('first_lap');
     } else if (noviceActivity === 'gust_reflex' && noviceGustStage === 'saved') {
       markSchoolModuleDone('gust_reflex');
-    } else if (noviceActivity === 'two_wheels' && noviceTwoWheelsStage === 'validated') {
-      markSchoolModuleDone('two_wheels');
     } else if (noviceActivity === 'parking_garage' && noviceParkingStage === 'parked') {
       markSchoolModuleDone('parking_garage');
+    } else if (noviceActivity === 'upwind_tack' && noviceUpwindTackStage === 'completed') {
+      markSchoolModuleDone('upwind_tack');
+    } else if (noviceActivity === 'smooth_gybe' && noviceSmoothGybeStage === 'completed') {
+      markSchoolModuleDone('smooth_gybe');
+    } else if (noviceActivity === 'apparent_wind' && noviceApparentWindStage === 'completed') {
+      markSchoolModuleDone('apparent_wind');
+    } else if (noviceActivity === 'two_wheels' && noviceTwoWheelsStage === 'validated') {
+      markSchoolModuleDone('two_wheels');
+    } else if (noviceActivity === 'right_of_way' && noviceRightOfWayStage === 'completed') {
+      markSchoolModuleDone('right_of_way');
+    } else if (noviceActivity === 'beach_hazards' && noviceBeachHazardsStage === 'completed') {
+      markSchoolModuleDone('beach_hazards');
+    } else if (noviceActivity === 'final_course' && noviceFinalCourseHud.stage === 'completed') {
+      const finishedSec = Math.max(5, Math.round(noviceFinalCourseHud.elapsedSec * 10) / 10);
+      setSchoolProgress((prev) => {
+        const bestSec =
+          prev.bestFinalCourseSec === null
+            ? finishedSec
+            : Math.min(prev.bestFinalCourseSec, finishedSec);
+        if (prev.completedModules.final_course && prev.bestFinalCourseSec === bestSec) {
+          return prev;
+        }
+        const next: SchoolProgressState = {
+          ...prev,
+          completedModules: { ...prev.completedModules, final_course: true },
+          bestFinalCourseSec: bestSec,
+        };
+        saveSchoolProgress(next);
+        return next;
+      });
     }
   }, [
     markSchoolModuleDone,
     noviceActivity,
+    noviceApparentWindStage,
+    noviceBeachHazardsStage,
+    noviceCleanStartStage,
+    noviceFinalCourseHud.elapsedSec,
+    noviceFinalCourseHud.stage,
     noviceGustStage,
     noviceParkingStage,
     novicePhase,
     novicePracticeStage,
+    noviceRightOfWayStage,
+    noviceSmoothGybeStage,
     noviceTwoWheelsStage,
+    noviceUpwindTackStage,
+    uiMode,
+  ]);
+
+  // Initialize live School Classroom / Stage WebSocket client + handle ?stage=XXXXXX & ?admin=1 deep links
+  useEffect(() => {
+    const client = new SchoolStageClient();
+    stageClientRef.current = client;
+    const unsub = client.subscribe((next) => {
+      setStageState(next);
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    const rawStageParam = params.get('stage');
+    const urlCode = rawStageParam ? sanitizeStageCode(rawStageParam) : '';
+    const openAdminParam = params.get('admin') === '1' || params.get('moniteur') === '1';
+
+    if (openAdminParam) {
+      setUiMode('novice');
+      setShowWelcome(false);
+      setStageModalDefaultMode('admin');
+      setStageModalOpen(true);
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('admin');
+        cleanUrl.searchParams.delete('moniteur');
+        window.history.replaceState({}, '', cleanUrl.toString());
+      } catch {
+        // ignore history error
+      }
+    } else if (urlCode.length >= 4) {
+      setStageUrlCode(urlCode);
+      setStageModalDefaultMode('student');
+      setUiMode('novice');
+      setShowWelcome(false);
+      setStageModalOpen(true);
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('stage');
+        window.history.replaceState({}, '', cleanUrl.toString());
+      } catch {
+        // ignore history error
+      }
+    } else {
+      const hostCreds = loadPersistedHostCredentials();
+      if (hostCreds) {
+        client.resumeHost(hostCreds.code, hostCreds.hostToken);
+      } else {
+        const studentCreds = loadPersistedStudentSession();
+        if (studentCreds) {
+          const initialProgress = loadSchoolProgress();
+          client.joinAsStudent({
+            code: studentCreds.code,
+            name: initialProgress.studentName || studentCreds.name,
+            currentActivity: 'intro',
+            completedModules: initialProgress.completedModules,
+            bestQuizScore: initialProgress.bestQuizScore,
+            bestFinalCourseSec: initialProgress.bestFinalCourseSec,
+          });
+        }
+      }
+    }
+
+    return () => {
+      unsub();
+      client.disconnect();
+      stageClientRef.current = null;
+    };
+  }, []);
+
+  // Load instructor RBAC allowlist & saved permanent Firestore stages whenever signed in with Google
+  const refreshCloudStages = useCallback(async () => {
+    if (!clubUser?.emailVerified) {
+      setCloudStages([]);
+      return;
+    }
+    setLoadingCloudStages(true);
+    try {
+      const list = await listInstructorCloudStages();
+      setCloudStages(list);
+    } catch {
+      setCloudStages([]);
+    } finally {
+      setLoadingCloudStages(false);
+    }
+  }, [clubUser?.emailVerified]);
+
+  const refreshInstructorsList = useCallback(async () => {
+    if (!clubUser?.emailVerified) {
+      setInstructorsList([]);
+      return;
+    }
+    setLoadingInstructors(true);
+    try {
+      const list = await listClubInstructors();
+      setInstructorsList(list);
+    } catch {
+      setInstructorsList([]);
+    } finally {
+      setLoadingInstructors(false);
+    }
+  }, [clubUser?.emailVerified]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!clubUser?.emailVerified) {
+      setIsAuthorizedInstructor(false);
+      setCheckingInstructorAccess(false);
+      setCloudStages([]);
+      setInstructorsList([]);
+      setActiveCloudHostCode(null);
+      return;
+    }
+    setCheckingInstructorAccess(true);
+    void checkCurrentUserInstructorAccess()
+      .then((access) => {
+        if (cancelled) return;
+        setIsAuthorizedInstructor(access.isInstructor);
+        setCheckingInstructorAccess(false);
+        if (access.isInstructor) {
+          void refreshCloudStages();
+          void refreshInstructorsList();
+        } else {
+          setCloudStages([]);
+          setInstructorsList([]);
+          setActiveCloudHostCode(null);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setIsAuthorizedInstructor(false);
+        setCheckingInstructorAccess(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clubUser, refreshCloudStages, refreshInstructorsList]);
+
+  // Auto-resume a persisted Cloud Student Stage across reloads once signed in with Google
+  useEffect(() => {
+    if (!clubUser?.emailVerified || activeCloudStudentStage || activeCloudHostCode) return;
+    try {
+      const savedCode = window.localStorage.getItem('cvbm_cloud_stage_student_code_v1');
+      if (!savedCode) return;
+      void lookupCloudStage(savedCode).then((found) => {
+        if (found) {
+          setActiveCloudStudentStage(found);
+        } else {
+          window.localStorage.removeItem('cvbm_cloud_stage_student_code_v1');
+        }
+      });
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeCloudHostCode, activeCloudStudentStage, clubUser?.emailVerified]);
+
+  // Live Firestore subscription for instructor hosting a permanent Cloud Stage
+  useEffect(() => {
+    if (!activeCloudHostCode || !clubUser?.emailVerified) {
+      setCloudHostSnapshot(null);
+      return;
+    }
+    const unsub = subscribeInstructorCloudStage(
+      activeCloudHostCode,
+      (snap) => {
+        setCloudHostSnapshot(snap);
+      },
+      (msg) => setCloudStageError(msg),
+    );
+    return unsub;
+  }, [activeCloudHostCode, clubUser?.emailVerified]);
+
+  // Live Firestore subscription for student connected to a permanent Cloud Stage (receives directives)
+  useEffect(() => {
+    if (!activeCloudStudentStage?.code) return;
+    const targetCode = activeCloudStudentStage.code;
+    const unsub = subscribeStudentCloudStage(targetCode, (nextSummary) => {
+      if (!nextSummary || !nextSummary.isOpen) {
+        setActiveCloudStudentStage(null);
+        try {
+          window.localStorage.removeItem('cvbm_cloud_stage_student_code_v1');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      setActiveCloudStudentStage((prev) => {
+        if (prev && prev.activeDirective !== nextSummary.activeDirective && nextSummary.activeDirective) {
+          setCloudStudentDirectiveSeq((seq) => seq + 1);
+        }
+        return nextSummary;
+      });
+    });
+    return unsub;
+  }, [activeCloudStudentStage?.code]);
+
+  // Sync student preparation progress to Live WebSocket AND/OR permanent Firestore Cloud Stage
+  useEffect(() => {
+    let currentActivity: StageStudentActivity = 'intro';
+    if (uiMode === 'novice') {
+      if (novicePhase === 'demo') currentActivity = 'demo';
+      else if (novicePhase === 'practice') currentActivity = noviceActivity;
+    }
+
+    const client = stageClientRef.current;
+    if (client && stageState.role === 'student') {
+      client.syncStudentProgress({
+        name: schoolProgress.studentName || undefined,
+        currentActivity,
+        completedModules: schoolProgress.completedModules,
+        bestQuizScore: schoolProgress.bestQuizScore,
+        bestFinalCourseSec: schoolProgress.bestFinalCourseSec,
+      });
+    }
+
+    if (!activeCloudStudentStage || !clubUser?.emailVerified) return;
+    const timer = window.setTimeout(() => {
+      void upsertStudentCloudSubmission({
+        stage: activeCloudStudentStage,
+        studentName:
+          schoolProgress.studentName.trim() || clubUser.displayName?.split(' ')[0] || 'Élève',
+        currentActivity,
+        completedModules: schoolProgress.completedModules,
+        bestQuizScore: schoolProgress.bestQuizScore,
+        bestFinalCourseSec: schoolProgress.bestFinalCourseSec,
+      }).catch(() => {
+        // Non-blocking background sync; retries on next state change
+      });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeCloudStudentStage,
+    clubUser,
+    noviceActivity,
+    novicePhase,
+    schoolProgress.bestFinalCourseSec,
+    schoolProgress.bestQuizScore,
+    schoolProgress.completedModules,
+    schoolProgress.studentName,
+    stageState.role,
     uiMode,
   ]);
 
@@ -1944,6 +2756,10 @@ export function App(): React.ReactElement {
     sceneRef.current?.syncSpotLandscape('lestrevet');
     sceneRef.current?.syncCourseMarks(NOVICE_COURSE_MARKS, 1);
     sceneRef.current?.syncStopZone(null);
+    sceneRef.current?.syncHazardZones([]);
+    if (!mpRoomRef.current) {
+      sceneRef.current?.syncRemoteRacers([], null);
+    }
   }, []);
 
   // If the user reloaded directly into Version Découverte, prepare the beginner beach scene immediately
@@ -2072,18 +2888,21 @@ export function App(): React.ReactElement {
       } else if (activity === 'two_wheels') {
         setCameraMode('char');
         if (sim) {
+          // Adapt breeze smoothly if student rigged a smaller sail so 2-wheel lift always sits right in the sweet spot
+          const sailScale = Math.sqrt(4.5 / Math.max(2.4, sim.tuning.sailAreaM2));
+          const drillWindKts = Math.min(26, Math.round(20.5 * sailScale * 2) / 2);
           sim.wind = {
             ...sim.wind,
-            speedKts: 20,
+            speedKts: drillWindKts,
             fromDeg: NOVICE_WIND_FROM_DEG,
             mode: 'regulier',
-            turbulence: 0.08,
+            turbulence: 0.06,
           };
           sim.realismLevel = 0.42;
           sim.autoReleaseConfig.enabled = false;
           sim.resetPosition(6, 94, 0, true);
-          sim.input.sheetTrim = 0.48;
-          sim.speedMs = 5.4;
+          sim.input.sheetTrim = 0.52;
+          sim.speedMs = 6.2;
         }
         noviceTwoWheelsStageRef.current = 'build_lift';
         noviceTwoWheelsHoldSecRef.current = 0;
@@ -2128,6 +2947,7 @@ export function App(): React.ReactElement {
             mode: 'regulier',
             turbulence: 0.06,
           };
+          sim.realismLevel = 0.25;
           const traversRad = ((labWindFromDeg + 90) * Math.PI) / 180;
           sim.resetPosition(6, 54, traversRad, true);
           sim.input.sheetTrim = 0.36;
@@ -2136,6 +2956,211 @@ export function App(): React.ReactElement {
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
         markSchoolModuleDone('wind_lab');
+      } else if (activity === 'final_course') {
+        setCameraMode('haute');
+        if (sim) {
+          sim.autoReleaseConfig.enabled = true;
+          sim.wind = {
+            ...sim.wind,
+            speedKts: NOVICE_WIND_KTS,
+            fromDeg: NOVICE_WIND_FROM_DEG,
+            mode: 'regulier',
+            turbulence: 0.08,
+          };
+          sim.realismLevel = 0.25;
+          sim.resetPosition(
+            NOVICE_FINAL_COURSE_START_POSE.x,
+            NOVICE_FINAL_COURSE_START_POSE.z,
+            NOVICE_FINAL_COURSE_START_POSE.headingRad,
+            true,
+          );
+          sim.input.sheetTrim = 0.44;
+          sim.speedMs = 4.2;
+        }
+        const nowMs = performance.now();
+        noviceFinalCourseRef.current = {
+          stage: 'running',
+          lap: 1,
+          targetMarkIdx: 1,
+          startMs: nowMs,
+          elapsedSec: 0,
+          lastHudSyncMs: nowMs,
+        };
+        const firstMark = NOVICE_FINAL_COURSE_MARKS[1];
+        setNoviceFinalCourseHud({
+          stage: 'running',
+          lap: 1,
+          totalLaps: NOVICE_FINAL_COURSE_LAPS,
+          targetMarkIdx: 1,
+          targetLabel: firstMark.label,
+          legTip: NOVICE_FINAL_COURSE_LEG_TIPS[1],
+          distM: Math.round(
+            Math.hypot(
+              firstMark.x - NOVICE_FINAL_COURSE_START_POSE.x,
+              firstMark.z - NOVICE_FINAL_COURSE_START_POSE.z,
+            ),
+          ),
+          elapsedSec: 0,
+          turnCue: 'straight',
+        });
+        sceneRef.current?.syncCourseMarks(NOVICE_FINAL_COURSE_MARKS, 1);
+        sceneRef.current?.syncStopZone(null);
+        noviceVoiceRef.current?.speak(
+          'Test final ! Enchaîne deux tours complets autour des trois bouées. Cap sur la bouée 1 côté mer en bordant ton écoute.',
+        );
+      } else if (activity === 'clean_start') {
+        if (sim) {
+          sim.autoReleaseConfig.enabled = true;
+          sim.resetPosition(6, 68, -Math.PI * 0.5, false); // Stopped head-to-wind (West)
+          sim.speedMs = 0;
+          sim.input.sheetTrim = 0.08;
+        }
+        noviceCleanStartStageRef.current = 'release_and_bear_away';
+        noviceCleanStartStallWarnRef.current = false;
+        setNoviceCleanStartStage('release_and_bear_away');
+        setNoviceCleanStartStallWarn(false);
+        sceneRef.current?.syncCourseMarks([], 0);
+        sceneRef.current?.syncStopZone(null);
+        noviceVoiceRef.current?.speak(NOVICE_CLEAN_START_STAGES.release_and_bear_away.voiceHint);
+      } else if (activity === 'upwind_tack') {
+        if (sim) {
+          sim.autoReleaseConfig.enabled = true;
+          sim.resetPosition(
+            NOVICE_UPWIND_START_POSE.x,
+            NOVICE_UPWIND_START_POSE.z,
+            NOVICE_UPWIND_START_POSE.headingRad,
+            true,
+          );
+          sim.input.sheetTrim = 0.72;
+          sim.speedMs = 4.8;
+        }
+        noviceUpwindRef.current = {
+          stage: 'first_board',
+          tackSign: 1,
+          tackCount: 0,
+          lastHudSyncMs: 0,
+        };
+        setNoviceUpwindTackStage('first_board');
+        setNoviceUpwindTackCount(0);
+        setNoviceUpwindDistM(
+          Math.round(
+            Math.hypot(
+              NOVICE_UPWIND_MARK.x - NOVICE_UPWIND_START_POSE.x,
+              NOVICE_UPWIND_MARK.z - NOVICE_UPWIND_START_POSE.z,
+            ),
+          ),
+        );
+        sceneRef.current?.syncCourseMarks([NOVICE_UPWIND_MARK], 0);
+        sceneRef.current?.syncStopZone(null);
+        noviceVoiceRef.current?.speak(NOVICE_UPWIND_TACK_STAGES.first_board.voiceHint);
+      } else if (activity === 'smooth_gybe') {
+        setCameraMode('haute');
+        if (sim) {
+          sim.autoReleaseConfig.enabled = false;
+          sim.resetPosition(-10, -26, Math.PI * 0.72, true); // Broad reach SE
+          sim.input.sheetTrim = 0.48;
+          sim.speedMs = 5.0;
+        }
+        noviceSmoothGybeRef.current = {
+          stage: 'approach_broad',
+          passedDownwind: false,
+        };
+        setNoviceSmoothGybeStage('approach_broad');
+        sceneRef.current?.syncCourseMarks([], 0);
+        sceneRef.current?.syncStopZone(null);
+        noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.approach_broad.voiceHint);
+      } else if (activity === 'apparent_wind') {
+        setCameraMode('char');
+        setShowSailVectors(true);
+        setShowWindRose(true);
+        if (sim) {
+          sim.autoReleaseConfig.enabled = true;
+          sim.wind = {
+            ...sim.wind,
+            speedKts: 16,
+            fromDeg: NOVICE_WIND_FROM_DEG,
+            mode: 'regulier',
+            turbulence: 0.05,
+          };
+          sim.resetPosition(6, 95, 0, true);
+          sim.input.sheetTrim = 0.28;
+          sim.speedMs = 3.2;
+        }
+        noviceApparentWindRef.current = {
+          stage: 'trim_green',
+          holdSec: 0,
+          lastHudSyncMs: 0,
+        };
+        setNoviceApparentWindStage('trim_green');
+        setNoviceApparentWindHoldSec(0);
+        sceneRef.current?.syncCourseMarks([], 0);
+        sceneRef.current?.syncStopZone(null);
+        noviceVoiceRef.current?.speak(NOVICE_APPARENT_WIND_STAGES.trim_green.voiceHint);
+      } else if (activity === 'right_of_way') {
+        setCameraMode('haute');
+        if (sim) {
+          sim.autoReleaseConfig.enabled = true;
+          sim.resetPosition(
+            NOVICE_RIGHT_OF_WAY_START.x,
+            NOVICE_RIGHT_OF_WAY_START.z,
+            NOVICE_RIGHT_OF_WAY_START.headingRad,
+            true,
+          );
+          sim.input.sheetTrim = 0.52;
+          sim.speedMs = 4.6;
+        }
+        noviceRightOfWayRef.current = {
+          stage: 'navigate_traffic',
+          aiRedX: 8,
+          aiRedZ: -18,
+          aiYellowX: 6,
+          aiYellowZ: 22,
+          lastHudSyncMs: 0,
+        };
+        setNoviceRightOfWayStage('navigate_traffic');
+        setNoviceRightOfWayDistM(
+          Math.round(
+            Math.hypot(
+              NOVICE_RIGHT_OF_WAY_GOAL.x - NOVICE_RIGHT_OF_WAY_START.x,
+              NOVICE_RIGHT_OF_WAY_GOAL.z - NOVICE_RIGHT_OF_WAY_START.z,
+            ),
+          ),
+        );
+        sceneRef.current?.syncCourseMarks([NOVICE_RIGHT_OF_WAY_GOAL], 0);
+        sceneRef.current?.syncStopZone(null);
+        noviceVoiceRef.current?.speak(NOVICE_RIGHT_OF_WAY_STAGES.navigate_traffic.voiceHint);
+      } else if (activity === 'beach_hazards') {
+        setCameraMode('haute');
+        if (sim) {
+          sim.autoReleaseConfig.enabled = true;
+          sim.resetPosition(
+            NOVICE_BEACH_HAZARDS_START.x,
+            NOVICE_BEACH_HAZARDS_START.z,
+            NOVICE_BEACH_HAZARDS_START.headingRad,
+            true,
+          );
+          sim.input.sheetTrim = 0.52;
+          sim.speedMs = 4.6;
+        }
+        noviceBeachHazardsRef.current = {
+          stage: 'slalom_clean',
+          inSoftSand: false,
+          lastHudSyncMs: 0,
+        };
+        setNoviceBeachHazardsStage('slalom_clean');
+        setNoviceBeachHazardsInSoftSand(false);
+        setNoviceBeachHazardsDistM(
+          Math.round(
+            Math.hypot(
+              NOVICE_BEACH_HAZARDS_GOAL.x - NOVICE_BEACH_HAZARDS_START.x,
+              NOVICE_BEACH_HAZARDS_GOAL.z - NOVICE_BEACH_HAZARDS_START.z,
+            ),
+          ),
+        );
+        sceneRef.current?.syncCourseMarks([NOVICE_BEACH_HAZARDS_GOAL], 0);
+        sceneRef.current?.syncStopZone(null);
+        sceneRef.current?.syncHazardZones(NOVICE_BEACH_HAZARD_ZONES);
+        noviceVoiceRef.current?.speak(NOVICE_BEACH_HAZARDS_STAGES.slalom_clean.voiceHint);
       }
     },
     [
@@ -2172,6 +3197,15 @@ export function App(): React.ReactElement {
     });
   }, []);
 
+  const handleUpdateClubName = useCallback((clubName: string) => {
+    const cleaned = clubName.slice(0, 52) || DEFAULT_SCHOOL_CLUB_NAME;
+    setSchoolProgress((prev) => {
+      const next = { ...prev, clubName: cleaned };
+      saveSchoolProgress(next);
+      return next;
+    });
+  }, []);
+
   const handleRecordQuizScore = useCallback((score: number) => {
     setSchoolProgress((prev) => {
       const best = prev.bestQuizScore === null ? score : Math.max(prev.bestQuizScore, score);
@@ -2184,6 +3218,206 @@ export function App(): React.ReactElement {
       return next;
     });
   }, []);
+
+  const handleJoinStageAsStudent = useCallback(
+    (params: { code: string; name: string }) => {
+      const cleanedName = params.name.trim().slice(0, 28) || 'Élève';
+      handleUpdateStudentName(cleanedName);
+      setActiveCloudHostCode(null);
+      setActiveCloudStudentStage(null);
+      let currentActivity: StageStudentActivity = 'intro';
+      if (novicePhaseRef.current === 'demo') currentActivity = 'demo';
+      else if (novicePhaseRef.current === 'practice') currentActivity = noviceActivityRef.current;
+      stageClientRef.current?.joinAsStudent({
+        code: params.code,
+        name: cleanedName,
+        currentActivity,
+        completedModules: schoolProgress.completedModules,
+        bestQuizScore: schoolProgress.bestQuizScore,
+        bestFinalCourseSec: schoolProgress.bestFinalCourseSec,
+      });
+    },
+    [
+      handleUpdateStudentName,
+      schoolProgress.bestFinalCourseSec,
+      schoolProgress.bestQuizScore,
+      schoolProgress.completedModules,
+    ],
+  );
+
+  const handleCreateCloudStage = useCallback(
+    async (params: {
+      clubName: string;
+      groupName: string;
+      instructorName: string;
+      scheduledDate: string;
+      selectedModules: SchoolModuleId[];
+      includeQuiz: boolean;
+      instructorNote: string;
+    }) => {
+      setCloudStageError(null);
+      try {
+        const created = await createInstructorCloudStage(params);
+        stageClientRef.current?.disconnect();
+        setActiveCloudStudentStage(null);
+        setActiveCloudHostCode(created.code);
+        void refreshCloudStages();
+      } catch (err) {
+        setCloudStageError(
+          err instanceof Error
+            ? err.message
+            : 'Impossible de créer la séance permanente. Vérifie ton accès moniteur.',
+        );
+      }
+    },
+    [refreshCloudStages],
+  );
+
+  const handleUpdateCloudStageProgram = useCallback(
+    async (
+      code: string,
+      patch: {
+        selectedModules?: SchoolModuleId[];
+        includeQuiz?: boolean;
+        instructorNote?: string;
+        isOpen?: boolean;
+      },
+    ) => {
+      setCloudStageError(null);
+      try {
+        await updateCloudStageFields(code, patch);
+        void refreshCloudStages();
+      } catch (err) {
+        setCloudStageError(
+          err instanceof Error
+            ? err.message
+            : 'Impossible de mettre à jour le programme de la séance.',
+        );
+      }
+    },
+    [refreshCloudStages],
+  );
+
+  const handleAddInstructor = useCallback(
+    async (params: { email: string; displayName: string }) => {
+      setCloudStageError(null);
+      try {
+        await addClubInstructor(params);
+        await refreshInstructorsList();
+      } catch (err) {
+        setCloudStageError(
+          err instanceof Error ? err.message : 'Impossible d’ajouter ce moniteur.',
+        );
+      }
+    },
+    [refreshInstructorsList],
+  );
+
+  const handleRemoveInstructor = useCallback(
+    async (email: string) => {
+      setCloudStageError(null);
+      try {
+        await removeClubInstructor(email);
+        await refreshInstructorsList();
+      } catch (err) {
+        setCloudStageError(
+          err instanceof Error ? err.message : 'Impossible de retirer ce moniteur.',
+        );
+      }
+    },
+    [refreshInstructorsList],
+  );
+
+  const handleJoinCloudStageAsStudent = useCallback(
+    async (params: { stage: CloudStageSummary; name: string }) => {
+      const cleanedName = params.name.trim().slice(0, 28) || 'Élève';
+      handleUpdateStudentName(cleanedName);
+      setCloudStageError(null);
+      try {
+        let currentActivity: StageStudentActivity = 'intro';
+        if (novicePhaseRef.current === 'demo') currentActivity = 'demo';
+        else if (novicePhaseRef.current === 'practice') currentActivity = noviceActivityRef.current;
+
+        await upsertStudentCloudSubmission({
+          stage: params.stage,
+          studentName: cleanedName,
+          currentActivity,
+          completedModules: schoolProgress.completedModules,
+          bestQuizScore: schoolProgress.bestQuizScore,
+          bestFinalCourseSec: schoolProgress.bestFinalCourseSec,
+        });
+        stageClientRef.current?.disconnect();
+        setActiveCloudHostCode(null);
+        setActiveCloudStudentStage(params.stage);
+        try {
+          window.localStorage.setItem('cvbm_cloud_stage_student_code_v1', params.stage.code);
+        } catch {
+          // ignore
+        }
+      } catch (err) {
+        setCloudStageError(
+          err instanceof Error
+            ? err.message
+            : 'Impossible d’enregistrer ta progression. Vérifie ta connexion Google.',
+        );
+      }
+    },
+    [
+      handleUpdateStudentName,
+      schoolProgress.bestFinalCourseSec,
+      schoolProgress.bestQuizScore,
+      schoolProgress.completedModules,
+    ],
+  );
+
+  const effectiveStageState: StageClientState = activeCloudHostCode && cloudHostSnapshot
+    ? {
+        role: 'host',
+        connected: true,
+        session: cloudHostSnapshot,
+        studentId: clubUser?.uid ?? '',
+        error: cloudStageError,
+      }
+    : activeCloudStudentStage
+      ? {
+          role: 'student',
+          connected: true,
+          session: {
+            code: activeCloudStudentStage.code,
+            clubName: activeCloudStudentStage.clubName,
+            groupName: activeCloudStudentStage.groupName,
+            instructorName: activeCloudStudentStage.instructorName,
+            scheduledDate: activeCloudStudentStage.scheduledDate,
+            selectedModules: activeCloudStudentStage.selectedModules,
+            includeQuiz: activeCloudStudentStage.includeQuiz,
+            instructorNote: activeCloudStudentStage.instructorNote,
+            isOpen: activeCloudStudentStage.isOpen,
+            activeDirective: activeCloudStudentStage.activeDirective,
+            directiveSeq: cloudStudentDirectiveSeq,
+            createdAtMs: activeCloudStudentStage.createdAtMs,
+            students: [],
+            source: 'cloud',
+          },
+          studentId: clubUser?.uid ?? '',
+          error: cloudStageError,
+        }
+      : {
+          ...stageState,
+          error: cloudStageError || stageState.error,
+        };
+
+  const handleLaunchSchoolModuleFromStage = useCallback(
+    (modId: SchoolModuleId) => {
+      setUiMode('novice');
+      setShowWelcome(false);
+      if (modId === 'demo') {
+        handleStartNoviceDemo();
+      } else {
+        handleStartNovicePractice(modId);
+      }
+    },
+    [handleStartNoviceDemo, handleStartNovicePractice],
+  );
 
   const handleToggleNoviceDemoPause = useCallback(() => {
     setNoviceDemoPaused((prev) => {
@@ -2252,6 +3486,10 @@ export function App(): React.ReactElement {
           sim.paused = true;
         }
         sceneRef.current?.syncStopZone(null);
+        sceneRef.current?.syncHazardZones([]);
+        if (!mpRoomRef.current) {
+          sceneRef.current?.syncRemoteRacers([], null);
+        }
         syncSpotConditionsToSim(
           activeSpotIdRef.current,
           weatherMap,
@@ -3207,6 +4445,20 @@ export function App(): React.ReactElement {
           parkingStage={noviceParkingStage}
           parkingDistM={noviceParkingDistM}
           parkingFeedback={noviceParkingFeedback}
+          cleanStartStage={noviceCleanStartStage}
+          cleanStartStallWarn={noviceCleanStartStallWarn}
+          upwindTackStage={noviceUpwindTackStage}
+          upwindTackCount={noviceUpwindTackCount}
+          upwindDistM={noviceUpwindDistM}
+          smoothGybeStage={noviceSmoothGybeStage}
+          apparentWindStage={noviceApparentWindStage}
+          apparentWindHoldSec={noviceApparentWindHoldSec}
+          rightOfWayStage={noviceRightOfWayStage}
+          rightOfWayDistM={noviceRightOfWayDistM}
+          beachHazardsStage={noviceBeachHazardsStage}
+          beachHazardsDistM={noviceBeachHazardsDistM}
+          beachHazardsInSoftSand={noviceBeachHazardsInSoftSand}
+          finalCourseHud={noviceFinalCourseHud}
           showSailVectors={showSailVectors}
           showWindRose={showWindRose}
           showWindField={showWindField}
@@ -3215,6 +4467,7 @@ export function App(): React.ReactElement {
           labWindFromDeg={labWindFromDeg}
           simTimeScale={simTimeScale}
           schoolProgress={schoolProgress}
+          stageState={effectiveStageState}
           spotifyActive={spotifyActive}
           onStartDemo={handleStartNoviceDemo}
           onStartPractice={handleStartNovicePractice}
@@ -3229,7 +4482,16 @@ export function App(): React.ReactElement {
           onChangeLabWindFromDeg={handleChangeLabWindFromDeg}
           onChangeSimTimeScale={setSimTimeScale}
           onUpdateStudentName={handleUpdateStudentName}
+          onUpdateClubName={handleUpdateClubName}
           onRecordQuizScore={handleRecordQuizScore}
+          onOpenStageModal={(mode) => {
+            setStageModalDefaultMode(mode ?? 'student');
+            setStageModalOpen(true);
+            if (isAuthorizedInstructor) {
+              void refreshCloudStages();
+              void refreshInstructorsList();
+            }
+          }}
           onOpenSpotify={handleOpenSpotify}
           onResetPractice={() => handleStartNovicePractice(noviceActivityRef.current)}
           onTouchSteer={(val) => {
@@ -3254,6 +4516,153 @@ export function App(): React.ReactElement {
           onOpenIntro={handleEnterNoviceMode}
         />
       )}
+
+      {/* Live Instructor Broadcast Toast for Connected Students (non-intrusive 1-tap atelier launch) */}
+      {uiMode === 'novice' &&
+        novicePhase !== 'intro' &&
+        effectiveStageState.role === 'student' &&
+        effectiveStageState.session?.activeDirective &&
+        effectiveStageState.session.directiveSeq > dismissedDirectiveSeq &&
+        (() => {
+          const directiveId = effectiveStageState.session.activeDirective;
+          const alreadyInDirective =
+            (novicePhase === 'demo' && directiveId === 'demo') ||
+            (novicePhase === 'practice' && noviceActivity === directiveId);
+          if (alreadyInDirective) return null;
+          const mod = SCHOOL_MODULES.find((m) => m.id === directiveId);
+          if (!mod) return null;
+          return (
+            <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 max-w-md w-[calc(100%-2rem)] bg-[#f8fafc] border border-sky-300 text-slate-900 rounded-2xl px-4 py-3 shadow-xl flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold text-sky-800">
+                  Consigne moniteur · {effectiveStageState.session.groupName}
+                </div>
+                <div className="font-display text-sm font-bold text-slate-950 truncate">
+                  {mod.number}. {mod.title}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDismissedDirectiveSeq(effectiveStageState.session?.directiveSeq ?? 0);
+                    handleLaunchSchoolModuleFromStage(mod.id);
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                >
+                  Lancer
+                </button>
+                <button
+                  type="button"
+                  aria-label="Ignorer la consigne"
+                  onClick={() =>
+                    setDismissedDirectiveSeq(effectiveStageState.session?.directiveSeq ?? 0)
+                  }
+                  className="min-h-[36px] px-2 rounded-lg text-slate-500 hover:bg-slate-200 text-xs font-semibold cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+      {/* Classroom / Stage QR Code & Locked Instructor Admin Dashboard Modal */}
+      <SchoolStageModal
+        open={stageModalOpen}
+        defaultMode={stageModalDefaultMode}
+        initialJoinCode={stageUrlCode}
+        stageState={effectiveStageState}
+        schoolProgress={schoolProgress}
+        firebaseUser={clubUser}
+        isAuthorizedInstructor={isAuthorizedInstructor}
+        checkingInstructorAccess={checkingInstructorAccess}
+        instructorsList={instructorsList}
+        loadingInstructors={loadingInstructors}
+        cloudStages={cloudStages}
+        loadingCloudStages={loadingCloudStages}
+        onGoogleSignIn={() => handleSignInGoogle(false)}
+        onGoogleSignOut={handleSignOutGoogle}
+        onAddInstructor={handleAddInstructor}
+        onRemoveInstructor={handleRemoveInstructor}
+        onCreateCloudStage={handleCreateCloudStage}
+        onUpdateCloudStageProgram={handleUpdateCloudStageProgram}
+        onOpenCloudStageAsHost={(code) => {
+          setCloudStageError(null);
+          setActiveCloudStudentStage(null);
+          setActiveCloudHostCode(code);
+        }}
+        onDeleteCloudStage={async (code) => {
+          setCloudStageError(null);
+          try {
+            await deleteCloudStage(code);
+            if (activeCloudHostCode === code) setActiveCloudHostCode(null);
+            await refreshCloudStages();
+          } catch {
+            setCloudStageError('Impossible de supprimer cette séance.');
+          }
+        }}
+        onBackToCloudStageList={() => {
+          setActiveCloudHostCode(null);
+          void refreshCloudStages();
+        }}
+        onCreateLiveStage={(params) => {
+          setActiveCloudHostCode(null);
+          setActiveCloudStudentStage(null);
+          stageClientRef.current?.createStage(params);
+        }}
+        onSetDirective={(modId) => {
+          if (activeCloudHostCode) {
+            void updateCloudStageFields(activeCloudHostCode, { activeDirective: modId }).catch(
+              () => setCloudStageError('Impossible de mettre à jour la consigne.'),
+            );
+          } else {
+            stageClientRef.current?.setDirective(modId);
+          }
+        }}
+        onRemoveStudent={(studentId) => {
+          if (activeCloudHostCode) {
+            void removeCloudStageStudent(activeCloudHostCode, studentId).catch(() =>
+              setCloudStageError('Impossible de retirer cet élève.'),
+            );
+          } else {
+            stageClientRef.current?.removeStudent(studentId);
+          }
+        }}
+        onCloseStage={() => {
+          if (activeCloudHostCode) {
+            const code = activeCloudHostCode;
+            void updateCloudStageFields(code, { isOpen: false })
+              .then(() => {
+                setActiveCloudHostCode(null);
+                void refreshCloudStages();
+              })
+              .catch(() => setCloudStageError('Impossible de fermer cette séance.'));
+          } else {
+            stageClientRef.current?.closeStage();
+          }
+        }}
+        onJoinCloudStageAsStudent={handleJoinCloudStageAsStudent}
+        onJoinLiveStageAsStudent={handleJoinStageAsStudent}
+        onLeaveStage={() => {
+          if (activeCloudStudentStage) {
+            setActiveCloudStudentStage(null);
+            try {
+              window.localStorage.removeItem('cvbm_cloud_stage_student_code_v1');
+            } catch {
+              // ignore
+            }
+          } else {
+            stageClientRef.current?.leaveStage();
+          }
+        }}
+        onLaunchModule={handleLaunchSchoolModuleFromStage}
+        onClearError={() => {
+          setCloudStageError(null);
+          stageClientRef.current?.clearError();
+        }}
+        onClose={() => setStageModalOpen(false)}
+      />
 
       {/* Virtual Regatta-Style Welcome Launch Screen over Live Orbiting 3D Yacht */}
       {showWelcome && uiMode !== 'novice' && (

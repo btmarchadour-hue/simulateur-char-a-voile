@@ -244,7 +244,8 @@ function computeSailPointRest(
 ): { y: number; z: number } {
   const sailH = mastHeight - 0.52;
   // Swept high-cut foot (bordure échancrée Seagull Ludic): rises from tack (u=0) up to clew (u=1)
-  const footLift = sweptFoot ? Math.pow(u, 0.92) * Math.min(0.66, boomLength * 0.28) : 0;
+  // Compensates for ~11.5° aft mast rake so the clew block sits cleanly above the pilot & roll hoop like the real photo!
+  const footLift = sweptFoot ? Math.pow(u, 0.92) * Math.min(0.94, boomLength * 0.42) : 0;
   // Smoothly blend foot rise toward the top so upper battens fan gently like the real photo
   const footBlend = Math.pow(1 - v, 1.35);
   const y = v * sailH + footLift * footBlend;
@@ -492,6 +493,71 @@ function buildMarinePulleyBlock(
   return { group, sheave, becketAnchor, sheaveAnchor };
 }
 
+type RopeClearanceMode = 'none' | 'overhead' | 'cockpit_hand' | 'cockpit_tail';
+
+function applyRopeChassisClearance(
+  pt: THREE.Vector3,
+  t: number,
+  mode: RopeClearanceMode,
+  passSide: number,
+  bodyLiftY: number,
+): void {
+  if (mode === 'none') return;
+  // Blend clearance smoothly to 0 at endpoints so the rope meets pulley sheaves & hands cleanly
+  const env = Math.sin(t * Math.PI);
+  if (env <= 0.001) return;
+
+  if (mode === 'cockpit_tail') {
+    // Keep coiled tail resting cleanly on top of the bucket seat cushion, never poking beneath the hull
+    const minTailY = 0.455 + bodyLiftY;
+    if (pt.y < minTailY) pt.y = minTailY;
+    return;
+  }
+
+  if (mode === 'cockpit_hand') {
+    const minHandY = 0.445 + bodyLiftY;
+    if (pt.y < minHandY) pt.y = minHandY;
+    return;
+  }
+
+  // Overhead purchase spans (Clew <-> Mast-Foot / Cockpit Turret):
+  // Guarantee full clearance above the fiberglass seat, side rails, pilot & rear roll hoop at every boom angle!
+  const z = pt.z;
+  const absX = Math.abs(pt.x);
+
+  // 1) Never dip below the cockpit floor / side rails / rear axle anywhere along the hull length
+  if (z > -0.32 && z < 1.05 && absX < 0.56) {
+    const zRampFront = THREE.MathUtils.smoothstep(z, -0.32, -0.05);
+    const zRampBack = 1 - THREE.MathUtils.smoothstep(z, 0.88, 1.05);
+    const xBelt = 1 - THREE.MathUtils.smoothstep(absX, 0.34, 0.56);
+    const railClearY = 0.44 + bodyLiftY + 0.1 * zRampFront * zRampBack * xBelt;
+    if (pt.y < railClearY) {
+      pt.y = THREE.MathUtils.lerp(pt.y, railClearY, env);
+    }
+  }
+
+  // 2) Clear the reclined backrest, pilot's helmet/shoulders, and rear safety roll hoop (z in [0.12, 0.96])
+  if (z > 0.12 && z < 0.96 && absX < 0.36) {
+    const zHead =
+      THREE.MathUtils.smoothstep(z, 0.12, 0.46) * (1 - THREE.MathUtils.smoothstep(z, 0.84, 0.96));
+    const xCenter = 1 - THREE.MathUtils.smoothstep(absX, 0.16, 0.36);
+
+    // If the sail is centered (e.g. parked head-to-wind at rest), deflect smoothly past the leeward side of the helmet
+    if (pt.y < 1.04 + bodyLiftY && absX < 0.24) {
+      const targetSideX = passSide * (0.24 + 0.03 * zHead);
+      const sideBlend = zHead * env * (1 - THREE.MathUtils.smoothstep(absX, 0.12, 0.24));
+      pt.x = THREE.MathUtils.lerp(pt.x, targetSideX, sideBlend);
+    }
+
+    // And lift clear above backrest / roll hoop crest when crossing near the centerline
+    const targetOverY = (0.56 + 0.48 * zHead) + bodyLiftY;
+    const overBlend = zHead * xCenter * env;
+    if (pt.y < targetOverY && overBlend > 0.01) {
+      pt.y = THREE.MathUtils.lerp(pt.y, targetOverY, overBlend);
+    }
+  }
+}
+
 function orientCatenarySpan(
   segments: THREE.Mesh[],
   start: THREE.Vector3,
@@ -501,6 +567,9 @@ function orientCatenarySpan(
   timeSec: number,
   phaseOffset: number,
   radiusScale = 1.0,
+  clearanceMode: RopeClearanceMode = 'none',
+  passSide = 1,
+  bodyLiftY = 0,
 ): void {
   const n = segments.length;
   if (n === 0) return;
@@ -516,12 +585,14 @@ function orientCatenarySpan(
     if (flutterAmp > 0.001) {
       _tmpPtA.x += Math.sin(timeSec * 14 + t0 * 5 + phaseOffset) * flutterAmp * w0;
     }
+    applyRopeChassisClearance(_tmpPtA, t0, clearanceMode, passSide, bodyLiftY);
 
     _tmpPtB.lerpVectors(start, end, t1);
     _tmpPtB.y -= sagM * w1;
     if (flutterAmp > 0.001) {
       _tmpPtB.x += Math.sin(timeSec * 14 + t1 * 5 + phaseOffset) * flutterAmp * w1;
     }
+    applyRopeChassisClearance(_tmpPtB, t1, clearanceMode, passSide, bodyLiftY);
 
     orientCylinderBetween(segments[i], _tmpPtA, _tmpPtB, radiusScale);
   }
@@ -1953,23 +2024,31 @@ export function buildLandYachtMesh(
   sheetRopeLine.visible = false;
   bodyGroup.add(sheetRopeLine);
 
-  // 7. NELLY Auto-Largueur Safety Module mounted under boom tackle
+  // 7. NELLY Auto-Largueur Safety Module:
+  // On boomless swept-foot rigs (Seagull Ludic), mount compact housing bolted cleanly onto the central chassis beam
+  // between the mast-foot block and cockpit turret so it never floats in mid-air on the side!
   const autoBoxGroup = new THREE.Group();
-  autoBoxGroup.position.set(0, -0.06, boomLengthM * 0.55);
-  boomPivot.add(autoBoxGroup);
+  if (isSweptFootRig) {
+    autoBoxGroup.position.set(0, 0.348 + bodyLiftY, -0.262);
+    autoBoxGroup.scale.setScalar(0.58);
+    bodyGroup.add(autoBoxGroup);
+  } else {
+    autoBoxGroup.position.set(0, -0.06, boomLengthM * 0.55);
+    boomPivot.add(autoBoxGroup);
+  }
 
-  const autoBodyGeom = track(new THREE.BoxGeometry(0.11, 0.08, 0.18));
+  const autoBodyGeom = track(new THREE.BoxGeometry(0.11, 0.075, 0.16));
   const autoBodyMat = track(
     new THREE.MeshStandardMaterial({
-      color: '#0f172a',
+      color: '#1e293b',
       roughness: 0.35,
       metalness: 0.6,
     }),
   );
   autoBoxGroup.add(new THREE.Mesh(autoBodyGeom, autoBodyMat));
 
-  const servoArmGeom = track(new THREE.BoxGeometry(0.025, 0.11, 0.025));
-  servoArmGeom.translate(0, -0.05, 0);
+  const servoArmGeom = track(new THREE.BoxGeometry(0.024, 0.09, 0.024));
+  servoArmGeom.translate(0, -0.04, 0);
   const servoArmMat = track(
     new THREE.MeshStandardMaterial({
       color: '#f59e0b',
@@ -1978,10 +2057,10 @@ export function buildLandYachtMesh(
     }),
   );
   const autoReleaseServoArm = new THREE.Mesh(servoArmGeom, servoArmMat);
-  autoReleaseServoArm.position.set(0, -0.02, 0.05);
+  autoReleaseServoArm.position.set(0, isSweptFootRig ? 0.04 : -0.02, 0.04);
   autoBoxGroup.add(autoReleaseServoArm);
 
-  const ledGeom = track(new THREE.SphereGeometry(0.018, 10, 10));
+  const ledGeom = track(new THREE.SphereGeometry(0.016, 10, 10));
   const ledGreenMat = track(
     new THREE.MeshStandardMaterial({
       color: '#10b981',
@@ -2000,11 +2079,11 @@ export function buildLandYachtMesh(
   );
 
   const ledGreen = new THREE.Mesh(ledGeom, ledGreenMat);
-  ledGreen.position.set(-0.06, 0.01, -0.03);
+  ledGreen.position.set(isSweptFootRig ? -0.025 : -0.06, isSweptFootRig ? 0.042 : 0.01, -0.03);
   autoBoxGroup.add(ledGreen);
 
   const ledRed = new THREE.Mesh(ledGeom, ledRedMat);
-  ledRed.position.set(-0.06, 0.01, 0.03);
+  ledRed.position.set(isSweptFootRig ? 0.025 : -0.06, isSweptFootRig ? 0.042 : 0.01, -0.03);
   autoBoxGroup.add(ledRed);
 
   autoBoxGroup.visible = false;
@@ -2391,7 +2470,9 @@ export function updateYachtRigAnimation(
   // & TENSION-DRIVEN BRAIDED CATENARY MAINSHEET ROPE WITH LIVE COCKPIT TAIL!
   // =========================================================================
   if (handles.sheetRopeSegments.length > 0 && handles.sheetRopeSegments[0].castShadow) {
-    handles.bodyGroup.updateMatrixWorld(true);
+    handles.root.updateMatrixWorld(true);
+    const liveBodyLiftY = handles.cockpitPulleyAnchor.position.y - 0.445;
+    handles.pilotHandAnchor.position.y = 0.545 + liveBodyLiftY;
 
     // 1. Steering tie-rods + 4 gleaming Uniball rod-end ball joints
     const palY = handles.palonnierGroup.position.y - 0.012;
@@ -2465,18 +2546,20 @@ export function updateYachtRigAnimation(
       handles.clewBlockGroup.rotation.z = THREE.MathUtils.clamp(localDownAngle * 0.45, -0.55, 0.55);
     }
 
-    // 5. Compute physical mainsheet tension -> drives catenary sag & wind flutter!
+    // 5. Compute physical mainsheet tension -> drives realistic catenary sag & wind flutter!
     const windLoadFactor = THREE.MathUtils.clamp(params.apparentWindKts / 14, 0, 1.35);
     const tension = params.luffing
-      ? 0.08
+      ? 0.14
       : THREE.MathUtils.clamp(
           params.effectiveSheetTrim * 0.72 + windLoadFactor * 0.42 + aeroLoadNorm * 0.25,
-          0.08,
+          0.14,
           1.0,
         );
     const slackFactor = Math.pow(1 - tension, 1.45);
-    const mainSag = 0.008 + slackFactor * 0.22;
-    const flutterAmp = slackFactor * (params.luffing ? 0.036 : 0.014);
+    // Natural realistic marine rope catenary (0.6 cm taut -> max ~8.5 cm when slack at rest, never plunging through chassis!)
+    const mainSag = 0.006 + slackFactor * 0.082;
+    const flutterAmp = slackFactor * (params.luffing ? 0.02 : 0.01);
+    const ropePassSide = _tmpV1.x >= 0 ? 1 : -1;
 
     // Slight lateral separation between outgoing & return tackle strands so both legs read cleanly!
     const legSep = 0.022;
@@ -2487,11 +2570,14 @@ export function updateYachtRigAnimation(
       handles.sheetSpanA,
       _tmpV0,
       _tmpMid,
-      mainSag * 0.92,
+      mainSag * 0.88,
       flutterAmp,
       params.timeSec,
       0.0,
       0.92,
+      'overhead',
+      ropePassSide,
+      liveBodyLiftY,
     );
 
     // Span B: Forward Mast-Foot Block -> Clew Sheave
@@ -2501,11 +2587,14 @@ export function updateYachtRigAnimation(
       handles.sheetSpanB,
       _tmpMid,
       _tmpV1,
-      mainSag * 0.98,
+      mainSag * 0.94,
       flutterAmp,
       params.timeSec,
       1.6,
       0.95,
+      'overhead',
+      ropePassSide,
+      liveBodyLiftY,
     );
 
     // Span C: Clew Sheave -> Cockpit Ratchet Turret Block
@@ -2513,11 +2602,14 @@ export function updateYachtRigAnimation(
       handles.sheetSpanC,
       _tmpV1,
       _tmpV3,
-      mainSag * 1.05,
-      flutterAmp * 1.1,
+      mainSag,
+      flutterAmp * 1.05,
       params.timeSec,
       3.1,
       1.02,
+      'overhead',
+      ropePassSide,
+      liveBodyLiftY,
     );
 
     // Span D: Cockpit Ratchet Block / Cam Cleat -> Pilot's Gloved Hands
@@ -2525,29 +2617,35 @@ export function updateYachtRigAnimation(
       handles.sheetSpanD,
       _tmpV3,
       _tmpV4,
-      0.005 + slackFactor * 0.065,
-      flutterAmp * 0.35,
+      0.004 + slackFactor * 0.024,
+      flutterAmp * 0.25,
       params.timeSec,
       4.4,
       1.08,
+      'cockpit_hand',
+      ropePassSide,
+      liveBodyLiftY,
     );
 
-    // Live Coiled / Draped Mainsheet Tail in Cockpit Bucket (grows longer as you border!)
-    const tailLen = 0.14 + params.effectiveSheetTrim * 0.32;
+    // Live Coiled / Draped Mainsheet Tail resting cleanly on top of the Cockpit Bucket Cushion (grows longer as you border!)
+    const tailLen = 0.14 + params.effectiveSheetTrim * 0.26;
     _tmpMid.set(
-      _tmpV4.x + 0.085,
-      Math.max(0.41, _tmpV4.y - 0.13),
-      _tmpV4.z + tailLen * 0.65,
+      _tmpV4.x + 0.105,
+      Math.max(0.475 + liveBodyLiftY, _tmpV4.y - 0.065),
+      _tmpV4.z + tailLen * 0.56,
     );
     orientCatenarySpan(
       handles.sheetTailSegs,
       _tmpV4,
       _tmpMid,
-      0.065 + params.effectiveSheetTrim * 0.04,
-      0.004,
+      0.018 + params.effectiveSheetTrim * 0.012,
+      0.002,
       params.timeSec,
       5.5,
       1.02,
+      'cockpit_tail',
+      ropePassSide,
+      liveBodyLiftY,
     );
   }
 
