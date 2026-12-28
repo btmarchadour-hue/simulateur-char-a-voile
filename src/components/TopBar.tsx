@@ -277,11 +277,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onSwitchToNovice}
-            title="Ouvrir la version Découverte (ultra-simple avec démo guidée en voix off)"
+            title="Ouvrir le mode École et Pédagogie (parcours guidé, rose des allures et briefing moniteur)"
             className="px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-300 hover:text-white hover:bg-emerald-500/20 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            Découverte
+            École
           </button>
 
           <button

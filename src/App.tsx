@@ -63,7 +63,7 @@ import {
   sanitizeRoomCode,
   sortRaceStandings,
 } from './sim/multiplayerTypes';
-import { LandYachtSimulation } from './sim/physics';
+import { LandYachtSimulation, MarkRoundingTracker } from './sim/physics';
 import {
   computeNoviceDemoAutopilot,
   NOVICE_COURSE_MARKS,
@@ -73,14 +73,23 @@ import {
   NOVICE_PARKING_ZONE,
   NOVICE_PRACTICE_STAGES,
   NOVICE_START_POSE,
+  NOVICE_TWO_WHEELS_STAGES,
+  NOVICE_TWO_WHEELS_TARGET_SEC,
   NOVICE_WIND_FROM_DEG,
   NOVICE_WIND_KTS,
   type NoviceActivityId,
   type NoviceGustStageId,
   type NoviceParkingStageId,
   type NovicePracticeStageId,
+  type NoviceTwoWheelsStageId,
   NoviceVoiceOver,
 } from './sim/noviceDemo';
+import {
+  loadSchoolProgress,
+  saveSchoolProgress,
+  type SchoolModuleId,
+  type SchoolProgressState,
+} from './sim/schoolCurriculum';
 import { ScreenWakeLockManager } from './sim/wakeLock';
 import {
   vibrateBuoy,
@@ -136,7 +145,7 @@ const PROFILE_STORAGE_KEY = 'ventlibre_vr_profile_v3';
 const CHRONO_STORAGE_KEY = 'cvbm_chrono_records_v1';
 const SPLITS_STORAGE_KEY = 'cvbm_best_splits_v1';
 const PANORAMA_STORAGE_KEY = 'cvbm_spot_panoramas_v1';
-const UI_MODE_STORAGE_KEY = 'cvbm_ui_mode_v1';
+const UI_MODE_STORAGE_KEY = 'cvbm_ui_mode_ecole_v2';
 const PILOT_NAME_STORAGE_KEY = 'cvbm_pilot_name_v1';
 
 type BestSplitsMap = Record<string, number[]>;
@@ -173,12 +182,17 @@ function getInviteCodeFromUrl(): string {
 
 function loadSavedUiMode(): AppUiMode {
   try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('course') || params.get('defi')) {
+      return detectDefaultUiMode();
+    }
     const raw = window.localStorage.getItem(UI_MODE_STORAGE_KEY);
     if (raw === 'pc' || raw === 'mobile' || raw === 'novice') return raw;
   } catch {
     // ignore storage access errors
   }
-  return detectDefaultUiMode();
+  // Launch directly into the flagship École & Pédagogie edition
+  return 'novice';
 }
 
 type ChronoRecordsMap = Record<string, RaceRecord>;
@@ -430,12 +444,23 @@ export function App(): React.ReactElement {
   const [novicePracticeStage, setNovicePracticeStage] =
     useState<NovicePracticeStageId>('start_open');
   const [noviceGustStage, setNoviceGustStage] = useState<NoviceGustStageId>('build_speed');
+  const [noviceTwoWheelsStage, setNoviceTwoWheelsStage] =
+    useState<NoviceTwoWheelsStageId>('build_lift');
+  const [noviceTwoWheelsHoldSec, setNoviceTwoWheelsHoldSec] = useState<number>(0);
+  const [noviceTwoWheelsHeelDeg, setNoviceTwoWheelsHeelDeg] = useState<number>(0);
   const [noviceParkingStage, setNoviceParkingStage] =
     useState<NoviceParkingStageId>('approach');
   const [noviceParkingDistM, setNoviceParkingDistM] = useState<number>(98);
   const [noviceParkingFeedback, setNoviceParkingFeedback] = useState<
     'none' | 'short' | 'overshot'
   >('none');
+  const [showWindRose, setShowWindRose] = useState<boolean>(true);
+  const [simTimeScale, setSimTimeScale] = useState<number>(1);
+  const [labWindKts, setLabWindKts] = useState<number>(NOVICE_WIND_KTS);
+  const [labWindFromDeg, setLabWindFromDeg] = useState<number>(NOVICE_WIND_FROM_DEG);
+  const [schoolProgress, setSchoolProgress] = useState<SchoolProgressState>(() =>
+    loadSchoolProgress(),
+  );
 
   const novicePhaseRef = useRef<NovicePhase>(novicePhase);
   const noviceActivityRef = useRef<NoviceActivityId>(noviceActivity);
@@ -446,10 +471,15 @@ export function App(): React.ReactElement {
   const noviceDemoLastHudSyncMsRef = useRef<number>(0);
   const novicePracticeStageRef = useRef<NovicePracticeStageId>(novicePracticeStage);
   const novicePracticeReachedTurnRef = useRef<boolean>(false);
+  const freeMarkRoundingRef = useRef<MarkRoundingTracker>(new MarkRoundingTracker());
   const noviceGustStageRef = useRef<NoviceGustStageId>(noviceGustStage);
   const noviceGustStartMsRef = useRef<number>(0);
   const noviceGustTriggeredMsRef = useRef<number>(0);
   const noviceGustWheelLiftedRef = useRef<boolean>(false);
+  const noviceTwoWheelsStageRef = useRef<NoviceTwoWheelsStageId>(noviceTwoWheelsStage);
+  const noviceTwoWheelsHoldSecRef = useRef<number>(0);
+  const noviceTwoWheelsDropGraceRef = useRef<number>(0);
+  const noviceTwoWheelsLastHudSyncMsRef = useRef<number>(0);
   const noviceParkingStageRef = useRef<NoviceParkingStageId>(noviceParkingStage);
   const noviceParkingFeedbackRef = useRef<'none' | 'short' | 'overshot'>('none');
   const noviceParkingLastHudSyncMsRef = useRef<number>(0);
@@ -1058,6 +1088,16 @@ export function App(): React.ReactElement {
           );
         }
       },
+      onBuoyHit: () => {
+        audioRef.current?.playBuoyBump();
+        vibrateBuoy(false);
+        triggerMilestoneFlash(
+          'BOUÉE TOUCHÉE',
+          'Contourne juste à l’extérieur du cône',
+          'amber',
+          1050,
+        );
+      },
     });
     sim.assistSheet = false;
     sim.autoReleaseConfig.enabled = false;
@@ -1301,7 +1341,7 @@ export function App(): React.ReactElement {
           const marks = getMarksForCourseMode(mode);
           const idx = activeMarkIdxRef.current;
           const target = marks[idx];
-          if (target && Math.hypot(t.x - target.x, t.z - target.z) <= target.radiusM + 4) {
+          if (target && freeMarkRoundingRef.current.update(marks, idx, t.x, t.z)) {
             const nextIdx = (idx + 1) % marks.length;
             activeMarkIdxRef.current = nextIdx;
             setActiveMarkIdx(nextIdx);
@@ -1598,6 +1638,59 @@ export function App(): React.ReactElement {
                 s.manualGustKts = Math.max(s.manualGustKts, 14.5);
               }
             }
+          } else if (activity === 'two_wheels') {
+            const twStage = noviceTwoWheelsStageRef.current;
+            const absHeelDeg = Math.abs(s.heelRad) * (180 / Math.PI);
+
+            if (twStage === 'build_lift' || twStage === 'balancing') {
+              if (s.capsized) {
+                noviceTwoWheelsStageRef.current = 'capsized';
+                noviceTwoWheelsHoldSecRef.current = 0;
+                noviceTwoWheelsDropGraceRef.current = 0;
+                setNoviceTwoWheelsStage('capsized');
+                setNoviceTwoWheelsHoldSec(0);
+                setNoviceTwoWheelsHeelDeg(Math.round(absHeelDeg));
+                noviceVoiceRef.current?.speak(NOVICE_TWO_WHEELS_STAGES.capsized.voiceHint);
+              } else {
+                if (twStage === 'build_lift' && absHeelDeg >= 7.0) {
+                  noviceTwoWheelsStageRef.current = 'balancing';
+                  noviceTwoWheelsHoldSecRef.current = 0;
+                  noviceTwoWheelsDropGraceRef.current = 0;
+                  setNoviceTwoWheelsStage('balancing');
+                  noviceVoiceRef.current?.speak(NOVICE_TWO_WHEELS_STAGES.balancing.voiceHint);
+                } else if (twStage === 'balancing') {
+                  if (absHeelDeg >= 6.5) {
+                    noviceTwoWheelsDropGraceRef.current = 0;
+                    noviceTwoWheelsHoldSecRef.current = Math.min(
+                      NOVICE_TWO_WHEELS_TARGET_SEC,
+                      noviceTwoWheelsHoldSecRef.current + dt,
+                    );
+                    if (noviceTwoWheelsHoldSecRef.current >= NOVICE_TWO_WHEELS_TARGET_SEC) {
+                      noviceTwoWheelsStageRef.current = 'validated';
+                      setNoviceTwoWheelsStage('validated');
+                      setNoviceTwoWheelsHoldSec(NOVICE_TWO_WHEELS_TARGET_SEC);
+                      setNoviceTwoWheelsHeelDeg(Math.round(absHeelDeg));
+                      vibrateTwoWheelRecord();
+                      noviceVoiceRef.current?.speak(NOVICE_TWO_WHEELS_STAGES.validated.voiceHint);
+                    }
+                  } else {
+                    noviceTwoWheelsDropGraceRef.current += dt;
+                    if (noviceTwoWheelsDropGraceRef.current >= 0.45) {
+                      noviceTwoWheelsHoldSecRef.current = Math.max(
+                        0,
+                        noviceTwoWheelsHoldSecRef.current - dt * 2.2,
+                      );
+                    }
+                  }
+                }
+
+                if (now - noviceTwoWheelsLastHudSyncMsRef.current > 80) {
+                  noviceTwoWheelsLastHudSyncMsRef.current = now;
+                  setNoviceTwoWheelsHoldSec(noviceTwoWheelsHoldSecRef.current);
+                  setNoviceTwoWheelsHeelDeg(Math.round(absHeelDeg));
+                }
+              }
+            }
           } else if (activity === 'parking_garage') {
             const pStage = noviceParkingStageRef.current;
             const dx = s.x - NOVICE_PARKING_ZONE.x;
@@ -1719,7 +1812,7 @@ export function App(): React.ReactElement {
     sim.tuning.pilotSailNumber = customization.sailNumber;
   }, [customization]);
 
-  // Sync camera, welcome showcase orbit, wind field, 3D sail vectors, and Découverte-only upwind stop assist
+  // Sync camera, welcome showcase orbit, wind field, 3D sail vectors, 3D wind-rose, timeScale, and École upwind stop assist
   useEffect(() => {
     if (simRef.current) {
       simRef.current.noviceUpwindBrakeAssist = uiMode === 'novice';
@@ -1730,8 +1823,64 @@ export function App(): React.ReactElement {
       sceneRef.current.welcomeOrbit = (showWelcome && uiMode !== 'novice') || inNoviceIntro;
       sceneRef.current.showWindField = showWindField;
       sceneRef.current.showVectors = showSailVectors;
+      sceneRef.current.showWindRose = uiMode === 'novice' && showWindRose;
+      sceneRef.current.simTimeScale =
+        uiMode === 'novice' && novicePhase === 'practice' && noviceActivity === 'wind_lab'
+          ? simTimeScale
+          : 1;
     }
-  }, [cameraMode, novicePhase, showSailVectors, showWelcome, showWindField, uiMode]);
+  }, [
+    cameraMode,
+    noviceActivity,
+    novicePhase,
+    showSailVectors,
+    showWelcome,
+    showWindField,
+    showWindRose,
+    simTimeScale,
+    uiMode,
+  ]);
+
+  const markSchoolModuleDone = useCallback((modId: SchoolModuleId) => {
+    setSchoolProgress((prev) => {
+      if (prev.completedModules[modId]) return prev;
+      const next: SchoolProgressState = {
+        ...prev,
+        completedModules: { ...prev.completedModules, [modId]: true },
+      };
+      saveSchoolProgress(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (uiMode !== 'novice') return;
+    if (novicePhase === 'demo' && noviceDemoStep >= NOVICE_DEMO_STEPS.length - 1) {
+      markSchoolModuleDone('demo');
+    }
+  }, [markSchoolModuleDone, noviceDemoStep, novicePhase, uiMode]);
+
+  useEffect(() => {
+    if (uiMode !== 'novice' || novicePhase !== 'practice') return;
+    if (noviceActivity === 'first_lap' && novicePracticeStage === 'completed') {
+      markSchoolModuleDone('first_lap');
+    } else if (noviceActivity === 'gust_reflex' && noviceGustStage === 'saved') {
+      markSchoolModuleDone('gust_reflex');
+    } else if (noviceActivity === 'two_wheels' && noviceTwoWheelsStage === 'validated') {
+      markSchoolModuleDone('two_wheels');
+    } else if (noviceActivity === 'parking_garage' && noviceParkingStage === 'parked') {
+      markSchoolModuleDone('parking_garage');
+    }
+  }, [
+    markSchoolModuleDone,
+    noviceActivity,
+    noviceGustStage,
+    noviceParkingStage,
+    novicePhase,
+    novicePracticeStage,
+    noviceTwoWheelsStage,
+    uiMode,
+  ]);
 
   // Initialize & dispose French Voice-Over narrator for Version Découverte
   useEffect(() => {
@@ -1839,8 +1988,8 @@ export function App(): React.ReactElement {
           sim.input.sheetTrim = 0.38;
         } else if (clamped === 4) {
           prepareNoviceBeachScene(false);
-          sim.resetPosition(6, -54, 0, true);
-          sim.speedMs = 8.6;
+          sim.resetPosition(1.5, -50, 0, true);
+          sim.speedMs = 8.4;
           sim.input.sheetTrim = 0.72;
         } else if (clamped === 5) {
           prepareNoviceBeachScene(false);
@@ -1920,6 +2069,32 @@ export function App(): React.ReactElement {
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
         noviceVoiceRef.current?.speak(NOVICE_GUST_STAGES.build_speed.voiceHint);
+      } else if (activity === 'two_wheels') {
+        setCameraMode('char');
+        if (sim) {
+          sim.wind = {
+            ...sim.wind,
+            speedKts: 20,
+            fromDeg: NOVICE_WIND_FROM_DEG,
+            mode: 'regulier',
+            turbulence: 0.08,
+          };
+          sim.realismLevel = 0.42;
+          sim.autoReleaseConfig.enabled = false;
+          sim.resetPosition(6, 94, 0, true);
+          sim.input.sheetTrim = 0.48;
+          sim.speedMs = 5.4;
+        }
+        noviceTwoWheelsStageRef.current = 'build_lift';
+        noviceTwoWheelsHoldSecRef.current = 0;
+        noviceTwoWheelsDropGraceRef.current = 0;
+        noviceTwoWheelsLastHudSyncMsRef.current = 0;
+        setNoviceTwoWheelsStage('build_lift');
+        setNoviceTwoWheelsHoldSec(0);
+        setNoviceTwoWheelsHeelDeg(0);
+        sceneRef.current?.syncCourseMarks([], 0);
+        sceneRef.current?.syncStopZone(null);
+        noviceVoiceRef.current?.speak(NOVICE_TWO_WHEELS_STAGES.build_lift.voiceHint);
       } else if (activity === 'parking_garage') {
         if (sim) {
           sim.autoReleaseConfig.enabled = true;
@@ -1939,10 +2114,76 @@ export function App(): React.ReactElement {
           headingDeg: NOVICE_PARKING_ZONE.headingDeg,
         });
         noviceVoiceRef.current?.speak(NOVICE_PARKING_STAGES.approach.voiceHint);
+      } else if (activity === 'wind_lab') {
+        setSimTimeScale(1);
+        setShowWindRose(true);
+        setShowWindField(true);
+        setShowSailVectors(true);
+        if (sim) {
+          sim.autoReleaseConfig.enabled = true;
+          sim.wind = {
+            ...sim.wind,
+            speedKts: labWindKts,
+            fromDeg: labWindFromDeg,
+            mode: 'regulier',
+            turbulence: 0.06,
+          };
+          const traversRad = ((labWindFromDeg + 90) * Math.PI) / 180;
+          sim.resetPosition(6, 54, traversRad, true);
+          sim.input.sheetTrim = 0.36;
+          sim.speedMs = 3.6;
+        }
+        sceneRef.current?.syncCourseMarks([], 0);
+        sceneRef.current?.syncStopZone(null);
+        markSchoolModuleDone('wind_lab');
       }
     },
-    [ensureAudioReadyOnGesture, prepareNoviceBeachScene],
+    [
+      ensureAudioReadyOnGesture,
+      labWindFromDeg,
+      labWindKts,
+      markSchoolModuleDone,
+      prepareNoviceBeachScene,
+    ],
   );
+
+  const handleChangeLabWindKts = useCallback((kts: number) => {
+    const clamped = Math.max(6, Math.min(28, Math.round(kts)));
+    setLabWindKts(clamped);
+    if (simRef.current) {
+      simRef.current.wind = { ...simRef.current.wind, speedKts: clamped };
+    }
+  }, []);
+
+  const handleChangeLabWindFromDeg = useCallback((deg: number) => {
+    const norm = ((Math.round(deg) % 360) + 360) % 360;
+    setLabWindFromDeg(norm);
+    if (simRef.current) {
+      simRef.current.wind = { ...simRef.current.wind, fromDeg: norm };
+    }
+  }, []);
+
+  const handleUpdateStudentName = useCallback((name: string) => {
+    const cleaned = name.slice(0, 28);
+    setSchoolProgress((prev) => {
+      const next = { ...prev, studentName: cleaned };
+      saveSchoolProgress(next);
+      return next;
+    });
+  }, []);
+
+  const handleRecordQuizScore = useCallback((score: number) => {
+    setSchoolProgress((prev) => {
+      const best = prev.bestQuizScore === null ? score : Math.max(prev.bestQuizScore, score);
+      const next: SchoolProgressState = {
+        ...prev,
+        bestQuizScore: best,
+        quizCompletedAt: new Date().toISOString(),
+      };
+      saveSchoolProgress(next);
+      return next;
+    });
+  }, []);
 
   const handleToggleNoviceDemoPause = useCallback(() => {
     setNoviceDemoPaused((prev) => {
@@ -2947,7 +3188,7 @@ export function App(): React.ReactElement {
         className="w-full h-full touch-none cursor-grab active:cursor-grabbing"
       />
 
-      {/* Version Découverte (Hyper-simple Novice Mode: Intro + Live 3D Demo Voix Off + 2-Control Practice) */}
+      {/* Flagship École & Pédagogie Experience (Curriculum, Voice-Over Demo, Drills, Monitor Wind Lab & Passport) */}
       {uiMode === 'novice' && (
         <NoviceExperience
           phase={novicePhase}
@@ -2960,10 +3201,20 @@ export function App(): React.ReactElement {
           voiceMuted={noviceVoiceMuted}
           practiceStage={novicePracticeStage}
           gustStage={noviceGustStage}
+          twoWheelsStage={noviceTwoWheelsStage}
+          twoWheelsHoldSec={noviceTwoWheelsHoldSec}
+          twoWheelsHeelDeg={noviceTwoWheelsHeelDeg}
           parkingStage={noviceParkingStage}
           parkingDistM={noviceParkingDistM}
           parkingFeedback={noviceParkingFeedback}
           showSailVectors={showSailVectors}
+          showWindRose={showWindRose}
+          showWindField={showWindField}
+          cameraMode={cameraMode}
+          labWindKts={labWindKts}
+          labWindFromDeg={labWindFromDeg}
+          simTimeScale={simTimeScale}
+          schoolProgress={schoolProgress}
           spotifyActive={spotifyActive}
           onStartDemo={handleStartNoviceDemo}
           onStartPractice={handleStartNovicePractice}
@@ -2971,6 +3222,14 @@ export function App(): React.ReactElement {
           onToggleDemoPause={handleToggleNoviceDemoPause}
           onToggleVoiceMuted={handleToggleNoviceVoiceMuted}
           onToggleSailVectors={() => setShowSailVectors((v) => !v)}
+          onToggleWindRose={() => setShowWindRose((v) => !v)}
+          onToggleWindField={() => setShowWindField((v) => !v)}
+          onChangeCamera={setCameraMode}
+          onChangeLabWindKts={handleChangeLabWindKts}
+          onChangeLabWindFromDeg={handleChangeLabWindFromDeg}
+          onChangeSimTimeScale={setSimTimeScale}
+          onUpdateStudentName={handleUpdateStudentName}
+          onRecordQuizScore={handleRecordQuizScore}
           onOpenSpotify={handleOpenSpotify}
           onResetPractice={() => handleStartNovicePractice(noviceActivityRef.current)}
           onTouchSteer={(val) => {

@@ -251,6 +251,7 @@ export const HULL_COLOR_PALETTE: Array<{ hex: string; label: string }> = [
 ];
 
 export const SAIL_COLOR_THEMES: SailColorTheme[] = [
+  { id: 'white_lagoon', label: 'Blanc / Lagon Ludic', primaryHex: '#f8fafc', accentHex: '#0c8aa6' },
   { id: 'white_blue', label: 'Blanc / Bleu CVBM', primaryHex: '#f8fafc', accentHex: '#1152b8' },
   { id: 'white_red', label: 'Blanc / Rouge', primaryHex: '#f8fafc', accentHex: '#dc2626' },
   { id: 'carbon_cyan', label: 'Carbone / Cyan', primaryHex: '#0f172a', accentHex: '#38bdf8' },
@@ -754,8 +755,8 @@ export const COURSE_PRESETS: CoursePreset[] = [
     laps: 2,
     spawn: { x: 6, z: 54, headingRad: 0 },
     marks: [
-      { id: 'start', label: 'Bouée 1 · Départ', x: 6, z: 65, radiusM: 18, kind: 'start' },
-      { id: 'm1', label: 'Bouée 2 · Nord', x: 10, z: -65, radiusM: 18, kind: 'bouee' },
+      { id: 'start', label: 'Bouée 1 · Départ', x: 6, z: 65, radiusM: 12, kind: 'start' },
+      { id: 'm1', label: 'Bouée 2 · Nord', x: 10, z: -65, radiusM: 12, kind: 'bouee' },
     ],
   },
   {
@@ -766,9 +767,9 @@ export const COURSE_PRESETS: CoursePreset[] = [
     laps: 2,
     spawn: { x: 10, z: 52, headingRad: 0 },
     marks: [
-      { id: 'start', label: 'Bouée 1 · Départ', x: 10, z: 62, radiusM: 18, kind: 'start' },
-      { id: 'm1', label: 'Bouée 2 · Nord-Est', x: 34, z: -58, radiusM: 18, kind: 'bouee' },
-      { id: 'm2', label: 'Bouée 3 · Bas de Plage', x: -24, z: -12, radiusM: 18, kind: 'bouee' },
+      { id: 'start', label: 'Bouée 1 · Départ', x: 10, z: 62, radiusM: 12, kind: 'start' },
+      { id: 'm1', label: 'Bouée 2 · Nord-Est', x: 34, z: -58, radiusM: 12, kind: 'bouee' },
+      { id: 'm2', label: 'Bouée 3 · Bas de Plage', x: -24, z: -12, radiusM: 12, kind: 'bouee' },
     ],
   },
   {
@@ -779,9 +780,9 @@ export const COURSE_PRESETS: CoursePreset[] = [
     laps: 3,
     spawn: { x: 0, z: 120, headingRad: 0 },
     marks: [
-      { id: 'start', label: 'Ligne Départ / Arrivée', x: 0, z: 95, radiusM: 16, kind: 'start' },
-      { id: 'm1', label: 'Bouée Nord (Au vent)', x: 6, z: -135, radiusM: 14, kind: 'bouee' },
-      { id: 'm2', label: 'Bouée Sud (Sous le vent)', x: 2, z: 135, radiusM: 14, kind: 'bouee' },
+      { id: 'start', label: 'Ligne Départ / Arrivée', x: 0, z: 95, radiusM: 13, kind: 'start' },
+      { id: 'm1', label: 'Bouée Nord (Au vent)', x: 6, z: -135, radiusM: 12, kind: 'bouee' },
+      { id: 'm2', label: 'Bouée Sud (Sous le vent)', x: 2, z: 135, radiusM: 12, kind: 'bouee' },
     ],
   },
   {
@@ -792,10 +793,10 @@ export const COURSE_PRESETS: CoursePreset[] = [
     laps: 2,
     spawn: { x: 18, z: 115, headingRad: 0 },
     marks: [
-      { id: 'start', label: 'Ligne Départ / Arrivée', x: 18, z: 90, radiusM: 16, kind: 'start' },
-      { id: 'm1', label: 'Bouée Nord-Est', x: 46, z: -120, radiusM: 14, kind: 'bouee' },
-      { id: 'm2', label: 'Bouée Bas de Plage', x: -34, z: -30, radiusM: 14, kind: 'bouee' },
-      { id: 'm3', label: 'Bouée Sud', x: 22, z: 125, radiusM: 14, kind: 'bouee' },
+      { id: 'start', label: 'Ligne Départ / Arrivée', x: 18, z: 90, radiusM: 13, kind: 'start' },
+      { id: 'm1', label: 'Bouée Nord-Est', x: 46, z: -120, radiusM: 12, kind: 'bouee' },
+      { id: 'm2', label: 'Bouée Bas de Plage', x: -34, z: -30, radiusM: 12, kind: 'bouee' },
+      { id: 'm3', label: 'Bouée Sud', x: 22, z: 125, radiusM: 12, kind: 'bouee' },
     ],
   },
   {
@@ -806,10 +807,10 @@ export const COURSE_PRESETS: CoursePreset[] = [
     laps: 2,
     spawn: { x: 28, z: 145, headingRad: 0 },
     marks: [
-      { id: 'start', label: 'Porte Départ SailGP', x: 28, z: 115, radiusM: 16, kind: 'start' },
-      { id: 'm1', label: 'Bouée Reach 1', x: -12, z: 10, radiusM: 13, kind: 'bouee' },
-      { id: 'm2', label: 'Porte Nord', x: 24, z: -155, radiusM: 14, kind: 'bouee' },
-      { id: 'm3', label: 'Porte Sud', x: 34, z: 145, radiusM: 14, kind: 'bouee' },
+      { id: 'start', label: 'Porte Départ SailGP', x: 28, z: 115, radiusM: 13, kind: 'start' },
+      { id: 'm1', label: 'Bouée Reach 1', x: -12, z: 10, radiusM: 11, kind: 'bouee' },
+      { id: 'm2', label: 'Porte Nord', x: 24, z: -155, radiusM: 12, kind: 'bouee' },
+      { id: 'm3', label: 'Porte Sud', x: 34, z: 145, radiusM: 12, kind: 'bouee' },
     ],
   },
   {
@@ -820,10 +821,10 @@ export const COURSE_PRESETS: CoursePreset[] = [
     laps: 3,
     spawn: { x: -46, z: 65, headingRad: 0 },
     marks: [
-      { id: 'start', label: 'Ligne Stands Karting', x: -46, z: 30, radiusM: 15, kind: 'start' },
-      { id: 'm1', label: 'Virage Nord', x: 0, z: -136, radiusM: 15, kind: 'bouee' },
-      { id: 'm2', label: 'Ligne Droite Est', x: 46, z: 0, radiusM: 14, kind: 'bouee' },
-      { id: 'm3', label: 'Épingle Sud', x: 0, z: 136, radiusM: 15, kind: 'bouee' },
+      { id: 'start', label: 'Ligne Stands Karting', x: -46, z: 30, radiusM: 13, kind: 'start' },
+      { id: 'm1', label: 'Virage Nord', x: 0, z: -136, radiusM: 12, kind: 'bouee' },
+      { id: 'm2', label: 'Ligne Droite Est', x: 46, z: 0, radiusM: 12, kind: 'bouee' },
+      { id: 'm3', label: 'Épingle Sud', x: 0, z: 136, radiusM: 12, kind: 'bouee' },
     ],
   },
 ];

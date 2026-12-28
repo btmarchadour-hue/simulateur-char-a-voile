@@ -529,12 +529,18 @@ export class BeachSceneController {
   private spraySpawnTimer = 0;
 
   private marksGroup = new THREE.Group();
+  private markTiltPivots: Array<{ key: string; pivot: THREE.Group }> = [];
   private stopZoneGroup = new THREE.Group();
   private startGridGroup = new THREE.Group();
   private startGridSig = '';
   private startGridPhase: RaceRoomPhase = 'lobby';
   private startGridLampMats: THREE.MeshStandardMaterial[] = [];
   private startGridTextures: THREE.Texture[] = [];
+  private pedagogicalRoseGroup = new THREE.Group();
+  private pedagogicalRoseDisc!: THREE.Mesh;
+  private pedagogicalRoseTex: THREE.CanvasTexture | null = null;
+  private apparentWindChevron!: THREE.Group;
+  private headingNeedle!: THREE.Mesh;
 
   // Public interactive state
   public cameraMode: CameraMode = 'haute';
@@ -542,6 +548,8 @@ export class BeachSceneController {
   public forceMapView = false;
   public showVectors = true;
   public showWindField = true;
+  public showWindRose = false;
+  public simTimeScale = 1;
   public glanceAtSail = false;
   public welcomeOrbit = false;
 
@@ -665,6 +673,7 @@ export class BeachSceneController {
     this.buildRainParticles();
     this.buildTireTracksAndSpray();
     this.buildSeagulls();
+    this.buildPedagogicalWindRose(maxAniso);
 
     this.scene.add(this.beachGroup);
     this.scene.add(this.poolsGroup);
@@ -673,6 +682,7 @@ export class BeachSceneController {
     this.scene.add(this.marksGroup);
     this.scene.add(this.stopZoneGroup);
     this.scene.add(this.startGridGroup);
+    this.scene.add(this.pedagogicalRoseGroup);
 
     this.currentTerrain = this.sim.terrainId;
     this.currentSandType = this.sim.sandType;
@@ -1772,14 +1782,31 @@ export class BeachSceneController {
   }
 
   public syncCourseMarks(marks: CourseMark[], activeIndex: number): void {
+    // Keep physics buoy/post contact obstacles 100% synced with the visible course marks!
+    this.sim.setObstacleMarks(marks);
+    this.markTiltPivots = [];
+
     while (this.marksGroup.children.length > 0) {
       this.marksGroup.remove(this.marksGroup.children[0]);
     }
 
-    const poleGeo = new THREE.CylinderGeometry(0.055, 0.07, 4.2, 10);
-    const baseGeo = new THREE.CylinderGeometry(0.55, 0.72, 0.38, 14);
-    const flagGeo = new THREE.PlaneGeometry(1.45, 0.78);
-    flagGeo.translate(0.72, 0, 0);
+    const poleGeo = new THREE.CylinderGeometry(0.038, 0.054, 3.8, 10);
+    const ballastGeo = new THREE.CylinderGeometry(0.56, 0.66, 0.16, 16);
+    const coneGeo = new THREE.CylinderGeometry(0.18, 0.48, 0.88, 16);
+    const stripeGeo = new THREE.CylinderGeometry(0.28, 0.34, 0.17, 16);
+    const flagGeo = new THREE.PlaneGeometry(1.5, 0.72);
+    flagGeo.translate(0.75, 0, 0);
+
+    const ballastMat = new THREE.MeshStandardMaterial({
+      color: '#1e293b',
+      roughness: 0.78,
+      metalness: 0.08,
+    });
+    const whiteMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      roughness: 0.3,
+      metalness: 0.28,
+    });
 
     marks.forEach((mark, idx) => {
       const isTarget = idx === activeIndex;
@@ -1799,14 +1826,26 @@ export class BeachSceneController {
         });
 
         for (const side of [-1, 1]) {
+          const postPivot = new THREE.Group();
+          postPivot.position.set(side * 12, 0, 0);
+          g.add(postPivot);
+          this.markTiltPivots.push({
+            key: side < 0 ? `${mark.id}_L` : `${mark.id}_R`,
+            pivot: postPivot,
+          });
+
+          const ballast = new THREE.Mesh(ballastGeo, ballastMat);
+          ballast.position.y = 0.08;
+          postPivot.add(ballast);
+
           const post = new THREE.Mesh(poleGeo, gateMat);
-          post.position.set(side * 12, 2.1, 0);
+          post.position.y = 1.9;
           post.castShadow = !this.isSoftwareGl;
-          g.add(post);
+          postPivot.add(post);
 
           const flag = new THREE.Mesh(flagGeo, flagMat);
-          flag.position.set(side * 12, 3.65, 0);
-          g.add(flag);
+          flag.position.set(0, 3.4, 0);
+          postPivot.add(flag);
         }
 
         const lineGeo = new THREE.PlaneGeometry(24, 0.55);
@@ -1814,7 +1853,7 @@ export class BeachSceneController {
         const lineMat = new THREE.MeshBasicMaterial({
           color: isTarget ? '#10b981' : '#f8fafc',
           transparent: true,
-          opacity: 0.65,
+          opacity: 0.68,
           depthWrite: false,
           polygonOffset: true,
           polygonOffsetFactor: -2,
@@ -1826,22 +1865,34 @@ export class BeachSceneController {
       } else {
         const accentColor =
           mark.kind === 'plot' ? '#f97316' : isTarget ? '#10b981' : '#f59e0b';
+        const accentMat = new THREE.MeshStandardMaterial({
+          color: accentColor,
+          roughness: 0.42,
+        });
 
-        const base = new THREE.Mesh(
-          baseGeo,
-          new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.45 }),
-        );
-        base.position.y = 0.19;
-        base.castShadow = !this.isSoftwareGl;
-        g.add(base);
+        // Weighted PVC beach pylon + flexible fiberglass whip pole inside tiltPivot for live impact rebound!
+        const tiltPivot = new THREE.Group();
+        g.add(tiltPivot);
+        this.markTiltPivots.push({ key: mark.id, pivot: tiltPivot });
 
-        const pole = new THREE.Mesh(
-          poleGeo,
-          new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.3, metalness: 0.4 }),
-        );
-        pole.position.y = 2.1;
+        const ballast = new THREE.Mesh(ballastGeo, ballastMat);
+        ballast.position.y = 0.08;
+        ballast.castShadow = !this.isSoftwareGl;
+        tiltPivot.add(ballast);
+
+        const cone = new THREE.Mesh(coneGeo, accentMat);
+        cone.position.y = 0.56;
+        cone.castShadow = !this.isSoftwareGl;
+        tiltPivot.add(cone);
+
+        const stripe = new THREE.Mesh(stripeGeo, whiteMat);
+        stripe.position.y = 0.66;
+        tiltPivot.add(stripe);
+
+        const pole = new THREE.Mesh(poleGeo, whiteMat);
+        pole.position.y = 2.05;
         pole.castShadow = !this.isSoftwareGl;
-        g.add(pole);
+        tiltPivot.add(pole);
 
         const flag = new THREE.Mesh(
           flagGeo,
@@ -1851,16 +1902,17 @@ export class BeachSceneController {
             side: THREE.DoubleSide,
           }),
         );
-        flag.position.set(0, 3.65, 0);
-        g.add(flag);
+        flag.position.set(0, 3.55, 0);
+        tiltPivot.add(flag);
 
         if (isTarget) {
-          const ringGeo = new THREE.RingGeometry(mark.radiusM - 0.6, mark.radiusM, 36);
+          // Compact, realistic 5 m apex ring (replaces oversized misleading 24 m ring!)
+          const ringGeo = new THREE.RingGeometry(4.65, 5.05, 40);
           ringGeo.rotateX(-Math.PI / 2);
           const ringMat = new THREE.MeshBasicMaterial({
             color: '#10b981',
             transparent: true,
-            opacity: 0.55,
+            opacity: 0.52,
             side: THREE.DoubleSide,
             depthWrite: false,
             polygonOffset: true,
@@ -1870,11 +1922,217 @@ export class BeachSceneController {
           const ring = new THREE.Mesh(ringGeo, ringMat);
           ring.position.y = 0.04;
           g.add(ring);
+
+          // Subtle curved rounding arc on the far/apex side of the buoy showing clean outside-in carving
+          const prevIdx = (idx - 1 + marks.length) % marks.length;
+          const prevMark = marks[prevIdx];
+          let legYaw = 0;
+          if (prevMark && prevMark.id !== mark.id) {
+            legYaw = Math.atan2(mark.x - prevMark.x, -(mark.z - prevMark.z));
+          }
+          const arcGeo = new THREE.RingGeometry(6.6, 7.25, 28, 1, -Math.PI * 0.12, Math.PI * 1.24);
+          arcGeo.rotateX(-Math.PI / 2);
+          const arcMat = new THREE.MeshBasicMaterial({
+            color: '#34d399',
+            transparent: true,
+            opacity: 0.42,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          });
+          const arc = new THREE.Mesh(arcGeo, arcMat);
+          arc.position.y = 0.045;
+          arc.rotation.y = -legYaw;
+          g.add(arc);
         }
       }
 
       this.marksGroup.add(g);
     });
+  }
+
+  private buildPedagogicalWindRose(maxAniso: number): void {
+    const size = 1024;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const cx = size / 2;
+      const cy = size / 2;
+      const rOuter = 456;
+      const rInner = 278;
+
+      ctx.clearRect(0, 0, size, size);
+
+      // Helper: draw sector relative to TOP (-Math.PI / 2 = into true wind = 0°)
+      const drawSector = (
+        startDeg: number,
+        endDeg: number,
+        fill: string,
+        stroke: string,
+      ) => {
+        const a0 = -Math.PI / 2 + (startDeg * Math.PI) / 180;
+        const a1 = -Math.PI / 2 + (endDeg * Math.PI) / 180;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rOuter, a0, a1);
+        ctx.arc(cx, cy, rInner, a1, a0, true);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      };
+
+      // Dead zone (Bout au vent ±38°): coral-red stop zone
+      drawSector(-38, 38, 'rgba(225, 29, 72, 0.24)', 'rgba(225, 29, 72, 0.72)');
+      // Close-hauled (Près 38°..74° both sides): azure blue
+      drawSector(38, 74, 'rgba(2, 132, 199, 0.16)', 'rgba(56, 189, 248, 0.55)');
+      drawSector(-74, -38, 'rgba(2, 132, 199, 0.16)', 'rgba(56, 189, 248, 0.55)');
+      // Beam reach (Travers 74°..108° both sides): emerald ideal school zone
+      drawSector(74, 108, 'rgba(5, 150, 105, 0.24)', 'rgba(52, 211, 153, 0.78)');
+      drawSector(-108, -74, 'rgba(5, 150, 105, 0.24)', 'rgba(52, 211, 153, 0.78)');
+      // Broad reach (Largue 108°..152° both sides): warm amber
+      drawSector(108, 152, 'rgba(217, 119, 6, 0.16)', 'rgba(251, 191, 36, 0.55)');
+      drawSector(-152, -108, 'rgba(217, 119, 6, 0.16)', 'rgba(251, 191, 36, 0.55)');
+      // Running (Vent arrière 152°..208°): subtle slate
+      drawSector(152, 208, 'rgba(100, 116, 139, 0.15)', 'rgba(148, 163, 184, 0.45)');
+
+      // Crisp hairline reference rings
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rInner, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // True wind origin arrow at top (-Z = into true wind)
+      ctx.save();
+      ctx.translate(cx, cy - rOuter - 26);
+      ctx.fillStyle = '#0ea5e9';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, 32);
+      ctx.lineTo(-22, -10);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(22, -10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Clean radial typography along the ring
+      const drawArcLabel = (deg: number, text: string, color: string) => {
+        const rad = -Math.PI / 2 + (deg * Math.PI) / 180;
+        const rText = (rOuter + rInner) * 0.5;
+        ctx.save();
+        ctx.translate(cx + Math.cos(rad) * rText, cy + Math.sin(rad) * rText);
+        let rot = rad + Math.PI / 2;
+        if (deg > 105 || deg < -105) rot += Math.PI;
+        ctx.rotate(rot);
+        ctx.font = '700 28px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(12, 23, 38, 0.78)';
+        ctx.fillText(text, 0, 2);
+        ctx.fillStyle = color;
+        ctx.fillText(text, 0, 0);
+        ctx.restore();
+      };
+
+      drawArcLabel(0, 'ZONE ARRÊT', '#ffe4e6');
+      drawArcLabel(56, 'PRÈS', '#e0f2fe');
+      drawArcLabel(-56, 'PRÈS', '#e0f2fe');
+      drawArcLabel(91, 'TRAVERS', '#d1fae5');
+      drawArcLabel(-91, 'TRAVERS', '#d1fae5');
+      drawArcLabel(130, 'LARGUE', '#fef3c7');
+      drawArcLabel(-130, 'LARGUE', '#fef3c7');
+      drawArcLabel(180, 'EMPANNAGE', '#f1f5f9');
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAniso;
+    tex.needsUpdate = true;
+    this.pedagogicalRoseTex = tex;
+
+    const discGeo = new THREE.PlaneGeometry(15.5, 15.5);
+    discGeo.rotateX(-Math.PI / 2);
+    const discMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.pedagogicalRoseDisc = new THREE.Mesh(discGeo, discMat);
+    this.pedagogicalRoseDisc.position.y = 0.045;
+    this.pedagogicalRoseDisc.renderOrder = 3;
+    this.pedagogicalRoseGroup.add(this.pedagogicalRoseDisc);
+
+    // Subtle yacht heading ray on the ground so students read their angle on the rose
+    const needleGeo = new THREE.PlaneGeometry(0.18, 6.9);
+    needleGeo.translate(0, 3.45, 0);
+    needleGeo.rotateX(-Math.PI / 2);
+    const needleMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    this.headingNeedle = new THREE.Mesh(needleGeo, needleMat);
+    this.headingNeedle.position.y = 0.06;
+    this.headingNeedle.renderOrder = 4;
+    this.pedagogicalRoseGroup.add(this.headingNeedle);
+
+    // Golden Apparent Wind chevron orbiting the outer ring so students see apparent wind shift forward with speed!
+    this.apparentWindChevron = new THREE.Group();
+    const chevMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.45,
+      roughness: 0.25,
+      metalness: 0.2,
+    });
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.05, 4), chevMat);
+    cone.rotation.x = Math.PI / 2;
+    cone.position.set(0, 0.22, -7.25);
+    this.apparentWindChevron.add(cone);
+    this.pedagogicalRoseGroup.add(this.apparentWindChevron);
+
+    this.pedagogicalRoseGroup.visible = false;
+  }
+
+  private updatePedagogicalWindRose(): void {
+    this.pedagogicalRoseGroup.visible = this.showWindRose;
+    if (!this.showWindRose) return;
+    this.pedagogicalRoseGroup.position.set(this.sim.x, 0, this.sim.z);
+
+    // True wind rose rotates to align TOP (-Z) with true wind origin
+    this.pedagogicalRoseDisc.rotation.y = -THREE.MathUtils.degToRad(this.sim.currentWindFromDeg);
+
+    // Heading ray points in yacht's forward direction
+    this.headingNeedle.rotation.y = -this.sim.headingRad;
+
+    // Apparent wind chevron points from world apparent wind origin toward yacht
+    const headingDeg = (this.sim.headingRad * 180) / Math.PI;
+    const apparentFromWorldDeg = headingDeg + this.sim.lastApparentWindRelDeg;
+    this.apparentWindChevron.rotation.y = -THREE.MathUtils.degToRad(apparentFromWorldDeg);
+    const speedFactor = THREE.MathUtils.clamp(this.sim.speedMs / 10, 0.35, 1.35);
+    this.apparentWindChevron.scale.setScalar(0.85 + speedFactor * 0.25);
   }
 
   public syncStopZone(stopZone: StopZoneConfig | null): void {
@@ -3199,17 +3457,17 @@ export class BeachSceneController {
       const pitch = this.welcomeOrbit ? 0.26 : this.orbitPitch;
       const rHoriz = Math.cos(pitch) * dist;
       const yOff = Math.sin(pitch) * dist;
-      // Only offset horizontally for the left-docked desktop PC welcome panel (center cleanly on phones!)
-      // In short mobile landscape, offset slightly left so the yacht sits cleanly beside the right Mon Char panel
+      // Offset slightly so the yacht sits heroically in the clear right viewport on desktop,
+      // centered cleanly on narrow portrait, or left of the right dock in short landscape
       const lookShiftX = !this.welcomeOrbit
         ? 0
         : isShortLandscape
           ? 1.15
           : isCompactViewport
             ? 0
-            : -1.4;
-      // On portrait mobile Mon Char bottom-sheet, look slightly lower so the yacht sits cleanly in the upper 3D window
-      const lookY = this.welcomeOrbit && portraitFactor > 0.3 ? 1.05 : 1.85;
+            : -1.65;
+      // On portrait mobile bottom-sheet, look slightly lower so the yacht sits cleanly in the upper 3D window
+      const lookY = this.welcomeOrbit && portraitFactor > 0.3 ? 1.05 : 1.75;
       _camTargetPos.set(
         this.sim.x + Math.sin(this.orbitYaw) * rHoriz,
         Math.max(1.1, yOff),
@@ -3532,7 +3790,7 @@ export class BeachSceneController {
       this.rainMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Stream flags downwind
+    // Stream flags downwind + animate physical damped spring tilt on bumped buoys/posts
     this.marksGroup.traverse((obj) => {
       if (
         obj instanceof THREE.Mesh &&
@@ -3542,6 +3800,24 @@ export class BeachSceneController {
         obj.rotation.y = streakYaw - Math.PI / 2 + Math.sin(t * 7 + obj.id) * 0.14;
       }
     });
+    for (let i = 0; i < this.markTiltPivots.length; i++) {
+      const item = this.markTiltPivots[i];
+      const hit = this.sim.markHits.get(item.key);
+      if (hit) {
+        const age = this.sim.timeSec - hit.timeSec;
+        if (age >= 0 && age < 2.6) {
+          const sway = hit.strength * 0.72 * Math.exp(-2.8 * age) * Math.cos(10.2 * age);
+          item.pivot.rotation.x = hit.dirZ * sway;
+          item.pivot.rotation.z = -hit.dirX * sway;
+        } else {
+          item.pivot.rotation.x = 0;
+          item.pivot.rotation.z = 0;
+        }
+      } else {
+        item.pivot.rotation.x = 0;
+        item.pivot.rotation.z = 0;
+      }
+    }
 
     // Tire Tracks & Wheel Spray Particles
     const moved = Math.hypot(this.sim.x - this.lastTrackX, this.sim.z - this.lastTrackZ);
@@ -3655,7 +3931,10 @@ export class BeachSceneController {
     const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastPerfMs) / 1000));
     this.lastPerfMs = now;
 
-    this.sim.step(rawDt);
+    const simDt = rawDt * Math.max(0, Math.min(1.5, this.simTimeScale));
+    if (simDt > 0) {
+      this.sim.step(simDt);
+    }
 
     if (
       this.sim.yachtId !== this.currentYachtClass ||
@@ -3722,10 +4001,11 @@ export class BeachSceneController {
       autoRelease: this.sim.autoRelease,
       autoReleaseEnabled: this.sim.autoReleaseConfig.enabled,
       timeSec: this.sim.timeSec,
-      showVectors: this.showVectors && !this.welcomeOrbit,
+      showVectors: this.showVectors && (!this.welcomeOrbit || this.showWindRose),
       hidePilotHead: this.cameraMode === 'pilote' && !this.forceMapView,
       mastHeightOverrideM: activeSail.mastHeightM,
     });
+    this.updatePedagogicalWindRose();
 
     const ghostSample = this.sim.getGhostSampleAt(this.sim.race.elapsedSec);
     if (ghostSample) {
@@ -3840,6 +4120,7 @@ export class BeachSceneController {
     this.spotLandscapeHandle?.dispose();
     this.customSkyTex?.dispose();
     this.defaultSkyTex?.dispose();
+    this.pedagogicalRoseTex?.dispose();
 
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {

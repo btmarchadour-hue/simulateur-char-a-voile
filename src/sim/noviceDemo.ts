@@ -36,7 +36,7 @@ export const NOVICE_COURSE_MARKS: CourseMark[] = [
     label: 'Départ / Arrêt',
     x: 6,
     z: 74,
-    radiusM: 22,
+    radiusM: 13,
     kind: 'start',
   },
   {
@@ -44,7 +44,7 @@ export const NOVICE_COURSE_MARKS: CourseMark[] = [
     label: 'Bouée Empannage',
     x: 6,
     z: -72,
-    radiusM: 24,
+    radiusM: 12,
     kind: 'bouee',
   },
 ];
@@ -157,7 +157,12 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
   },
 ];
 
-export type NoviceActivityId = 'first_lap' | 'gust_reflex' | 'parking_garage';
+export type NoviceActivityId =
+  | 'first_lap'
+  | 'gust_reflex'
+  | 'two_wheels'
+  | 'parking_garage'
+  | 'wind_lab';
 
 export type NovicePracticeStageId =
   | 'start_open'
@@ -251,6 +256,41 @@ export const NOVICE_GUST_STAGES: Record<NoviceGustStageId, NoviceDrillStageSpec>
       'En rafale, ne te crispe jamais sur la corde : relâche l’écoute vers 0 % dès que le char penche.',
     voiceHint:
       'Oups, tu es resté accroché à l’écoute ! Sur la plage, dès que la roue lève, on relâche aussitôt la corde. Allez, on réessaie !',
+  },
+};
+
+export type NoviceTwoWheelsStageId = 'build_lift' | 'balancing' | 'validated' | 'capsized';
+
+export const NOVICE_TWO_WHEELS_TARGET_SEC = 4.0;
+
+export const NOVICE_TWO_WHEELS_STAGES: Record<NoviceTwoWheelsStageId, NoviceDrillStageSpec> = {
+  build_lift: {
+    title: 'Atelier 2 Roues · 1. Décolle la roue au vent',
+    instruction:
+      'Garde le cap droit travers au vent (20 nds) et borde progressivement ton écoute vers 75–90 % jusqu’à sentir la roue arrière se lever.',
+    voiceHint:
+      'Atelier équilibre sur deux roues ! Avance droit travers au vent et borde progressivement ton écoute pour faire décoller doucement la roue arrière du côté du vent.',
+  },
+  balancing: {
+    title: 'Équilibre en cours · Dose finement l’écoute !',
+    instruction:
+      'Tiens la roue levée entre 7° et 30° pendant 4 secondes : choque légèrement si le char monte trop, re-borde un peu s’il redescend.',
+    voiceHint:
+      'Super, la roue est en l’air ! Maintiens l’équilibre quatre secondes en dosant finement ton écoute : choque un tout petit peu si ça monte trop.',
+  },
+  validated: {
+    title: 'Équilibre sur deux roues validé !',
+    instruction:
+      'Superbe toucher d’écoute ! Tu as maintenu la roue au vent en suspension pendant 4 secondes sans chavirer.',
+    voiceHint:
+      'Bravo ! Quatre secondes d’équilibre parfait sur deux roues ! Tu maîtrises le dosage fin de l’écoute comme un vrai pilote.',
+  },
+  capsized: {
+    title: 'Trop incliné : il fallait choquer un peu plus tôt !',
+    instruction:
+      'Au-delà de 28°, relâche aussitôt l’écoute de 10–15 % pour stopper la montée sans tout lâcher. On réessaie !',
+    voiceHint:
+      'Oups, le char a basculé ! Dès que tu dépasses trente degrés, choque un peu ton écoute pour stabiliser la roue en l’air. Allez, on réessaie !',
   },
 };
 
@@ -354,20 +394,31 @@ export function computeNoviceDemoAutopilot(params: {
   }
 
   if (stepId === 'empannage') {
-    // Smooth wide downwind gybe (turning clockwise 0 -> +90° East downwind -> +180° South Travers)
-    // Eases sheet smoothly in the middle of the turn (when heading is near East downwind),
-    // then finishes on Travers heading South (Math.PI) back toward Start!
+    // Textbook wide downwind empannage genuinely carving AROUND the actual buoy at (6, -72)!
+    const buoy = NOVICE_COURSE_MARKS[1];
     const hDeg = (((headingRad * 180) / Math.PI) % 360 + 360) % 360;
-    const isNearSouth = Math.abs(normalizeAngleRad(Math.PI - headingRad)) < 0.16;
+    const isNearSouth = Math.abs(normalizeAngleRad(Math.PI - headingRad)) < 0.14;
+
+    // Approach phase: hold a clean line just windward/west of the buoy (x ≈ buoy.x - 4.5) until reaching the buoy apex!
+    const stillApproachingNorth = (hDeg < 28 || hDeg > 332) && z > buoy.z + 3.5;
+    if (stillApproachingNorth) {
+      const targetX = buoy.x - 4.8;
+      const desiredHeading = clamp((targetX - params.x) * 0.045, -0.25, 0.25);
+      const err = normalizeAngleRad(desiredHeading - headingRad);
+      return {
+        paused: false,
+        steer: clamp(err * 1.4, -0.32, 0.32),
+        sheetTrim: 0.72,
+      };
+    }
 
     if (!isNearSouth && (hDeg < 185 || hDeg > 330)) {
-      // Gentle controlled downwind arc (never abrupt!)
+      // Wide controlled clockwise downwind arc around the North/East side of the buoy
       const progress = clamp((hDeg > 330 ? 0 : hDeg) / 180, 0, 1);
-      // Peak ease right in the middle of the gybe (progress ~ 0.5 -> trim ~ 0.44)
+      // Smoothly ease sheet in the middle of the gybe (progress ~ 0.5 -> trim ~ 0.38) so boom swings softly!
       const midTurnBell = Math.sin(progress * Math.PI);
-      const trim = 0.72 - midTurnBell * 0.28;
-      // Smooth moderate steering angle
-      const steer = progress > 0.82 ? 0.24 : 0.38;
+      const trim = 0.7 - midTurnBell * 0.32;
+      const steer = progress > 0.8 ? 0.22 : 0.34;
       return {
         paused: false,
         steer,
@@ -377,11 +428,11 @@ export function computeNoviceDemoAutopilot(params: {
 
     // Completed gybe: sail straight South (Math.PI) back toward Start at Travers
     const errSouth = normalizeAngleRad(Math.PI - headingRad);
-    const steer = clamp(errSouth * 1.4, -0.4, 0.4);
+    const steer = clamp(errSouth * 1.4, -0.38, 0.38);
     return {
       paused: false,
       steer,
-      sheetTrim: 0.68,
+      sheetTrim: 0.66,
     };
   }
 

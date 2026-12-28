@@ -282,9 +282,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 className={`${
                   isLandscapeDock ? 'min-h-[36px] px-2' : 'min-h-[40px] px-2.5'
                 } rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer`}
-                aria-label="Ouvrir la version Découverte pour novices"
+                aria-label="Ouvrir le mode École et Pédagogie"
               >
-                Découverte
+                École
               </button>
               <button
                 type="button"
@@ -355,9 +355,9 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                   className={`${
                     isShortLandscape ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-2.5'
                   } rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer`}
-                  aria-label="Ouvrir la version Découverte pour novices"
+                  aria-label="Ouvrir le mode École et Pédagogie"
                 >
-                  Découverte
+                  École
                 </button>
                 <button
                   type="button"
@@ -1294,7 +1294,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 className="py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer text-emerald-300 hover:text-white hover:bg-emerald-500/15 whitespace-nowrap"
               >
                 <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                Découverte
+                École
               </button>
             </div>
           </div>

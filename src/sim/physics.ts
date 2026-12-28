@@ -290,9 +290,131 @@ export function computeSpeedPolar(
   return points;
 }
 
+export interface MarkHitState {
+  dirX: number;
+  dirZ: number;
+  strength: number;
+  timeSec: number;
+}
+
+/**
+ * Geometric buoy rounding & start-line crossing validator.
+ * Prevents premature validation 20m before the buoy: the yacht must actually reach the
+ * buoy's apex zone and round past the far side (or carve >= 66° around it) before advancing.
+ */
+export class MarkRoundingTracker {
+  private targetMarkId: string | null = null;
+  private enteredZone = false;
+  private passedApexPlane = false;
+  private lastAngleRad: number | null = null;
+  private cumulativeSweepRad = 0;
+  private lastX: number | null = null;
+  private lastZ: number | null = null;
+
+  public reset(): void {
+    this.targetMarkId = null;
+    this.enteredZone = false;
+    this.passedApexPlane = false;
+    this.lastAngleRad = null;
+    this.cumulativeSweepRad = 0;
+    this.lastX = null;
+    this.lastZ = null;
+  }
+
+  public update(marks: CourseMark[], targetIndex: number, x: number, z: number): boolean {
+    const target = marks[targetIndex];
+    if (!target) return false;
+
+    if (this.targetMarkId !== target.id) {
+      this.targetMarkId = target.id;
+      this.enteredZone = false;
+      this.passedApexPlane = false;
+      this.lastAngleRad = null;
+      this.cumulativeSweepRad = 0;
+      this.lastX = x;
+      this.lastZ = z;
+      return false;
+    }
+
+    const prevX = this.lastX ?? x;
+    const prevZ = this.lastZ ?? z;
+    this.lastX = x;
+    this.lastZ = z;
+
+    if (target.kind === 'start') {
+      const withinGateWidth = Math.abs(x - target.x) <= 13.8;
+      const crossedZ =
+        (prevZ - target.z) * (z - target.z) <= 0 &&
+        Math.abs(prevZ - target.z) < 28 &&
+        Math.abs(z - target.z) < 28;
+      const onLineBand = Math.abs(z - target.z) <= 3.2 && Math.abs(x - target.x) <= 13.0;
+      if (withinGateWidth && (crossedZ || onLineBand)) {
+        this.reset();
+        return true;
+      }
+      return false;
+    }
+
+    // Rounding buoy / plot: compute approach leg direction from previous mark -> target mark
+    const prevIdx = (targetIndex - 1 + marks.length) % marks.length;
+    const prevMark = marks[prevIdx];
+    let legX = 0;
+    let legZ = -1;
+    if (prevMark && prevMark.id !== target.id) {
+      const lx = target.x - prevMark.x;
+      const lz = target.z - prevMark.z;
+      const lLen = Math.hypot(lx, lz);
+      if (lLen > 1) {
+        legX = lx / lLen;
+        legZ = lz / lLen;
+      }
+    }
+
+    const dx = x - target.x;
+    const dz = z - target.z;
+    const dist = Math.hypot(dx, dz);
+    const zoneR = clamp(target.radiusM, 9.0, 14.0);
+    const alongLeg = dx * legX + dz * legZ; // < 0: before buoy, >= 0: level with or past far side
+
+    if (dist <= zoneR) {
+      this.enteredZone = true;
+    } else if (dist > zoneR + 18) {
+      this.enteredZone = false;
+      this.passedApexPlane = false;
+      this.lastAngleRad = null;
+      this.cumulativeSweepRad = 0;
+      return false;
+    }
+
+    if (this.enteredZone && dist <= zoneR + 6.5) {
+      const angle = Math.atan2(dz, dx);
+      if (this.lastAngleRad !== null) {
+        this.cumulativeSweepRad += normalizeAngleRad(angle - this.lastAngleRad);
+      }
+      this.lastAngleRad = angle;
+
+      if (alongLeg >= -1.0) {
+        this.passedApexPlane = true;
+      }
+
+      const roundedCleanly =
+        (this.passedApexPlane && (Math.abs(this.cumulativeSweepRad) >= 1.15 || alongLeg >= 2.2)) ||
+        Math.abs(this.cumulativeSweepRad) >= 2.15;
+
+      if (roundedCleanly) {
+        this.reset();
+        return true;
+      }
+    }
+
+    return false;
+  }
+}
+
 export interface PhysicsCallbacks {
   onGatePassed?: (lapCompleted: boolean, raceFinished: boolean, record?: RaceRecord) => void;
   onAutoReleaseTriggered?: () => void;
+  onBuoyHit?: (markLabel: string) => void;
 }
 
 export class LandYachtSimulation {
@@ -425,6 +547,10 @@ export class LandYachtSimulation {
   private callbacks: PhysicsCallbacks;
   private inWaterPreviously = false;
   private physicsAccumSec = 0;
+  private sailSideSign = 1;
+  private roundingTracker = new MarkRoundingTracker();
+  public activeObstacleMarks: CourseMark[] = [];
+  public markHits: Map<string, MarkHitState> = new Map();
 
   public lastDriveForceN = 0;
   public lastLateralForceN = 0;
@@ -612,6 +738,8 @@ export class LandYachtSimulation {
     this.suspensionVelY = 0;
     this.surfaceRollRad = 0;
     this.boomVelRadS = 0;
+    this.sailSideSign = this.boomAngleRad >= 0 ? 1 : -1;
+    this.roundingTracker.reset();
     this.axleFlexDeg = 0;
     this.capsized = false;
     this.brakingToWind = false;
@@ -620,6 +748,10 @@ export class LandYachtSimulation {
     this.input.sheetTrim = 0.55;
     this.inWaterPreviously = false;
     this.rearmAutoRelease();
+  }
+
+  public setObstacleMarks(marks: CourseMark[]): void {
+    this.activeObstacleMarks = marks;
   }
 
   public startRace(
@@ -663,6 +795,7 @@ export class LandYachtSimulation {
       examWaterPenaltyCount: 0,
     };
     this.lapStartSec = 0;
+    this.roundingTracker.reset();
     this.recordingGhost = [];
     this.ghostRecordTimer = 0;
   }
@@ -883,7 +1016,13 @@ export class LandYachtSimulation {
     const effectiveSheet = this.autoRelease.released ? 0.0 : clamp(this.input.sheetTrim, 0, 1);
     // Sheet 0% -> boom free to 82°, Sheet 100% -> boom pulled to 6° centerline
     const maxBoomAngleRad = (82 - effectiveSheet * 76) * DEG_TO_RAD;
-    const windSideSign = awRelRad >= 0 ? -1 : 1;
+
+    // Natural hysteresis near dead head-to-wind (<6°) & dead downwind (>173°) so the sail
+    // never twitches or teleports abruptly across a buoy gybe/tack!
+    if (absAwRel >= 6 * DEG_TO_RAD && absAwRel <= 173 * DEG_TO_RAD) {
+      this.sailSideSign = awRelRad >= 0 ? -1 : 1;
+    }
+    const windSideSign = this.sailSideSign;
 
     const freeBoomMag = clamp(absAwRel, 0.03, 82 * DEG_TO_RAD);
     const targetBoomMag = Math.min(freeBoomMag, maxBoomAngleRad);
@@ -891,8 +1030,9 @@ export class LandYachtSimulation {
 
     // Second-order damped boom momentum (realistic aerodynamic swing during tacks & gybes)
     const boomErr = targetBoomAngle - this.boomAngleRad;
-    const boomStiffness = 38 + Math.min(48, awSpeedMs * 3.2);
-    const boomDamping = 10.5;
+    const boomStiffness = 34 + Math.min(44, awSpeedMs * 2.9);
+    const boomDamping = 9.8;
+    const prevBoomVel = this.boomVelRadS;
     this.boomVelRadS += (boomErr * boomStiffness - this.boomVelRadS * boomDamping) * dt;
     this.boomAngleRad = clamp(
       this.boomAngleRad + this.boomVelRadS * dt,
@@ -900,19 +1040,40 @@ export class LandYachtSimulation {
       84 * DEG_TO_RAD,
     );
 
+    // Authentic gybe clew-catch impulse: if the boom whips across and hits a tight mainsheet,
+    // the sheet catches the clew and kicks a subtle physical roll pulse into the yacht!
+    if (
+      !this.capsized &&
+      !isStandingCountdown &&
+      Math.abs(this.boomAngleRad) >= maxBoomAngleRad - 0.03 &&
+      Math.sign(prevBoomVel) === Math.sign(this.boomAngleRad) &&
+      Math.abs(prevBoomVel) > 1.9
+    ) {
+      this.boomVelRadS *= 0.25;
+      const catchShock =
+        Math.sign(this.boomAngleRad) *
+        clamp((Math.abs(prevBoomVel) - 1.9) * 0.14, 0, 0.6) *
+        (0.18 + effectiveSheet * 0.92);
+      this.heelVelRadS += catchShock;
+    }
+
     // Mechanical mast bend from tight sheeting + aerodynamic pressure
     const sheetBlockFactor = Math.max(0, (effectiveSheet - 0.55) / 0.45);
     const targetMastBend = clamp(0.16 + sheetBlockFactor * 0.55 + (awSpeedMs / 26) * 0.24, 0.14, 1.0);
     this.mastBendRatio += (targetMastBend - this.mastBendRatio) * (1 - Math.exp(-7 * dt));
 
-    // 4. Smooth Continuous Aerodynamic Polar (NO abrupt luffing cliff!)
-    // Battened sail profile retains effective camber even at low apparent wind angles
-    const rawAoaDeg = Math.max(0, (absAwRel - Math.abs(this.boomAngleRad)) * RAD_TO_DEG);
-    // Smooth aerodynamic attack angle so acceleration through apparent wind shift feels effortless
+    // 4. Continuous Aerodynamic Polar Driven by LIVE Boom Side & Angle (zero force-teleport on gybe!)
+    const boomAlignment = clamp((this.boomAngleRad * windSideSign) / 0.16, -0.35, 1.0);
+    const sailFillFactor = clamp((boomAlignment + 0.1) / 1.1, 0, 1);
+    const rawAoaDeg =
+      boomAlignment > 0
+        ? Math.max(0, (absAwRel - Math.abs(this.boomAngleRad)) * RAD_TO_DEG)
+        : 0;
     const effectiveAoaDeg = effectiveSheet < 0.04 ? 0 : rawAoaDeg;
     this.lastAoaDeg = effectiveAoaDeg;
 
-    const luffing = effectiveAoaDeg < 4.5 || effectiveSheet < 0.04 || awSpeedMs < 1.0;
+    const luffing =
+      sailFillFactor < 0.35 || effectiveAoaDeg < 4.5 || effectiveSheet < 0.04 || awSpeedMs < 1.0;
     const stalled = !luffing && effectiveAoaDeg > 32;
     this.lastLuffing = luffing;
     this.lastSailFlow = luffing ? 'faseye' : stalled ? 'decroche' : 'optimal';
@@ -922,18 +1083,28 @@ export class LandYachtSimulation {
 
     let cl = 0;
     let cd = spec.dragFactor * 0.78;
-    if (effectiveSheet >= 0.04 && awSpeedMs >= 0.8) {
+    if (effectiveSheet >= 0.04 && awSpeedMs >= 0.8 && sailFillFactor > 0.05) {
       if (effectiveAoaDeg <= 22) {
         // Authentic laminar sail polar: crisp surge as AoA enters 14°-22° sweet spot
         const tLift = clamp(effectiveAoaDeg / 20, 0, 1);
-        cl = Math.sin(tLift * (Math.PI * 0.5)) * 1.56 * spec.liftFactor * outhaulLiftMul;
+        cl =
+          Math.sin(tLift * (Math.PI * 0.5)) *
+          1.56 *
+          spec.liftFactor *
+          outhaulLiftMul *
+          sailFillFactor;
         const inducedCd = (cl * cl) / (Math.PI * aero.aspectRatio);
-        cd = (spec.dragFactor * 0.65 + 0.00052 * effectiveAoaDeg * effectiveAoaDeg) * outhaulDragMul + inducedCd;
+        cd =
+          (spec.dragFactor * 0.65 + 0.00052 * effectiveAoaDeg * effectiveAoaDeg) * outhaulDragMul +
+          inducedCd;
       } else {
         // Real over-sheeting stall: pulling sheet too tight kills drive & adds heeling drag!
         const stallT = clamp((effectiveAoaDeg - 22) / 58, 0, 1);
-        cl = (1.56 * (1 - stallT * 0.72) + 0.14 * Math.sin((effectiveAoaDeg * DEG_TO_RAD) * 2)) *
-          spec.liftFactor * outhaulLiftMul;
+        cl =
+          (1.56 * (1 - stallT * 0.72) + 0.14 * Math.sin(effectiveAoaDeg * DEG_TO_RAD * 2)) *
+          spec.liftFactor *
+          outhaulLiftMul *
+          sailFillFactor;
         const inducedCd = (cl * cl) / (Math.PI * aero.aspectRatio);
         cd = (spec.dragFactor * 0.9 + 0.34 + stallT * 1.08) * outhaulDragMul + inducedCd;
       }
@@ -953,7 +1124,8 @@ export class LandYachtSimulation {
 
     let driveForceN = liftN * sinAw - dragN * cosAw;
     const lateralMagN = liftN * cosAw + dragN * sinAw;
-    let lateralForceN = windSideSign * lateralMagN;
+    // Lateral force follows smooth boomAlignment so it passes smoothly through 0 during gybes & tacks!
+    let lateralForceN = windSideSign * lateralMagN * clamp(boomAlignment, -0.25, 1.0);
 
     if (this.capsized || isStandingCountdown) {
       driveForceN = 0;
@@ -968,7 +1140,9 @@ export class LandYachtSimulation {
     this.sheetTensionN = luffing ? 0 : Math.round((Math.hypot(liftN, dragN) * 0.34 * effectiveSheet) / 3.5);
 
     const baseCamber = 0.26 - this.tuning.outHaulTension * 0.12 - sheetBlockFactor * 0.05;
-    const targetCamber = luffing ? 0.05 : clamp(baseCamber + (q / 860) * 0.58, 0.12, 0.88);
+    const targetCamber = luffing
+      ? 0.05
+      : clamp((baseCamber + (q / 860) * 0.58) * sailFillFactor, 0.08, 0.88);
     this.sailCamber += (targetCamber - this.sailCamber) * (1 - Math.exp(-7.5 * dt));
 
     // 5. Surface & Rolling
@@ -1010,14 +1184,15 @@ export class LandYachtSimulation {
       waterDragN = surfaceInfo.waterDepthM * 680 * absSpeed * absSpeed;
     }
 
+    // Induced cornering tire-slip scrub: smooth wide arcs around buoys preserve momentum,
+    // while abrupt hard carving & sideways sand drift scrub speed realistically!
+    const slipRadAbs = Math.abs(this.slipAngleDeg) * DEG_TO_RAD;
+    const latLoadForScrub = Math.abs(lateralForceN - totalMassKg * this.speedMs * this.yawRateRadS * 0.68);
+    const tireDriftScrubN = slipRadAbs * latLoadForScrub * 0.56;
+    const frontPlowN = Math.abs(this.steerRad) * absSpeed * (16 + this.realismLevel * 14);
     const sharpCarveBoost =
-      this.noviceUpwindBrakeAssist && Math.abs(this.steerRad) > 0.32 ? 1.55 : 1.0;
-    const steerScrubN = this.noviceUpwindBrakeAssist
-      ? Math.abs(this.steerRad) *
-        absSpeed *
-        (30 + absSpeed * 1.85 + this.realismLevel * 18) *
-        sharpCarveBoost
-      : Math.abs(this.steerRad) * absSpeed * (28 + this.realismLevel * 22);
+      this.noviceUpwindBrakeAssist && Math.abs(this.steerRad) > 0.34 ? 1.38 : 1.0;
+    const steerScrubN = (tireDriftScrubN + frontPlowN) * sharpCarveBoost;
 
     // Brisk upwind stop assist ("arrêt face au vent") ONLY in Version Découverte;
     // all other modes (PC / Mobile / Régate) remain strictly realistic.
@@ -1082,19 +1257,19 @@ export class LandYachtSimulation {
 
     // 6. Authentic Progressive Palonnier Steering, Yaw Inertia, Front Understeer & Sand Drift
     const feel = STEER_FEEL_SPECS[this.steerFeel];
-    // At high speed (40-75 km/h), progressively narrow max wheel lock so the yacht carves realistically
-    const speedSteerScale = 1 / (1 + Math.max(0, this.speedMs - 3.0) * 0.165);
-    const maxSteerAngleRad = 0.50 * speedSteerScale;
+    // Natural progressive front-wheel lock: nimble buoy carving at 20-45 km/h, steady precision at 60+ km/h
+    const speedSteerScale = 1 / (1 + Math.max(0, this.speedMs - 3.5) * 0.115);
+    const maxSteerAngleRad = 0.58 * speedSteerScale;
     // Non-linear steering curve: fine precision near straight-ahead, strong progressive bite when carving buoys
     const rawSteerIn = clamp(this.input.steer, -1, 1);
-    const curvedSteerIn = Math.sign(rawSteerIn) * Math.pow(Math.abs(rawSteerIn), 1.32);
+    const curvedSteerIn = Math.sign(rawSteerIn) * Math.pow(Math.abs(rawSteerIn), 1.28);
     const targetSteerRad = curvedSteerIn * maxSteerAngleRad;
     // Progressive footbar push vs crisp caster return-to-center proportional to rolling speed
-    const casterReturnBoost = 1 + clamp(this.speedMs / 16, 0, 0.95);
+    const casterReturnBoost = 1 + clamp(this.speedMs / 15, 0, 1.05);
     const steerSmooth =
       Math.abs(rawSteerIn) > 0.02
-        ? feel.rampRate * 1.55
-        : feel.returnRate * 1.85 * casterReturnBoost;
+        ? feel.rampRate * 1.6
+        : feel.returnRate * 1.9 * casterReturnBoost;
     this.steerRad += (targetSteerRad - this.steerRad) * (1 - Math.exp(-steerSmooth * dt));
 
     if (!this.capsized && !isStandingCountdown) {
@@ -1102,19 +1277,16 @@ export class LandYachtSimulation {
       const casterGripBonus = 1 + Math.abs(Math.sin(this.steerRad)) * 0.08;
       const grip = surfaceInfo.gripMultiplier * casterGripBonus;
 
-      // Progressive front-wheel understeer when demanding too much steering at high speed on soft/wet sand
-      const frontDemand = Math.abs(this.steerRad) * Math.max(0, this.speedMs - 5.5) * 0.12;
-      const understeerMul = 1 / (1 + Math.max(0, frontDemand - grip * 0.45) * 0.85);
+      // Progressive front-wheel understeer when demanding excessive lock on soft/wet sand at high speed
+      const frontDemand = Math.abs(this.steerRad) * Math.max(0, this.speedMs - 6.0) * 0.105;
+      const understeerMul = 1 / (1 + Math.max(0, frontDemand - grip * 0.52) * 0.78);
 
-      // Smooth forward-only turning with gentle pivot assist below 1.2 m/s
-      const effectiveTurnSpeed =
-        this.speedMs < 1.2 && Math.abs(this.steerRad) > 0.05
-          ? Math.max(this.speedMs, 1.1)
-          : this.speedMs;
+      // True rolling-wheel kinematics ONLY (no fake stationary tank-pivot when stopped near a buoy!)
+      const effectiveTurnSpeed = this.speedMs < 0.25 ? 0 : this.speedMs;
       const rawYawRate =
         (effectiveTurnSpeed / wheelbaseM) *
         Math.tan(this.steerRad) *
-        Math.min(1.12, grip) *
+        Math.min(1.14, grip) *
         understeerMul;
 
       // Subtle authentic weather helm: a hard-heeled yacht slightly wants to luff into the wind
@@ -1123,19 +1295,28 @@ export class LandYachtSimulation {
           ? -Math.sign(this.heelRad) * Math.min(0.095, (Math.abs(this.heelRad) - 0.08) * 0.21)
           : 0;
 
-      const targetYawRate = clamp(rawYawRate + heelLuffBias, -1.12, 1.12);
-      // True rotational chassis yaw inertia: heavier inertia at higher speeds produces natural sweeping carves
-      const yawResponseLambda = clamp(7.6 - this.speedMs * 0.14, 3.8, 7.6);
+      const targetYawRate = clamp(rawYawRate + heelLuffBias, -1.32, 1.32);
+      // True rotational chassis yaw inertia: crisp entry and smooth exit around beach buoys
+      const yawResponseLambda = clamp(8.4 - this.speedMs * 0.13, 4.4, 8.4);
       this.yawRateRadS += (targetYawRate - this.yawRateRadS) * (1 - Math.exp(-yawResponseLambda * dt));
       this.headingRad = normalizeAngleRad(this.headingRad + this.yawRateRadS * dt);
 
-      // Realistic lateral tire drift depending on sand grip (more pronounced slide on wet sand & sharp turns)
-      const maxGripForceN = totalMassKg * 9.81 * grip * 1.05;
+      // Progressive lateral tire sand drift: rails cleanly at moderate load, slides smoothly when carving hard!
+      const maxGripForceN = totalMassKg * 9.81 * grip * 1.02;
       const turnCentrifugalN = totalMassKg * this.speedMs * this.yawRateRadS;
-      const totalLatLoadN = lateralForceN - turnCentrifugalN * 0.48;
-      const slipRatio = clamp(totalLatLoadN / Math.max(260, maxGripForceN), -0.38, 0.38);
-      const targetSlipDeg = this.speedMs > 2.0 ? slipRatio * (13.5 / Math.max(0.72, grip)) : 0;
-      this.slipAngleDeg += (targetSlipDeg - this.slipAngleDeg) * (1 - Math.exp(-4.6 * dt));
+      const totalLatLoadN = lateralForceN - turnCentrifugalN * 0.68;
+      const loadFrac = clamp(totalLatLoadN / Math.max(260, maxGripForceN), -0.95, 0.95);
+      const absLoadFrac = Math.abs(loadFrac);
+      // Progressive slip curve: gentle linear slip below 45% grip, steeper controllable sand drift above!
+      const nonlinearSlip =
+        absLoadFrac <= 0.45
+          ? absLoadFrac * 5.2
+          : 2.34 + Math.pow(absLoadFrac - 0.45, 1.35) * 24.0;
+      const targetSlipDeg =
+        this.speedMs > 1.8
+          ? clamp(Math.sign(loadFrac) * (nonlinearSlip / Math.max(0.75, grip)), -16.5, 16.5)
+          : 0;
+      this.slipAngleDeg += (targetSlipDeg - this.slipAngleDeg) * (1 - Math.exp(-5.4 * dt));
 
       const travelHeading = this.headingRad + this.slipAngleDeg * DEG_TO_RAD;
       const newFwdX = Math.sin(travelHeading);
@@ -1148,6 +1329,9 @@ export class LandYachtSimulation {
     } else {
       this.yawRateRadS *= Math.exp(-8 * dt);
     }
+
+    // Physical Buoy / Start-Post Contact (weighted soft beach pylons bend & scrub speed instead of ghosting!)
+    this.stepBuoyCollisions();
 
     // Boundaries & Rocks (hard shoreline limit prevents sailing out into the ocean!)
     const minX = this.terrainId === 'karting' ? -92 : BEACH_BOUNDS.seaEdgeX - 2.4;
@@ -1172,7 +1356,7 @@ export class LandYachtSimulation {
       this.speedMs *= 0.65;
     }
 
-    // 7. Lively Elastic Heeling (real 2-wheel lift in gusts & hard sheeting!)
+    // 7. Lively Elastic Heeling (real 2-wheel lift in gusts, upwind carves & gybe exits!)
     const activeSailPreset = SAIL_SIZE_PRESETS[this.tuning.sailSizeId];
     const effectiveMastH = activeSailPreset ? activeSailPreset.mastHeightM : spec.mastHeightM;
     const ceHeightM = effectiveMastH * 0.45;
@@ -1182,13 +1366,9 @@ export class LandYachtSimulation {
 
     let aeroTorqueNm = 0;
     if (!this.capsized && !isStandingCountdown) {
-      const wheelbaseM = spec.hullLengthM * 0.78;
-      const turnLatAccel = clamp(
-        ((this.speedMs * this.speedMs) / wheelbaseM) * Math.tan(this.steerRad),
-        -11,
-        11,
-      );
-      const centrifugalTorque = -turnLatAccel * totalMassKg * 0.22;
+      // True achieved centripetal acceleration (v * yawRate) with realistic seated pilot CG height (0.33 m)
+      const turnLatAccel = clamp(this.speedMs * this.yawRateRadS, -11, 11);
+      const centrifugalTorque = -turnLatAccel * totalMassKg * 0.33;
       aeroTorqueNm = lateralForceN * ceHeightM * Math.cos(this.heelRad) + centrifugalTorque;
       this.lastHeelingMomentNm = Math.abs(aeroTorqueNm);
 
@@ -1369,6 +1549,68 @@ export class LandYachtSimulation {
       (0 - this.autoRelease.servoAngleDeg) * (1 - Math.exp(-10 * dt));
   }
 
+  private stepBuoyCollisions(): void {
+    const marks =
+      this.activeObstacleMarks.length > 0
+        ? this.activeObstacleMarks
+        : this.race.phase !== 'idle'
+          ? this.getActiveCourseMarks()
+          : [];
+    if (marks.length === 0) return;
+
+    const fwdX = Math.sin(this.headingRad);
+    const fwdZ = -Math.cos(this.headingRad);
+
+    const resolvePostContact = (
+      hitKey: string,
+      label: string,
+      px: number,
+      pz: number,
+      contactR: number,
+    ) => {
+      const dx = this.x - px;
+      const dz = this.z - pz;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= contactR * contactR) return;
+
+      const dist = Math.sqrt(distSq);
+      const nx = dist > 0.001 ? dx / dist : 1;
+      const nz = dist > 0.001 ? dz / dist : 0;
+      const overlap = contactR - dist;
+
+      // Gentle physical separation so the yacht deflects around the pylon rather than ghosting through it
+      this.x += nx * overlap * 0.72;
+      this.z += nz * overlap * 0.72;
+
+      const prevHit = this.markHits.get(hitKey);
+      if (!prevHit || this.timeSec - prevHit.timeSec > 0.65) {
+        const hitStrength = clamp(this.speedMs / 9.5, 0.35, 1.0);
+        this.markHits.set(hitKey, {
+          dirX: -nx,
+          dirZ: -nz,
+          strength: hitStrength,
+          timeSec: this.timeSec,
+        });
+        // Soft weighted-pylon brush: realistic speed scrub, axle bump, and glancing yaw deflection
+        this.speedMs *= 0.8;
+        this.suspensionVelY -= 0.24 * hitStrength;
+        const glanceCross = fwdX * nz - fwdZ * nx;
+        this.yawRateRadS += clamp(glanceCross * 0.55 * hitStrength, -0.45, 0.45);
+        this.callbacks.onBuoyHit?.(label);
+      }
+    };
+
+    for (let i = 0; i < marks.length; i++) {
+      const m = marks[i];
+      if (m.kind === 'start') {
+        resolvePostContact(`${m.id}_L`, m.label, m.x - 12, m.z, 1.55);
+        resolvePostContact(`${m.id}_R`, m.label, m.x + 12, m.z, 1.55);
+      } else {
+        resolvePostContact(m.id, m.label, m.x, m.z, 1.55);
+      }
+    }
+  }
+
   private stepRaceProgress(dt: number): void {
     this.ghostRecordTimer += dt;
     if (this.ghostRecordTimer >= 0.12) {
@@ -1387,8 +1629,7 @@ export class LandYachtSimulation {
     const targetMark = marks[this.race.nextMarkIndex];
     if (!targetMark) return;
 
-    const dist = Math.hypot(this.x - targetMark.x, this.z - targetMark.z);
-    if (dist <= targetMark.radiusM + 5.0) {
+    if (this.roundingTracker.update(marks, this.race.nextMarkIndex, this.x, this.z)) {
       const nextIdx = (this.race.nextMarkIndex + 1) % marks.length;
       const crossedStartFinish = this.race.nextMarkIndex === 0;
 
