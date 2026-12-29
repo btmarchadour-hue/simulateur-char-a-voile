@@ -34,6 +34,19 @@ import {
 } from './stageTypes';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'btmarchadour@gmail.com';
+export const BOOTSTRAPPED_ADMIN_ENTRIES = [
+  { email: 'btmarchadour@gmail.com', label: 'Administrateur principal' },
+  { email: 'charavoileduboutdumonde@gmail.com', label: 'Jérôme · CVBM' },
+] as const;
+
+export const BOOTSTRAPPED_ADMIN_EMAILS: readonly string[] = BOOTSTRAPPED_ADMIN_ENTRIES.map(
+  (entry) => entry.email,
+);
+
+export function isBootstrappedAdminEmail(rawEmail: string): boolean {
+  const normalized = normalizeEmailKey(rawEmail);
+  return BOOTSTRAPPED_ADMIN_EMAILS.includes(normalized);
+}
 
 export interface ClubInstructorRecord {
   email: string;
@@ -148,7 +161,7 @@ export async function checkCurrentUserInstructorAccess(): Promise<{
   if (!user || !email) {
     return { isInstructor: false, isBootstrappedAdmin: false, email: '' };
   }
-  if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+  if (isBootstrappedAdminEmail(email)) {
     return { isInstructor: true, isBootstrappedAdmin: true, email };
   }
   try {
@@ -227,7 +240,7 @@ export async function addClubInstructor(params: {
  */
 export async function removeClubInstructor(rawEmail: string): Promise<void> {
   const email = normalizeEmailKey(rawEmail);
-  if (!email || email === BOOTSTRAPPED_ADMIN_EMAIL) return;
+  if (!email || isBootstrappedAdminEmail(email)) return;
   const path = `instructors/${email}`;
   try {
     await deleteDoc(doc(db, 'instructors', email));
@@ -244,7 +257,7 @@ export async function listInstructorCloudStages(): Promise<CloudStageSummary[]> 
   if (!user) return [];
   const path = 'school_stages';
   const email = user.email ? normalizeEmailKey(user.email) : '';
-  const isRoot = email === BOOTSTRAPPED_ADMIN_EMAIL;
+  const isRoot = isBootstrappedAdminEmail(email);
   try {
     const q = isRoot
       ? query(collection(db, 'school_stages'), limit(40))

@@ -47,7 +47,8 @@ import {
 } from '../sim/schoolCurriculum';
 import { buildStageShareUrl, type StageClientState } from '../sim/stageClient';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
+  BOOTSTRAPPED_ADMIN_ENTRIES,
+  isBootstrappedAdminEmail,
   lookupCloudStage,
   type CloudStageSummary,
   type ClubInstructorRecord,
@@ -1336,7 +1337,10 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Moniteurs ({instructorsList.length + 1})
+            Moniteurs (
+            {instructorsList.filter((inst) => !isBootstrappedAdminEmail(inst.email)).length +
+              BOOTSTRAPPED_ADMIN_ENTRIES.length}
+            )
           </button>
         </div>
 
@@ -1575,43 +1579,50 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
             </form>
 
             <div className="divide-y divide-slate-200 border border-slate-200 rounded-2xl bg-white overflow-hidden">
-              <div className="px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/70">
-                <div>
-                  <div className="text-xs font-bold text-slate-950">Administrateur principal</div>
-                  <div className="text-[11px] font-mono-tabular text-slate-600">
-                    {BOOTSTRAPPED_ADMIN_EMAIL}
+              {BOOTSTRAPPED_ADMIN_ENTRIES.map((admin) => (
+                <div
+                  key={admin.email}
+                  className="px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/70"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-950 truncate">{admin.label}</div>
+                    <div className="text-[11px] font-mono-tabular text-slate-600 truncate">
+                      {admin.email}
+                    </div>
                   </div>
+                  <span className="text-[11px] font-bold text-emerald-700 shrink-0">Permanent</span>
                 </div>
-                <span className="text-[11px] font-bold text-emerald-700">Permanent</span>
-              </div>
+              ))}
 
               {loadingInstructors ? (
                 <div className="px-4 py-4 text-xs text-slate-500">Chargement…</div>
               ) : (
-                instructorsList.map((inst) => (
-                  <div
-                    key={inst.email}
-                    className="px-4 py-3 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-950 truncate">
-                        {inst.displayName}
-                      </div>
-                      <div className="text-[11px] font-mono-tabular text-slate-500 truncate">
-                        {inst.email}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void onRemoveInstructor(inst.email)}
-                      title={`Retirer l’accès de ${inst.email}`}
-                      className="min-h-[34px] px-2.5 rounded-lg hover:bg-rose-50 text-slate-500 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                instructorsList
+                  .filter((inst) => !isBootstrappedAdminEmail(inst.email))
+                  .map((inst) => (
+                    <div
+                      key={inst.email}
+                      className="px-4 py-3 flex items-center justify-between gap-3"
                     >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      Retirer
-                    </button>
-                  </div>
-                ))
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-950 truncate">
+                          {inst.displayName}
+                        </div>
+                        <div className="text-[11px] font-mono-tabular text-slate-500 truncate">
+                          {inst.email}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void onRemoveInstructor(inst.email)}
+                        title={`Retirer l’accès de ${inst.email}`}
+                        className="min-h-[34px] px-2.5 rounded-lg hover:bg-rose-50 text-slate-500 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Retirer
+                      </button>
+                    </div>
+                  ))
               )}
             </div>
           </div>

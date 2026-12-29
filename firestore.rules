@@ -40,7 +40,10 @@ service cloud.firestore {
     function isBootstrappedAdmin() {
       return isVerifiedUser() &&
         request.auth.token.email is string &&
-        request.auth.token.email.lower() == 'btmarchadour@gmail.com';
+        request.auth.token.email.lower() in [
+          'btmarchadour@gmail.com',
+          'charavoileduboutdumonde@gmail.com'
+        ];
     }
 
     function isInstructor() {
@@ -415,7 +418,7 @@ service cloud.firestore {
 
       allow delete: if isInstructor() &&
         isValidEmailKey(emailKey) &&
-        emailKey != 'btmarchadour@gmail.com';
+        !(emailKey in ['btmarchadour@gmail.com', 'charavoileduboutdumonde@gmail.com']);
     }
 
     match /school_stages/{stageCode} {

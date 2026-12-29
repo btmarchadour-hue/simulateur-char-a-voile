@@ -4,7 +4,7 @@ import {
   DEFAULT_STANDARD_STAGE_MODULES,
   sanitizeSelectedModules,
   type SchoolModuleId,
-} from './schoolCurriculum';
+} from './schoolCurriculum.ts';
 
 export type StageStudentActivity = SchoolModuleId | 'intro' | 'quiz';
 
