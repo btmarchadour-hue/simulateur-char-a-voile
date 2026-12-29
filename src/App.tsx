@@ -2016,14 +2016,15 @@ export function App(): React.ReactElement {
           } else if (activity === 'clean_start') {
             const cStage = noviceCleanStartStageRef.current;
             if (cStage === 'release_and_bear_away') {
-              const overSheeted = s.speedMs < 1.3 && s.input.sheetTrim > 0.45;
+              const overSheeted =
+                s.speedMs < 1.5 && Math.abs(s.lastTrueWindRelDeg) <= 45 && s.input.sheetTrim > 0.46;
               if (overSheeted !== noviceCleanStartStallWarnRef.current) {
                 noviceCleanStartStallWarnRef.current = overSheeted;
                 setNoviceCleanStartStallWarn(overSheeted);
               }
               if (
                 Math.abs(s.lastTrueWindRelDeg) >= 50 &&
-                speedKmh >= 6.5 &&
+                speedKmh >= 5.5 &&
                 s.input.sheetTrim <= 0.48
               ) {
                 noviceCleanStartStallWarnRef.current = false;

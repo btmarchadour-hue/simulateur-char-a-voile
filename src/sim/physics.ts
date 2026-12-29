@@ -672,11 +672,17 @@ export class LandYachtSimulation {
     if (this.speedMs < 4.0) {
       this.speedMs = 4.6;
     }
-    if (this.lastTrueWindRelDeg < 40) {
+    if (this.lastTrueWindRelDeg < 45) {
       const fromRad = this.currentWindFromDeg * DEG_TO_RAD;
-      // Turn nose ~65° off the wind toward the beach (+X) if near the sea
-      const preferStarboard = this.x < -20 ? 1 : -1;
-      this.headingRad = normalizeAngleRad(fromRad + preferStarboard * 65 * DEG_TO_RAD);
+      const candRight = normalizeAngleRad(fromRad + 70 * DEG_TO_RAD);
+      const candLeft = normalizeAngleRad(fromRad - 70 * DEG_TO_RAD);
+      // Prefer heading away from the sea edge if close to water, otherwise along the beach (-Z / North)
+      const seaWeight = this.x < -12 ? 2.4 : 0.7;
+      const score = (h: number) => Math.cos(h) * 1.2 + Math.sin(h) * seaWeight;
+      this.headingRad = score(candRight) >= score(candLeft) ? candRight : candLeft;
+      if (this.input.sheetTrim > 0.44) {
+        this.input.sheetTrim = 0.32;
+      }
     }
   }
 
@@ -1198,10 +1204,26 @@ export class LandYachtSimulation {
       this.noviceUpwindBrakeAssist && Math.abs(this.steerRad) > 0.34 ? 1.32 : 1.0;
     const steerScrubN = (tireDriftScrubN + frontPlowN) * sharpCarveBoost;
 
+    // Detect pilot foot-push departure from a stop (or head-to-wind dead zone) when steering off the wind.
+    // Inside the dead zone (<= 24°), turning either direction bears away; otherwise steer must move away from wind.
+    const steeringAwayFromWind = twRelDeg <= 24 || this.input.steer * twRight < -0.02;
+    const wantsStartLaunch =
+      !this.brakingToWind &&
+      !this.capsized &&
+      !isStandingCountdown &&
+      surfaceInfo.surface !== 'mer' &&
+      this.speedMs < 2.25 &&
+      Math.abs(this.input.steer) > 0.15 &&
+      steeringAwayFromWind;
+    // Authentic land-yacht feedback: if the sail is pulled tight (> 46%) while stopped in the dead zone,
+    // the stalled sail acts as an air brake and refuses to launch cleanly until you ease the sheet!
+    const sailBlockedAtStop = twRelDeg <= 44 && effectiveSheet > 0.46;
+    const isLaunchFootPush = wantsStartLaunch && !sailBlockedAtStop;
+
     // Brisk upwind stop assist ("arrêt face au vent") ONLY in Version Découverte;
-    // all other modes (PC / Mobile / Régate) remain strictly realistic.
+    // suppressed while actively launching off the wind so it never blocks a head-to-wind departure.
     let upwindStopDragN = 0;
-    if (this.noviceUpwindBrakeAssist) {
+    if (this.noviceUpwindBrakeAssist && !isLaunchFootPush) {
       const headwindAlign = clamp(1 - twRelDeg / 48, 0, 1);
       const sheetReleaseFactor = luffing ? 1 : clamp(1 - effectiveSheet / 0.30, 0, 1);
       upwindStopDragN =
@@ -1219,15 +1241,10 @@ export class LandYachtSimulation {
         rollingDragN + hullAeroDragN + waterDragN + steerScrubN + upwindStopDragN + brakeDragN;
       let netForceN = driveForceN;
 
-      // Gentle pilot foot-push when starting from very low speed and steering off the wind
-      if (
-        !this.brakingToWind &&
-        surfaceInfo.surface !== 'mer' &&
-        this.speedMs < 1.8 &&
-        Math.abs(this.input.steer) > 0.15 &&
-        this.lastTrueWindRelDeg > 25
-      ) {
-        netForceN += 115;
+      // Pilot foot-push when starting from a stop (including head-to-wind with an open sail)
+      if (isLaunchFootPush) {
+        const pushTaper = clamp(1 - this.speedMs / 2.35, 0.28, 1.0);
+        netForceN += 210 * pushTaper;
       }
 
       if (this.speedMs > 0.04) {
@@ -1285,8 +1302,12 @@ export class LandYachtSimulation {
       const frontDemand = Math.abs(this.steerRad) * Math.max(0, this.speedMs - 6.0) * 0.105;
       const understeerMul = 1 / (1 + Math.max(0, frontDemand - grip * 0.52) * 0.78);
 
-      // True rolling-wheel kinematics ONLY (no fake stationary tank-pivot when stopped near a buoy!)
-      const effectiveTurnSpeed = this.speedMs < 0.25 ? 0 : this.speedMs;
+      // True rolling-wheel kinematics (with foot-push swing only during an active open-sail launch from stop)
+      const effectiveTurnSpeed = isLaunchFootPush
+        ? Math.max(this.speedMs, 1.35)
+        : this.speedMs < 0.25
+          ? 0
+          : this.speedMs;
       const rawYawRate =
         (effectiveTurnSpeed / wheelbaseM) *
         Math.tan(this.steerRad) *

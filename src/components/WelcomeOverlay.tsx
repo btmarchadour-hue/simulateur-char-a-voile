@@ -264,7 +264,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
               paddingRight: isLandscapeDock ? '0.75rem' : 'max(1rem, env(safe-area-inset-right))',
             }}
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <ClubLogo variant="mark" size={isLandscapeDock ? 26 : 30} />
               <div className="min-w-0">
                 <div className="font-display text-sm font-bold text-white leading-tight truncate">
@@ -280,8 +280,8 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 type="button"
                 onClick={() => onChangeUiMode('novice')}
                 className={`${
-                  isLandscapeDock ? 'min-h-[36px] px-2' : 'min-h-[40px] px-2.5'
-                } rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer`}
+                  isLandscapeDock ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-3'
+                } rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 whitespace-nowrap active:scale-[0.97] transition-transform cursor-pointer`}
                 aria-label="Ouvrir le mode École et Pédagogie"
               >
                 École
@@ -290,11 +290,11 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                 type="button"
                 onClick={() => onChangeUiMode('pc')}
                 className={`${
-                  isLandscapeDock ? 'min-h-[36px] px-2' : 'min-h-[40px] px-2.5'
-                } rounded-xl bg-[#0b1322]/90 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer`}
+                  isLandscapeDock ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-3'
+                } rounded-xl bg-[#0b1322]/90 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap active:scale-[0.97] transition-transform cursor-pointer`}
                 aria-label="Basculer vers l'interface PC"
               >
-                <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                <Monitor className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-hidden="true" />
                 PC
               </button>
             </div>
@@ -329,7 +329,7 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                   : 'max(0.65rem, env(safe-area-inset-top))',
               }}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <ClubLogo variant="mark" size={isShortLandscape ? 28 : 32} />
                 <div className="min-w-0">
                   <h1 className="font-display text-[15px] font-bold text-white leading-tight truncate">
@@ -353,8 +353,8 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                   type="button"
                   onClick={() => onChangeUiMode('novice')}
                   className={`${
-                    isShortLandscape ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-2.5'
-                  } rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-transform cursor-pointer`}
+                    isShortLandscape ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-3'
+                  } rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 text-xs font-bold flex items-center gap-1 whitespace-nowrap active:scale-[0.97] transition-transform cursor-pointer`}
                   aria-label="Ouvrir le mode École et Pédagogie"
                 >
                   École
@@ -363,11 +363,11 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                   type="button"
                   onClick={() => onChangeUiMode('pc')}
                   className={`${
-                    isShortLandscape ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-2.5'
-                  } rounded-xl bg-slate-900 border border-white/12 text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.97] transition-transform cursor-pointer`}
+                    isShortLandscape ? 'min-h-[36px] px-2.5' : 'min-h-[40px] px-3'
+                  } rounded-xl bg-slate-900 border border-white/12 text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap active:scale-[0.97] transition-transform cursor-pointer`}
                   aria-label="Basculer vers l'interface PC"
                 >
-                  <Monitor className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                  <Monitor className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-hidden="true" />
                   PC
                 </button>
               </div>
@@ -624,10 +624,10 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                     <button
                       type="button"
                       onClick={onStartSpeedRun30}
-                      className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-slate-900/90 border border-white/10 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
+                      className="min-h-[64px] px-1.5 py-2.5 rounded-2xl bg-slate-900/90 border border-white/10 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
                     >
                       <Zap className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
-                      <span className="text-xs font-bold text-slate-100 leading-tight">
+                      <span className="text-[11px] sm:text-xs font-bold text-slate-100 leading-tight whitespace-nowrap">
                         Vitesse 30s
                       </span>
                     </button>
@@ -635,10 +635,10 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                     <button
                       type="button"
                       onClick={onOpenLeaderboard}
-                      className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-slate-900/90 border border-white/10 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
+                      className="min-h-[64px] px-1.5 py-2.5 rounded-2xl bg-slate-900/90 border border-white/10 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
                     >
                       <Trophy className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
-                      <span className="text-xs font-bold text-slate-100 leading-tight">
+                      <span className="text-[11px] sm:text-xs font-bold text-slate-100 leading-tight whitespace-nowrap">
                         Classement
                       </span>
                     </button>
@@ -646,10 +646,10 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
                     <button
                       type="button"
                       onClick={onOpenMultiplayerRace}
-                      className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-emerald-500/12 border border-emerald-400/35 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
+                      className="min-h-[64px] px-1.5 py-2.5 rounded-2xl bg-emerald-500/12 border border-emerald-400/35 flex flex-col items-center justify-center gap-1.5 text-center active:scale-[0.97] transition-transform cursor-pointer"
                     >
                       <Users className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
-                      <span className="text-xs font-bold text-emerald-100 leading-tight">
+                      <span className="text-[11px] sm:text-xs font-bold text-emerald-100 leading-tight whitespace-nowrap">
                         Multijoueur
                       </span>
                     </button>

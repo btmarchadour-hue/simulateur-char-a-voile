@@ -3558,8 +3558,11 @@ export class BeachSceneController {
         this.orbitYaw += dt * 0.22;
       }
       const baseDist = this.welcomeOrbit ? 7.6 : this.orbitDist;
-      const dist = baseDist + portraitFactor * 3.2 + (isShortLandscape ? 1.2 : 0);
-      const pitch = this.welcomeOrbit ? 0.26 : this.orbitPitch;
+      const dist =
+        baseDist +
+        portraitFactor * (this.welcomeOrbit ? 7.8 : 3.2) +
+        (isShortLandscape ? 1.4 : 0);
+      const pitch = this.welcomeOrbit ? (portraitFactor > 0.3 ? 0.2 : 0.26) : this.orbitPitch;
       const rHoriz = Math.cos(pitch) * dist;
       const yOff = Math.sin(pitch) * dist;
       // Offset slightly so the yacht sits heroically in the clear right viewport on desktop,
@@ -3567,15 +3570,19 @@ export class BeachSceneController {
       const lookShiftX = !this.welcomeOrbit
         ? 0
         : isShortLandscape
-          ? 1.15
+          ? 1.55
           : isCompactViewport
             ? 0
             : -1.65;
-      // On portrait mobile bottom-sheet, look slightly lower so the yacht sits cleanly in the upper 3D window
-      const lookY = this.welcomeOrbit && portraitFactor > 0.3 ? 1.05 : 1.75;
+      // On portrait mobile bottom-sheet (58dvh), aim below the hull so mast tip (~13% from top)
+      // and wheels (~41% from top) sit completely unobstructed between the top header and the sheet.
+      const lookY =
+        this.welcomeOrbit && portraitFactor > 0.3
+          ? 1.75 - portraitFactor * 3.4
+          : 1.75;
       _camTargetPos.set(
         this.sim.x + Math.sin(this.orbitYaw) * rHoriz,
-        Math.max(1.1, yOff),
+        Math.max(1.2, yOff + (this.welcomeOrbit && portraitFactor > 0.3 ? 0.15 : 0)),
         this.sim.z + Math.cos(this.orbitYaw) * rHoriz,
       );
       _camLookTarget.set(this.sim.x + lookShiftX, lookY, this.sim.z);

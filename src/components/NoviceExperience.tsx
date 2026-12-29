@@ -213,6 +213,8 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   const isCompactScreen = width < 960;
 
   const [introTab, setIntroTab] = useState<SchoolIntroTab>('curriculum');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | SchoolModuleCategory>('all');
+  const [mobileSheetCompact, setMobileSheetCompact] = useState(false);
   const [quizIndex, setQuizIndex] = useState(0);
   const [quizSelectedChoice, setQuizSelectedChoice] = useState<number | null>(null);
   const [quizScore, setQuizScore] = useState(0);
@@ -442,37 +444,797 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   };
 
   // =========================================================================
-  // PHASE 1: FLAGSHIP ÉCOLE & PÉDAGOGIE LANDING (Unobstructed 3D Beach Stage)
+  // PHASE 1: FLAGSHIP ÉCOLE & PÉDAGOGIE LANDING (Clean Coastal Layout, Zero Overlap)
   // =========================================================================
   if (phase === 'intro') {
     const activeQuestion = SCHOOL_QUIZ_QUESTIONS[quizIndex];
     const passportReady = prepStatus.isReadyForBeach;
+    const isMobilePortrait = isCompactScreen && !isShortLandscape;
+    const showCategoryFilter = !isCustomStudentSession && activeModules.length > 5;
+    const visibleCategories: SchoolModuleCategory[] =
+      showCategoryFilter && categoryFilter !== 'all'
+        ? [categoryFilter]
+        : (['fondamentaux', 'manoeuvres', 'securite'] as SchoolModuleCategory[]);
+    const showFinalTestBlock = !showCategoryFilter || categoryFilter === 'all' || categoryFilter === 'securite';
 
+    const categoryShortLabels: Record<'all' | SchoolModuleCategory, string> = {
+      all: 'Tous',
+      fondamentaux: 'Bases',
+      manoeuvres: 'Manœuvres',
+      securite: 'Sécurité',
+    };
+
+    const renderCurriculumAndPassportContent = () =>
+      introTab === 'curriculum' ? (
+        <>
+          {/* Programmed Session Banner & Optional Instructor Welcome Note */}
+          {isCustomStudentSession && stageState.session && (
+            <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200/90 space-y-1">
+              <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-900">
+                <span className="truncate">
+                  {stageState.session.groupName} · {stageState.session.instructorName}
+                </span>
+                <span className="font-mono-tabular text-emerald-700 shrink-0">
+                  {stageState.session.code}
+                </span>
+              </div>
+              {stageState.session.instructorNote && (
+                <p className="text-xs text-emerald-950 leading-relaxed">
+                  « {stageState.session.instructorNote} »
+                </p>
+              )}
+              <div className="text-[11px] text-emerald-800 font-medium">
+                {activeModules.length} atelier{activeModules.length > 1 ? 's' : ''}
+                {activeIncludeQuiz ? ' · Quiz sécurité inclus' : ' · Sans quiz'}
+                {stageState.session.scheduledDate ? ` · ${stageState.session.scheduledDate}` : ''}
+              </div>
+            </div>
+          )}
+
+          {/* Active Class Directive Banner when student is connected to an instructor session */}
+          {activeDirectiveMod && (
+            <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold text-sky-800">
+                  Consigne en direct · {stageState.session?.groupName}
+                </div>
+                <div className="font-display text-sm font-bold text-slate-950 truncate">
+                  {activeDirectiveMod.number}. {activeDirectiveMod.title}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => launchModule(activeDirectiveMod.id)}
+                className="min-h-[40px] px-3.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer"
+              >
+                Lancer
+              </button>
+            </div>
+          )}
+
+          {/* Clean Coastal Heading + Honest Preparation Progress */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-bold truncate" style={{ color: prepStatus.sealHex }}>
+                  {prepStatus.statusLabel}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono-tabular text-slate-600 shrink-0">
+                  {completedModulesCount}/{activeModules.length}
+                </span>
+              </div>
+              <span className="font-mono-tabular font-bold text-slate-800 shrink-0">
+                {prepStatus.overallPercent}%
+              </span>
+            </div>
+
+            <h1 className="font-display text-[21px] sm:text-[24px] font-bold tracking-tight text-slate-950 leading-[1.18] [text-wrap:balance]">
+              {isCustomStudentSession
+                ? `Séance · ${stageState.session?.groupName}`
+                : 'Prépare ta séance de char à voile'}
+            </h1>
+
+            <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-emerald-600 transition-[width] duration-300"
+                style={{ width: `${prepStatus.overallPercent}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Single Dominant Focal Card: Next Recommended Atelier */}
+          <div className="rounded-2xl bg-white border border-slate-200/90 p-3.5 shadow-[0_2px_10px_rgba(15,23,42,0.04)] space-y-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-sky-700">
+                {completedModulesCount === 0
+                  ? `Commencer · Atelier ${nextRecommendedModule.number}`
+                  : `Prochaine étape · Atelier ${nextRecommendedModule.number}`}
+              </span>
+              <span className="font-mono-tabular text-slate-500 shrink-0">
+                {nextRecommendedModule.durationLabel}
+              </span>
+            </div>
+            <div className="space-y-0.5">
+              <div className="font-display text-[16px] font-bold text-slate-950 leading-snug">
+                {nextRecommendedModule.title}
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
+                {nextRecommendedModule.subtitle}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => launchModule(nextRecommendedModule.id)}
+              className="w-full min-h-[46px] px-4 rounded-xl bg-sky-700 hover:bg-sky-800 active:scale-[0.99] text-white font-display font-bold text-sm flex items-center justify-center gap-2 transition-transform cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-white shrink-0" aria-hidden="true" />
+              <span>
+                {completedModulesCount === 0 ? 'Démarrer le parcours' : 'Continuer l’atelier'}
+              </span>
+            </button>
+          </div>
+
+          {/* Clean 4-Way Category Segmented Control (keeps mobile list effortless to scan) */}
+          {showCategoryFilter && (
+            <div
+              role="tablist"
+              aria-label="Filtrer les ateliers par thème"
+              className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-200/75"
+            >
+              {(['all', 'fondamentaux', 'manoeuvres', 'securite'] as const).map((catKey) => {
+                const active = categoryFilter === catKey;
+                return (
+                  <button
+                    key={catKey}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setCategoryFilter(catKey)}
+                    className={`min-h-[36px] px-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
+                      active
+                        ? 'bg-white text-slate-950 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {categoryShortLabels[catKey]}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Spacious Tappable Atelier Rows */}
+          <div className="space-y-4">
+            {visibleCategories.map((cat) => {
+              const mods = activeModules.filter((m) => m.category === cat && !m.isFinalTest);
+              if (mods.length === 0) return null;
+              const catDoneCount = mods.filter((m) => schoolProgress.completedModules[m.id]).length;
+              return (
+                <div key={cat} className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 px-1 text-xs">
+                    <span className="font-display font-bold text-slate-700">
+                      {SCHOOL_CATEGORY_LABELS[cat]}
+                    </span>
+                    <span className="font-mono-tabular text-slate-500">
+                      {catDoneCount}/{mods.length}
+                    </span>
+                  </div>
+
+                  <div className="rounded-2xl bg-white border border-slate-200/85 divide-y divide-slate-100 overflow-hidden">
+                    {mods.map((mod) => {
+                      const done = schoolProgress.completedModules[mod.id];
+                      const isNext = nextRecommendedModule.id === mod.id && !done;
+                      return (
+                        <button
+                          key={mod.id}
+                          type="button"
+                          onClick={() => launchModule(mod.id)}
+                          className="w-full min-h-[62px] px-3.5 py-3 text-left flex items-center gap-3 hover:bg-slate-50 active:bg-slate-100/80 transition-colors cursor-pointer"
+                        >
+                          <span
+                            className={`w-9 h-9 rounded-xl font-mono-tabular text-xs font-bold flex items-center justify-center shrink-0 ${
+                              done
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : isNext
+                                  ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                  : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {done ? (
+                              <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                            ) : (
+                              mod.number
+                            )}
+                          </span>
+
+                          <div className="flex-1 min-w-0">
+                            <div className="font-display text-[14px] font-bold text-slate-950 leading-snug truncate">
+                              {mod.title}
+                            </div>
+                            <p className="text-xs text-slate-500 leading-snug line-clamp-1 mt-0.5">
+                              {mod.subtitle}
+                            </p>
+                          </div>
+
+                          <div className="shrink-0 flex items-center gap-1 text-xs">
+                            {done ? (
+                              <span className="font-bold text-emerald-700 whitespace-nowrap">
+                                Validé
+                              </span>
+                            ) : (
+                              <span className="font-medium text-slate-400 whitespace-nowrap">
+                                {mod.durationLabel}
+                              </span>
+                            )}
+                            <ChevronRight
+                              className="w-4 h-4 text-slate-300 shrink-0"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Highlighted Test Final (3 bouées · 2 tours) */}
+            {showFinalTestBlock &&
+              activeModules
+                .filter((m) => m.isFinalTest)
+                .map((mod) => {
+                  const done = schoolProgress.completedModules[mod.id];
+                  const bestTime = formatSchoolDurationSec(schoolProgress.bestFinalCourseSec);
+                  return (
+                    <div key={mod.id} className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 px-1 text-xs">
+                        <span className="font-display font-bold text-sky-900">
+                          Test final avant la plage
+                        </span>
+                        <span className="font-mono-tabular text-slate-500">
+                          {done && schoolProgress.bestFinalCourseSec
+                            ? `Chrono ${bestTime}`
+                            : '3 bouées · 2 tours'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => launchModule(mod.id)}
+                        className={`w-full min-h-[66px] p-3.5 rounded-2xl border text-left flex items-center gap-3 transition-colors cursor-pointer ${
+                          done
+                            ? 'bg-emerald-50 border-emerald-200 hover:bg-emerald-100/70'
+                            : 'bg-sky-50 border-sky-200 hover:bg-sky-100/70'
+                        }`}
+                      >
+                        <span
+                          className={`w-9 h-9 rounded-xl font-mono-tabular text-xs font-bold flex items-center justify-center shrink-0 ${
+                            done
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-sky-700 text-white'
+                          }`}
+                        >
+                          {done ? (
+                            <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                          ) : (
+                            mod.number
+                          )}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <div className="font-display text-[14px] font-bold text-slate-950 leading-snug truncate">
+                            {mod.title}
+                          </div>
+                          <p className="text-xs text-slate-600 leading-snug line-clamp-1 mt-0.5">
+                            {mod.subtitle}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 text-xs font-bold whitespace-nowrap ${
+                            done ? 'text-emerald-700' : 'text-sky-800'
+                          }`}
+                        >
+                          {done ? 'Réussi' : 'Lancer'}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+          </div>
+
+          {/* Quiet 3-Color Sail Reading Legend */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 pt-1 text-xs text-slate-500">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 shrink-0" aria-hidden="true" />
+              Bleu : border
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 shrink-0" aria-hidden="true" />
+              Vert : optimal
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-orange-600 shrink-0" aria-hidden="true" />
+              Orange : choquer
+            </span>
+          </div>
+        </>
+      ) : (
+        /* ==================== TAB 2 : CARNET, QUIZ SÉCURITÉ & ATTESTATION ==================== */
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
+              <span className="font-bold" style={{ color: prepStatus.sealHex }}>
+                {prepStatus.statusLabel}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-tabular font-semibold text-slate-700">
+                Quiz {schoolProgress.bestQuizScore ?? 0}/{SCHOOL_QUIZ_QUESTIONS.length}
+              </span>
+            </div>
+            <h1 className="font-display text-[21px] sm:text-2xl font-bold tracking-tight text-slate-950 leading-tight [text-wrap:balance]">
+              Carnet de préparation
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">{prepStatus.nextStepHint}</p>
+          </div>
+
+          {/* Honest Readiness Summary */}
+          <div className={`grid gap-2.5 ${activeIncludeQuiz ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            <div
+              className={`p-3 rounded-2xl border space-y-0.5 ${
+                completedModulesCount === activeModules.length
+                  ? 'bg-emerald-50 border-emerald-200'
+                  : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="text-[11px] font-medium text-slate-500">
+                {isCustomStudentSession ? 'Ateliers du programme' : 'Ateliers validés'}
+              </div>
+              <div className="font-mono-tabular text-lg font-bold text-slate-950">
+                {completedModulesCount} / {activeModules.length}
+              </div>
+              {schoolProgress.bestFinalCourseSec && (
+                <div className="text-[11px] font-semibold text-emerald-700">
+                  3 bouées : {formatSchoolDurationSec(schoolProgress.bestFinalCourseSec)}
+                </div>
+              )}
+            </div>
+            {activeIncludeQuiz && (
+              <div
+                className={`p-3 rounded-2xl border space-y-0.5 ${
+                  (schoolProgress.bestQuizScore ?? 0) >= SCHOOL_QUIZ_PASS_SCORE
+                    ? 'bg-emerald-50 border-emerald-200'
+                    : 'bg-white border-slate-200'
+                }`}
+              >
+                <div className="text-[11px] font-medium text-slate-500">
+                  Quiz sécurité (min. {SCHOOL_QUIZ_PASS_SCORE}/{SCHOOL_QUIZ_QUESTIONS.length})
+                </div>
+                <div className="font-mono-tabular text-lg font-bold text-slate-950">
+                  {schoolProgress.bestQuizScore !== null
+                    ? `${schoolProgress.bestQuizScore} / ${SCHOOL_QUIZ_QUESTIONS.length}`
+                    : 'À passer'}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Student & Club Inputs (16px font on mobile prevents iOS Safari auto-zoom) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-600">Prénom de l’élève</span>
+              <input
+                type="text"
+                maxLength={28}
+                value={schoolProgress.studentName}
+                onChange={(e) => onUpdateStudentName(e.target.value)}
+                placeholder="Ex. Camille, Léo…"
+                className="w-full min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 focus:border-sky-700 focus:outline-none text-[16px] sm:text-sm font-semibold text-slate-950 placeholder:text-slate-400"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-600">Nom du club</span>
+              <input
+                type="text"
+                maxLength={52}
+                value={stageState.session?.clubName || schoolProgress.clubName}
+                disabled={Boolean(stageState.session)}
+                onChange={(e) => onUpdateClubName(e.target.value)}
+                className="w-full min-h-[44px] px-3 rounded-xl bg-white disabled:bg-slate-100 border border-slate-300 focus:border-sky-700 focus:outline-none text-[16px] sm:text-xs font-semibold text-slate-900"
+              />
+            </label>
+          </div>
+
+          {/* Direct Attestation PNG Download + Session Shortcut */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadMyDiploma}
+              className="min-h-[44px] px-3 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Attestation PNG
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenStageModal('student')}
+              className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {stageState.session ? `Séance ${stageState.session.code}` : 'Rejoindre séance'}
+            </button>
+          </div>
+
+          {/* Interactive 6-Question Safety Quiz */}
+          {activeIncludeQuiz && !quizFinished && activeQuestion ? (
+            <div className="pt-4 border-t border-slate-200 space-y-3">
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span className="font-semibold text-sky-800">
+                  Quiz sécurité · {quizIndex + 1}/{SCHOOL_QUIZ_QUESTIONS.length}
+                </span>
+                <span className="font-mono-tabular font-semibold text-slate-700">
+                  Score : {quizScore}/{SCHOOL_QUIZ_QUESTIONS.length}
+                </span>
+              </div>
+
+              <h2 className="font-display text-base font-bold text-slate-950 leading-snug">
+                {activeQuestion.question}
+              </h2>
+
+              <div className="space-y-2">
+                {activeQuestion.choices.map((choice, idx) => {
+                  const answered = quizSelectedChoice !== null;
+                  const isSelected = quizSelectedChoice === idx;
+                  const isCorrect = idx === activeQuestion.correctIndex;
+                  let cls = 'bg-white border-slate-300 text-slate-800 hover:border-sky-600';
+                  if (answered && isCorrect) {
+                    cls = 'bg-emerald-50 border-emerald-600 text-emerald-950';
+                  } else if (answered && isSelected && !isCorrect) {
+                    cls = 'bg-rose-50 border-rose-500 text-rose-950';
+                  } else if (answered) {
+                    cls = 'bg-slate-50 border-slate-200 text-slate-400';
+                  }
+                  return (
+                    <button
+                      key={choice}
+                      type="button"
+                      disabled={answered}
+                      onClick={() => handleAnswerQuiz(idx)}
+                      className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left text-xs sm:text-[13px] font-semibold leading-snug flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:cursor-default ${cls}`}
+                    >
+                      <span>{choice}</span>
+                      {answered && isCorrect && (
+                        <Check className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {quizSelectedChoice !== null && (
+                <div className="pt-2 space-y-3">
+                  <p className="text-xs text-slate-700 leading-relaxed bg-slate-100 rounded-xl px-3.5 py-2.5">
+                    {activeQuestion.explanation}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleAdvanceQuiz}
+                    className="w-full min-h-[44px] rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-sm cursor-pointer"
+                  >
+                    {quizIndex + 1 < SCHOOL_QUIZ_QUESTIONS.length
+                      ? 'Question suivante'
+                      : 'Valider le quiz & voir le bilan'}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="pt-4 border-t border-slate-200 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                    <Award className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    {passportReady
+                      ? 'Préparation validée · Prêt pour la plage'
+                      : 'Bilan de préparation'}
+                  </div>
+                  <div className="font-display text-lg font-bold text-slate-950">
+                    {schoolProgress.studentName.trim() || 'Pilote stagiaire'}
+                  </div>
+                </div>
+                {activeIncludeQuiz && (
+                  <div className="text-right font-mono-tabular">
+                    <div className="text-xl font-bold text-sky-800">
+                      {schoolProgress.bestQuizScore ?? quizScore}/{SCHOOL_QUIZ_QUESTIONS.length}
+                    </div>
+                    <div className="text-[11px] text-slate-500">Quiz sécurité</div>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5 border-t border-slate-200 pt-3">
+                {activeModules.map((mod) => {
+                  const ok = schoolProgress.completedModules[mod.id];
+                  return (
+                    <div
+                      key={mod.id}
+                      className="flex items-center justify-between text-xs py-1 gap-2"
+                    >
+                      <span className="text-slate-700 font-medium">
+                        {mod.number}. {mod.competency}
+                      </span>
+                      <span
+                        className={`font-semibold shrink-0 ${
+                          ok ? 'text-emerald-700' : 'text-slate-400'
+                        }`}
+                      >
+                        {ok ? 'Acquis' : 'À faire'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className={`grid gap-2 ${activeIncludeQuiz ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                {activeIncludeQuiz && (
+                  <button
+                    type="button"
+                    onClick={handleRestartQuiz}
+                    className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold hover:bg-slate-100 cursor-pointer"
+                  >
+                    Refaire le quiz
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSharePassport}
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  {passportCopied ? 'Copié !' : 'Partager résumé'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+
+    // -------------------- MOBILE PORTRAIT: Floating Coastal Top Bar + Open 3D Beach Window + Editorial Sheet + Thumb Bottom Nav --------------------
+    if (isMobilePortrait) {
+      return (
+        <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between">
+          {/* Lightweight Scrim Top Overlay — Strictly 2 items, zero collisions, 3D sky & beach stay visible */}
+          <header
+            className="pointer-events-auto shrink-0 bg-gradient-to-b from-slate-950/65 via-slate-950/28 to-transparent px-4 pb-4 flex items-center justify-between gap-3"
+            style={{
+              paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+            }}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ClubLogo variant="mark" size={30} />
+              <span className="font-display text-base font-bold tracking-tight text-white drop-shadow-sm whitespace-nowrap truncate">
+                École CVBM
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleOpenClubMode}
+              className="min-h-[40px] px-3.5 rounded-xl bg-white/95 hover:bg-white text-slate-900 text-xs font-bold shadow-sm border border-slate-900/10 whitespace-nowrap shrink-0 active:scale-[0.98] transition-transform cursor-pointer"
+            >
+              Plage &amp; Club
+            </button>
+          </header>
+
+          {/* Unobstructed 3D Beach & Yacht Showcase Window (touch passes straight through to 3D orbit) */}
+          <div className="flex-1 min-h-0 pointer-events-none" />
+
+          {/* Clean Coastal Bottom Sheet + Anchored 4-Tab Thumb Bar */}
+          <section
+            aria-label="Programme pédagogique char à voile"
+            className={`pointer-events-auto flex flex-col bg-[#f6f8fb] text-slate-900 rounded-t-[28px] border-t border-white shadow-[0_-10px_36px_rgba(15,23,42,0.22)] overflow-hidden transition-[height] duration-200 ${
+              mobileSheetCompact
+                ? 'h-[34dvh] min-h-[236px]'
+                : 'h-[58dvh] min-h-[356px] max-h-[560px]'
+            }`}
+          >
+            {/* Tactile Grab Handle — tap to peek at the full 3D beach or expand sheet */}
+            <button
+              type="button"
+              onClick={() => setMobileSheetCompact((v) => !v)}
+              aria-label={mobileSheetCompact ? 'Agrandir le panneau' : 'Voir le char en 3D'}
+              className="shrink-0 w-full py-2.5 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+            </button>
+
+            {/* Scrollable Editorial Body */}
+            <div
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-4 pt-0.5 pb-5 space-y-4"
+              style={{ WebkitOverflowScrolling: 'touch' }}
+            >
+              {renderCurriculumAndPassportContent()}
+            </div>
+
+            {/* 4-Destination Thumb Navigation Bar (zero crowding, 44px+ hitboxes, < 8% sticky cap) */}
+            <nav
+              aria-label="Navigation École"
+              className="shrink-0 grid grid-cols-4 bg-white border-t border-slate-200/90"
+              style={{
+                paddingBottom: 'max(0.35rem, env(safe-area-inset-bottom))',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setIntroTab('curriculum');
+                  setMobileSheetCompact(false);
+                }}
+                className={`relative min-h-[54px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  introTab === 'curriculum' ? 'text-sky-700' : 'text-slate-500'
+                }`}
+              >
+                {introTab === 'curriculum' && (
+                  <span
+                    className="absolute top-0 left-1/2 -translate-x-1/2 w-7 h-0.5 rounded-full bg-sky-700"
+                    aria-hidden="true"
+                  />
+                )}
+                <Compass className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap">Parcours</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIntroTab('passport');
+                  setMobileSheetCompact(false);
+                }}
+                className={`relative min-h-[54px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  introTab === 'passport' ? 'text-sky-700' : 'text-slate-500'
+                }`}
+              >
+                {introTab === 'passport' && (
+                  <span
+                    className="absolute top-0 left-1/2 -translate-x-1/2 w-7 h-0.5 rounded-full bg-sky-700"
+                    aria-hidden="true"
+                  />
+                )}
+                <Award className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap">Carnet</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenStageModal('student')}
+                className={`relative min-h-[54px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  stageState.session ? 'text-emerald-700' : 'text-slate-500'
+                }`}
+              >
+                <QrCode className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap">
+                  {stageState.session ? stageState.session.code : 'Séance'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenStageModal('admin')}
+                className="relative min-h-[54px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-slate-500 hover:text-sky-800 transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap">Moniteur</span>
+              </button>
+            </nav>
+          </section>
+        </div>
+      );
+    }
+
+    // -------------------- MOBILE LANDSCAPE: 3D Yacht on Left + Full-Height Right Editorial Dock --------------------
+    if (isShortLandscape) {
+      return (
+        <div className="fixed inset-0 z-30 pointer-events-none flex flex-row justify-between items-stretch">
+          {/* Minimal Floating Top-Left Brand + Club Switch over the Unobstructed Left 3D Stage */}
+          <div
+            className="pointer-events-auto self-start flex items-center gap-2 bg-slate-950/55 backdrop-blur-sm rounded-2xl px-3 py-1.5 border border-white/15"
+            style={{
+              marginTop: 'max(0.5rem, env(safe-area-inset-top))',
+              marginLeft: 'max(0.65rem, env(safe-area-inset-left))',
+            }}
+          >
+            <ClubLogo variant="mark" size={24} />
+            <span className="font-display text-xs font-bold text-white whitespace-nowrap">
+              École CVBM
+            </span>
+            <button
+              type="button"
+              onClick={handleOpenClubMode}
+              className="ml-1 min-h-[32px] px-2.5 rounded-lg bg-white text-slate-900 text-[11px] font-bold whitespace-nowrap cursor-pointer"
+            >
+              Club
+            </button>
+          </div>
+
+          {/* Right Editorial Dock */}
+          <section
+            aria-label="Programme pédagogique char à voile"
+            className="pointer-events-auto w-[min(420px,56vw)] h-full flex flex-col bg-[#f6f8fb] text-slate-900 border-l border-slate-900/12 shadow-2xl overflow-hidden"
+            style={{
+              paddingRight: 'env(safe-area-inset-right)',
+            }}
+          >
+            <nav
+              aria-label="Navigation École"
+              className="shrink-0 grid grid-cols-4 bg-white border-b border-slate-200 px-1.5"
+              style={{
+                paddingTop: 'max(0.35rem, env(safe-area-inset-top))',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setIntroTab('curriculum')}
+                className={`min-h-[40px] text-xs font-bold border-b-2 whitespace-nowrap cursor-pointer ${
+                  introTab === 'curriculum'
+                    ? 'border-sky-700 text-sky-800'
+                    : 'border-transparent text-slate-500'
+                }`}
+              >
+                Parcours
+              </button>
+              <button
+                type="button"
+                onClick={() => setIntroTab('passport')}
+                className={`min-h-[40px] text-xs font-bold border-b-2 whitespace-nowrap cursor-pointer ${
+                  introTab === 'passport'
+                    ? 'border-sky-700 text-sky-800'
+                    : 'border-transparent text-slate-500'
+                }`}
+              >
+                Carnet
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenStageModal('student')}
+                className={`min-h-[40px] text-xs font-bold border-b-2 border-transparent whitespace-nowrap cursor-pointer ${
+                  stageState.session ? 'text-emerald-700' : 'text-slate-500'
+                }`}
+              >
+                {stageState.session ? stageState.session.code : 'Séance'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenStageModal('admin')}
+                className="min-h-[40px] text-xs font-bold border-b-2 border-transparent text-slate-500 hover:text-sky-800 whitespace-nowrap cursor-pointer"
+              >
+                Moniteur
+              </button>
+            </nav>
+
+            <div
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 space-y-4"
+              style={{ WebkitOverflowScrolling: 'touch' }}
+            >
+              {renderCurriculumAndPassportContent()}
+            </div>
+          </section>
+        </div>
+      );
+    }
+
+    // -------------------- DESKTOP: Crisp 3-Zone Editorial Top Bar + Left Sheet over Live 3D Beach --------------------
     return (
       <div className="fixed inset-0 z-30 pointer-events-none flex flex-col">
-        {/* Strict 3-Zone Editorial Top Bar (Single row, crisp daylight coastal style) */}
-        <header
-          className="pointer-events-auto shrink-0 bg-[#f8fafc]/96 border-b border-slate-900/10 text-slate-900 flex items-center justify-between gap-3 sm:gap-6 px-3.5 sm:px-6"
-          style={{
-            paddingTop: isShortLandscape
-              ? 'max(0.45rem, env(safe-area-inset-top))'
-              : 'max(0.65rem, env(safe-area-inset-top))',
-            paddingBottom: isShortLandscape ? '0.45rem' : '0.65rem',
-          }}
-        >
+        <header className="pointer-events-auto shrink-0 bg-[#f8fafc]/96 border-b border-slate-900/10 text-slate-900 flex items-center justify-between gap-8 px-6 py-3">
           {/* Zone 1: Single-line Brand Wordmark */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <ClubLogo variant="mark" size={isShortLandscape ? 26 : 30} />
-            <span className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap">
+            <ClubLogo variant="mark" size={30} />
+            <span className="font-display text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap">
               École CVBM
             </span>
           </div>
 
-          {/* Zone 2: Clean Single-Line Navigation Links */}
-          <nav
-            aria-label="Navigation École"
-            className="flex items-center gap-3.5 sm:gap-5 text-xs sm:text-sm font-semibold overflow-x-auto no-scrollbar"
-          >
+          {/* Zone 2: 4 Clean Single-Line Navigation Links */}
+          <nav aria-label="Navigation École" className="flex items-center gap-6 text-sm font-semibold">
             <button
               type="button"
               onClick={() => setIntroTab('curriculum')}
@@ -517,582 +1279,48 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             </button>
           </nav>
 
-          {/* Zone 3: 1 Single Action (Switch cleanly to Club / Free Sailing & Multiplayer) */}
+          {/* Zone 3: 1 Primary Action */}
           <div className="shrink-0">
             <button
               type="button"
               onClick={handleOpenClubMode}
-              className="min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
             >
               Plage &amp; Club
             </button>
           </div>
         </header>
 
-        {/* Main Stage Composition: Left Editorial Sheet on Desktop, Bottom Sheet on Mobile Portrait, Right Dock on Phone Landscape — 3D Beach & Yacht remain clearly visible! */}
-        <div
-          className={`flex-1 min-h-0 flex ${
-            isShortLandscape
-              ? 'flex-row justify-end items-stretch p-2.5'
-              : isCompactScreen
-                ? 'flex-col justify-end'
-                : 'flex-row justify-start items-center px-6 py-5'
-          }`}
-        >
+        <div className="flex-1 min-h-0 flex flex-row justify-start items-center px-6 py-5">
           <section
             aria-label="Programme pédagogique char à voile"
-            className={`pointer-events-auto flex flex-col bg-[#f8fafc]/96 text-slate-900 border border-slate-900/12 shadow-2xl overflow-hidden ${
-              isShortLandscape
-                ? 'w-[min(410px,54vw)] h-full rounded-2xl'
-                : isCompactScreen
-                  ? 'w-full h-[64dvh] max-h-[540px] rounded-t-3xl border-b-0'
-                  : 'w-[456px] max-h-full rounded-2xl'
-            }`}
-            style={{
-              paddingBottom: isCompactScreen
-                ? 'max(0.75rem, env(safe-area-inset-bottom))'
-                : undefined,
-            }}
+            className="pointer-events-auto w-[460px] max-h-full flex flex-col bg-[#f6f8fb]/97 text-slate-900 border border-slate-900/12 rounded-2xl shadow-2xl overflow-hidden"
           >
-            {/* Mobile Sheet Handle */}
-            {isCompactScreen && !isShortLandscape && (
-              <div className="shrink-0 pt-2.5 pb-1 flex justify-center">
-                <div className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
-              </div>
-            )}
-
-            {/* Scrollable Body */}
             <div
-              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 sm:py-5 space-y-5"
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-5 space-y-5"
               style={{ WebkitOverflowScrolling: 'touch' }}
             >
-              {introTab === 'curriculum' ? (
-                <>
-                  {/* Programmed Session Banner & Optional Instructor Welcome Note */}
-                  {isCustomStudentSession && stageState.session && (
-                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-900">
-                        <span>
-                          Programme · {stageState.session.groupName} ({stageState.session.instructorName})
-                        </span>
-                        <span className="font-mono-tabular text-emerald-700">
-                          Code {stageState.session.code}
-                        </span>
-                      </div>
-                      {stageState.session.instructorNote && (
-                        <p className="text-xs text-emerald-950 leading-relaxed">
-                          « {stageState.session.instructorNote} »
-                        </p>
-                      )}
-                      <div className="text-[11px] text-emerald-800 font-medium">
-                        {activeModules.length} atelier{activeModules.length > 1 ? 's' : ''} sélectionné
-                        {activeModules.length > 1 ? 's' : ''}
-                        {activeIncludeQuiz ? ' + Quiz sécurité' : ' · Sans quiz'}
-                        {stageState.session.scheduledDate
-                          ? ` · Plage le ${stageState.session.scheduledDate}`
-                          : ''}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Active Class Directive Banner when student is connected to an instructor session */}
-                  {activeDirectiveMod && (
-                    <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-sky-800">
-                          Consigne en direct · {stageState.session?.groupName}
-                        </div>
-                        <div className="font-display text-sm font-bold text-slate-950 truncate">
-                          {activeDirectiveMod.number}. {activeDirectiveMod.title}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => launchModule(activeDirectiveMod.id)}
-                        className="min-h-[38px] px-3.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer"
-                      >
-                        Lancer
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Editorial Heading + Honest Preparation Status */}
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-500">
-                      <span className="font-bold" style={{ color: prepStatus.sealHex }}>
-                        {prepStatus.statusLabel}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular text-slate-600">
-                        {prepStatus.overallPercent}%
-                      </span>
-                    </div>
-                    <h1 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-slate-950 leading-[1.15] [text-wrap:balance]">
-                      {isCustomStudentSession
-                        ? `Préparation · ${stageState.session?.groupName}`
-                        : 'Se préparer au char à voile avant d’arriver sur le sable.'}
-                    </h1>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {prepStatus.nextStepHint}
-                    </p>
-                  </div>
-
-                  {/* Clean Slim Progress Track */}
-                  <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-emerald-600 transition-[width] duration-300"
-                      style={{ width: `${prepStatus.overallPercent}%` }}
-                    />
-                  </div>
-
-                  {/* Curriculum List: Custom Session OR Full 13 Ateliers grouped by 3 categories */}
-                  <div className="space-y-4">
-                    {(['fondamentaux', 'manoeuvres', 'securite'] as SchoolModuleCategory[]).map(
-                      (cat) => {
-                        const mods = activeModules.filter(
-                          (m) => m.category === cat && !m.isFinalTest,
-                        );
-                        if (mods.length === 0) return null;
-                        return (
-                          <div key={cat} className="space-y-1">
-                            <div className="flex items-center justify-between gap-2 text-xs pb-1">
-                              <span className="font-display font-bold text-slate-800">
-                                {SCHOOL_CATEGORY_LABELS[cat]}
-                              </span>
-                              <span className="font-mono-tabular text-slate-500">
-                                {mods.filter((m) => schoolProgress.completedModules[m.id]).length}/
-                                {mods.length}
-                              </span>
-                            </div>
-                            <div className="divide-y divide-slate-200 border-t border-b border-slate-200">
-                              {mods.map((mod) => {
-                                const done = schoolProgress.completedModules[mod.id];
-                                const isNext = nextRecommendedModule.id === mod.id && !done;
-                                return (
-                                  <button
-                                    key={mod.id}
-                                    type="button"
-                                    onClick={() => launchModule(mod.id)}
-                                    className="w-full py-2.5 text-left flex items-start justify-between gap-3 group hover:bg-slate-100/80 -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
-                                  >
-                                    <div className="flex items-start gap-3 min-w-0">
-                                      <span
-                                        className={`font-mono-tabular text-xs font-bold mt-0.5 shrink-0 ${
-                                          done
-                                            ? 'text-emerald-700'
-                                            : isNext
-                                              ? 'text-sky-700'
-                                              : 'text-slate-400'
-                                        }`}
-                                      >
-                                        {mod.number}
-                                      </span>
-                                      <div className="min-w-0">
-                                        <div className="font-display text-[15px] font-bold text-slate-950 group-hover:text-sky-800 leading-snug">
-                                          {mod.title}
-                                        </div>
-                                        <p className="text-xs text-slate-600 leading-relaxed mt-0.5">
-                                          {mod.subtitle}
-                                        </p>
-                                      </div>
-                                    </div>
-
-                                    <div className="shrink-0 flex flex-col items-end gap-1 pt-0.5">
-                                      {done ? (
-                                        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 whitespace-nowrap">
-                                          <CheckCircle2
-                                            className="w-4 h-4 shrink-0"
-                                            aria-hidden="true"
-                                          />
-                                          Validé
-                                        </span>
-                                      ) : (
-                                        <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
-                                          {mod.durationLabel}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      },
-                    )}
-
-                    {/* Test Final (3 bouées · 2 tours) Highlighted Block if included */}
-                    {activeModules
-                      .filter((m) => m.isFinalTest)
-                      .map((mod) => {
-                        const done = schoolProgress.completedModules[mod.id];
-                        const bestTime = formatSchoolDurationSec(schoolProgress.bestFinalCourseSec);
-                        return (
-                          <div key={mod.id} className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2 text-xs">
-                              <span className="font-display font-bold text-sky-900">
-                                Test final avant la plage
-                              </span>
-                              {done && schoolProgress.bestFinalCourseSec ? (
-                                <span className="font-mono-tabular font-semibold text-emerald-700">
-                                  Chrono {bestTime}
-                                </span>
-                              ) : (
-                                <span className="text-slate-500">3 bouées · 2 tours</span>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => launchModule(mod.id)}
-                              className={`w-full p-3.5 rounded-xl border text-left flex items-start justify-between gap-3 transition-colors cursor-pointer ${
-                                done
-                                  ? 'bg-emerald-50 border-emerald-300 hover:bg-emerald-100/70'
-                                  : 'bg-sky-50/75 border-sky-300 hover:bg-sky-100/70'
-                              }`}
-                            >
-                              <div className="flex items-start gap-3 min-w-0">
-                                <span
-                                  className={`font-mono-tabular text-xs font-bold mt-0.5 shrink-0 ${
-                                    done ? 'text-emerald-700' : 'text-sky-800'
-                                  }`}
-                                >
-                                  {mod.number}
-                                </span>
-                                <div className="min-w-0">
-                                  <div className="font-display text-[15px] font-bold text-slate-950 leading-snug">
-                                    {mod.title}
-                                  </div>
-                                  <p className="text-xs text-slate-600 leading-relaxed mt-0.5">
-                                    {mod.subtitle}
-                                  </p>
-                                </div>
-                              </div>
-                              <div className="shrink-0 pt-0.5">
-                                {done ? (
-                                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 whitespace-nowrap">
-                                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                                    Réussi
-                                  </span>
-                                ) : (
-                                  <span className="text-xs font-bold text-sky-800 whitespace-nowrap">
-                                    Lancer
-                                  </span>
-                                )}
-                              </div>
-                            </button>
-                          </div>
-                        );
-                      })}
-                  </div>
-
-                  {/* Quiet 3-Arrow Sail Reading Key */}
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-sm bg-sky-600 shrink-0" aria-hidden="true" />
-                      Bleu : border
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 shrink-0" aria-hidden="true" />
-                      Vert : optimal
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-sm bg-orange-600 shrink-0" aria-hidden="true" />
-                      Orange : choquer
-                    </span>
-                  </div>
-                </>
-              ) : (
-                /* ==================== TAB 2 : CARNET, QUIZ SÉCURITÉ & ATTESTATION PRÉPARATION ==================== */
-                <div className="space-y-5">
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
-                      <span className="font-bold" style={{ color: prepStatus.sealHex }}>
-                        {prepStatus.statusLabel}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular font-semibold text-slate-700">
-                        Quiz {schoolProgress.bestQuizScore ?? 0}/{SCHOOL_QUIZ_QUESTIONS.length}
-                      </span>
-                    </div>
-                    <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950 leading-tight [text-wrap:balance]">
-                      Carnet de préparation avant la plage
-                    </h1>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {prepStatus.nextStepHint}
-                    </p>
-                  </div>
-
-                  {/* Honest Readiness Summary (Adapts to Custom Stage Selection) */}
-                  <div className={`grid gap-2.5 pt-1 ${activeIncludeQuiz ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                    <div
-                      className={`p-3 rounded-xl border space-y-0.5 ${
-                        completedModulesCount === activeModules.length
-                          ? 'bg-emerald-50 border-emerald-300'
-                          : 'bg-white border-slate-200'
-                      }`}
-                    >
-                      <div className="text-[11px] font-medium text-slate-500">
-                        {isCustomStudentSession ? 'Ateliers du programme' : 'Ateliers & Test 3 bouées'}
-                      </div>
-                      <div className="font-mono-tabular text-lg font-bold text-slate-950">
-                        {completedModulesCount} / {activeModules.length}
-                      </div>
-                      {schoolProgress.bestFinalCourseSec && (
-                        <div className="text-[11px] font-semibold text-emerald-700">
-                          3 bouées : {formatSchoolDurationSec(schoolProgress.bestFinalCourseSec)}
-                        </div>
-                      )}
-                    </div>
-                    {activeIncludeQuiz && (
-                      <div
-                        className={`p-3 rounded-xl border space-y-0.5 ${
-                          (schoolProgress.bestQuizScore ?? 0) >= SCHOOL_QUIZ_PASS_SCORE
-                            ? 'bg-emerald-50 border-emerald-300'
-                            : 'bg-white border-slate-200'
-                        }`}
-                      >
-                        <div className="text-[11px] font-medium text-slate-500">
-                          Quiz sécurité (min. {SCHOOL_QUIZ_PASS_SCORE}/{SCHOOL_QUIZ_QUESTIONS.length})
-                        </div>
-                        <div className="font-mono-tabular text-lg font-bold text-slate-950">
-                          {schoolProgress.bestQuizScore !== null
-                            ? `${schoolProgress.bestQuizScore} / ${SCHOOL_QUIZ_QUESTIONS.length}`
-                            : 'À passer'}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Student & Club Inputs for Personalized Attestation */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-slate-600">
-                        Prénom de l’élève
-                      </span>
-                      <input
-                        type="text"
-                        maxLength={28}
-                        value={schoolProgress.studentName}
-                        onChange={(e) => onUpdateStudentName(e.target.value)}
-                        placeholder="Ex. Camille, Léo…"
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-white border border-slate-300 focus:border-sky-700 focus:outline-none text-sm font-semibold text-slate-950 placeholder:text-slate-400"
-                      />
-                      <span className="block text-[11px] text-slate-500">
-                        Prénom (ou prénom + initiale) uniquement.
-                      </span>
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-slate-600">Nom du club</span>
-                      <input
-                        type="text"
-                        maxLength={52}
-                        value={stageState.session?.clubName || schoolProgress.clubName}
-                        disabled={Boolean(stageState.session)}
-                        onChange={(e) => onUpdateClubName(e.target.value)}
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-white disabled:bg-slate-100 border border-slate-300 focus:border-sky-700 focus:outline-none text-xs font-semibold text-slate-900"
-                      />
-                    </label>
-                  </div>
-
-                  {/* Direct Attestation PNG Download + Class Sync Shortcut */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={handleDownloadMyDiploma}
-                      className="min-h-[44px] px-3 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      Attestation (PNG)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenStageModal('student')}
-                      className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
-                    >
-                      <QrCode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      {stageState.session ? `Séance ${stageState.session.code}` : 'Rejoindre séance'}
-                    </button>
-                  </div>
-
-                  {/* Interactive 6-Question Quiz (when included in program) */}
-                  {activeIncludeQuiz && !quizFinished && activeQuestion ? (
-                    <div className="pt-4 border-t border-slate-200 space-y-3">
-                      <div className="flex items-center justify-between text-xs text-slate-500">
-                        <span className="font-semibold text-sky-800">
-                          Quiz sécurité · Question {quizIndex + 1}/{SCHOOL_QUIZ_QUESTIONS.length}
-                        </span>
-                        <span className="font-mono-tabular font-semibold text-slate-700">
-                          Score : {quizScore}/{SCHOOL_QUIZ_QUESTIONS.length}
-                        </span>
-                      </div>
-
-                      <h2 className="font-display text-base font-bold text-slate-950 leading-snug">
-                        {activeQuestion.question}
-                      </h2>
-
-                      <div className="space-y-2">
-                        {activeQuestion.choices.map((choice, idx) => {
-                          const answered = quizSelectedChoice !== null;
-                          const isSelected = quizSelectedChoice === idx;
-                          const isCorrect = idx === activeQuestion.correctIndex;
-                          let cls =
-                            'bg-white border-slate-300 text-slate-800 hover:border-sky-600';
-                          if (answered && isCorrect) {
-                            cls = 'bg-emerald-50 border-emerald-600 text-emerald-950';
-                          } else if (answered && isSelected && !isCorrect) {
-                            cls = 'bg-rose-50 border-rose-500 text-rose-950';
-                          } else if (answered) {
-                            cls = 'bg-slate-50 border-slate-200 text-slate-400';
-                          }
-                          return (
-                            <button
-                              key={choice}
-                              type="button"
-                              disabled={answered}
-                              onClick={() => handleAnswerQuiz(idx)}
-                              className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left text-xs sm:text-[13px] font-semibold leading-snug flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:cursor-default ${cls}`}
-                            >
-                              <span>{choice}</span>
-                              {answered && isCorrect && (
-                                <Check
-                                  className="w-4 h-4 text-emerald-700 shrink-0"
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {quizSelectedChoice !== null && (
-                        <div className="pt-2 space-y-3">
-                          <p className="text-xs text-slate-700 leading-relaxed bg-slate-100 rounded-xl px-3.5 py-2.5">
-                            {activeQuestion.explanation}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={handleAdvanceQuiz}
-                            className="w-full min-h-[44px] rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-sm cursor-pointer"
-                          >
-                            {quizIndex + 1 < SCHOOL_QUIZ_QUESTIONS.length
-                              ? 'Question suivante'
-                              : 'Valider le quiz & voir le bilan'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    /* Passport & Diploma Result Summary */
-                    <div className="pt-4 border-t border-slate-200 space-y-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800">
-                            <Award className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            {passportReady
-                              ? 'Préparation validée · Prêt pour la plage'
-                              : 'Bilan de préparation'}
-                          </div>
-                          <div className="font-display text-lg font-bold text-slate-950">
-                            {schoolProgress.studentName.trim() || 'Pilote stagiaire'}
-                          </div>
-                        </div>
-                        {activeIncludeQuiz && (
-                          <div className="text-right font-mono-tabular">
-                            <div className="text-xl font-bold text-sky-800">
-                              {schoolProgress.bestQuizScore ?? quizScore}/
-                              {SCHOOL_QUIZ_QUESTIONS.length}
-                            </div>
-                            <div className="text-[11px] text-slate-500">Quiz sécurité</div>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="space-y-1.5 border-t border-slate-200 pt-3">
-                        {activeModules.map((mod) => {
-                          const ok = schoolProgress.completedModules[mod.id];
-                          return (
-                            <div
-                              key={mod.id}
-                              className="flex items-center justify-between text-xs py-1 gap-2"
-                            >
-                              <span className="text-slate-700 font-medium">
-                                {mod.number}. {mod.competency}
-                              </span>
-                              <span
-                                className={`font-semibold shrink-0 ${
-                                  ok ? 'text-emerald-700' : 'text-slate-400'
-                                }`}
-                              >
-                                {ok ? 'Acquis' : 'À faire'}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      <div className={`grid gap-2 ${activeIncludeQuiz ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                        {activeIncludeQuiz && (
-                          <button
-                            type="button"
-                            onClick={handleRestartQuiz}
-                            className="min-h-[44px] px-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold hover:bg-slate-100 cursor-pointer"
-                          >
-                            Refaire le quiz
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleSharePassport}
-                          className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Share2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          {passportCopied ? 'Copié !' : 'Partager résumé'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+              {renderCurriculumAndPassportContent()}
             </div>
-
-            {/* Single Dominant Primary CTA Footer (only in Curriculum tab) */}
-            {introTab === 'curriculum' && (
-              <div className="shrink-0 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-white flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => launchModule(nextRecommendedModule.id)}
-                  className="flex-1 min-h-[48px] px-5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-sm flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-transform cursor-pointer"
-                >
-                  <Play className="w-4 h-4 fill-white shrink-0" aria-hidden="true" />
-                  <span className="truncate">
-                    {completedModulesCount === 0
-                      ? `Démarrer · ${nextRecommendedModule.number}. ${nextRecommendedModule.title}`
-                      : `Continuer · ${nextRecommendedModule.number}. ${nextRecommendedModule.title}`}
-                  </span>
-                </button>
-              </div>
-            )}
           </section>
 
-          {/* Subtle Floating 3D Stage Caption on Desktop Right Corner (shows Wind-Rose legend live on beach) */}
-          {!isCompactScreen && (
-            <div className="fixed right-6 bottom-5 pointer-events-auto flex items-center gap-2 bg-[#f8fafc]/94 border border-slate-900/12 rounded-xl px-3.5 py-2 text-xs text-slate-700 shadow-sm">
-              <button
-                type="button"
-                onClick={onToggleWindRose}
-                className={`font-semibold flex items-center gap-1.5 cursor-pointer ${
-                  showWindRose ? 'text-emerald-800' : 'text-slate-600 hover:text-slate-950'
-                }`}
-              >
-                <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                Rose des allures 3D : {showWindRose ? 'Active' : 'Masquée'}
-              </button>
-              <span aria-hidden="true" className="text-slate-300">
-                ·
-              </span>
-              <span className="text-slate-500">Glisse sur la plage pour tourner autour du char</span>
-            </div>
-          )}
+          {/* Subtle Floating 3D Stage Caption on Desktop Right Corner */}
+          <div className="fixed right-6 bottom-5 pointer-events-auto flex items-center gap-2 bg-[#f8fafc]/94 border border-slate-900/12 rounded-xl px-3.5 py-2 text-xs text-slate-700 shadow-sm">
+            <button
+              type="button"
+              onClick={onToggleWindRose}
+              className={`font-semibold flex items-center gap-1.5 cursor-pointer ${
+                showWindRose ? 'text-emerald-800' : 'text-slate-600 hover:text-slate-950'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Rose des allures 3D : {showWindRose ? 'Active' : 'Masquée'}
+            </button>
+            <span aria-hidden="true" className="text-slate-300">
+              ·
+            </span>
+            <span className="text-slate-500">Glisse sur la plage pour tourner autour du char</span>
+          </div>
         </div>
       </div>
     );

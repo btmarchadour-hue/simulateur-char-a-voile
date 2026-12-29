@@ -402,8 +402,7 @@ service cloud.firestore {
         (emailKey == request.auth.token.email.lower() || isInstructor());
 
       allow list: if isInstructor() &&
-        existing().email is string &&
-        existing().email.size() <= 128;
+        request.query.limit <= 40;
 
       allow create: if isInstructor() &&
         isValidEmailKey(emailKey) &&
