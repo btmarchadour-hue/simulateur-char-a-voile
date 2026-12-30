@@ -1,11 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BeachMinimap } from './components/BeachMinimap';
-import { GaragePanel } from './components/GaragePanel';
-import { LeaderboardModal } from './components/LeaderboardModal';
 import { MobileHud } from './components/MobileHud';
-import { MultiplayerHud } from './components/MultiplayerHud';
-import { NoviceExperience, type NovicePhase } from './components/NoviceExperience';
+import type { NovicePhase } from './components/NoviceExperience';
 import { PalonnierWidget } from './components/PalonnierWidget';
 import {
   formatChrono,
@@ -15,17 +11,36 @@ import {
   type SpeedRunFinishSummary,
   type SpeedRunLiveState,
 } from './components/RaceChronoOverlay';
-import { RaceLobbyModal } from './components/RaceLobbyModal';
 import { SailProfileWidget } from './components/SailProfileWidget';
-import {
-  SchoolStageModal,
-  type SchoolModalAccessMode,
-} from './components/SchoolStageModal';
+import type { SchoolModalAccessMode } from './components/SchoolStageModal';
 import { SheetRail } from './components/SheetRail';
-import { SpotifyMiniPlayer } from './components/SpotifyMiniPlayer';
-import { SpotsModal } from './components/SpotsModal';
 import { TelemetryHud } from './components/TelemetryHud';
 import { type ActivePanel, TopBar } from './components/TopBar';
+
+const GaragePanel = lazy(() =>
+  import('./components/GaragePanel').then((m) => ({ default: m.GaragePanel })),
+);
+const LeaderboardModal = lazy(() =>
+  import('./components/LeaderboardModal').then((m) => ({ default: m.LeaderboardModal })),
+);
+const MultiplayerHud = lazy(() =>
+  import('./components/MultiplayerHud').then((m) => ({ default: m.MultiplayerHud })),
+);
+const NoviceExperience = lazy(() =>
+  import('./components/NoviceExperience').then((m) => ({ default: m.NoviceExperience })),
+);
+const RaceLobbyModal = lazy(() =>
+  import('./components/RaceLobbyModal').then((m) => ({ default: m.RaceLobbyModal })),
+);
+const SchoolStageModal = lazy(() =>
+  import('./components/SchoolStageModal').then((m) => ({ default: m.SchoolStageModal })),
+);
+const SpotifyMiniPlayer = lazy(() =>
+  import('./components/SpotifyMiniPlayer').then((m) => ({ default: m.SpotifyMiniPlayer })),
+);
+const SpotsModal = lazy(() =>
+  import('./components/SpotsModal').then((m) => ({ default: m.SpotsModal })),
+);
 import {
   type QuickCourseMode,
   type RideStylePreset,
@@ -68,14 +83,9 @@ import {
   sanitizeRoomCode,
   sortRaceStandings,
 } from './sim/multiplayerTypes';
+import { useClubAuth } from './hooks/useClubAuth';
+import { useVoiceClips } from './hooks/useVoiceClips';
 import { LandYachtSimulation, MarkRoundingTracker } from './sim/physics';
-import {
-  deleteVoiceClip,
-  listVoiceClips,
-  saveVoiceClip,
-  type VoiceClipKey,
-  type VoiceClipRecord,
-} from './sim/voiceClips';
 import {
   computeNoviceDemoAutopilot,
   NOVICE_APPARENT_WIND_STAGES,
@@ -98,7 +108,10 @@ import {
   NOVICE_RIGHT_OF_WAY_GOAL,
   NOVICE_RIGHT_OF_WAY_STAGES,
   NOVICE_RIGHT_OF_WAY_START,
+  NOVICE_SMOOTH_GYBE_MARKS,
   NOVICE_SMOOTH_GYBE_STAGES,
+  NOVICE_SMOOTH_GYBE_START,
+  NOVICE_SMOOTH_GYBE_TOTAL,
   NOVICE_START_POSE,
   NOVICE_TWO_WHEELS_STAGES,
   NOVICE_TWO_WHEELS_TARGET_SEC,
@@ -119,6 +132,7 @@ import {
   type NoviceSmoothGybeStageId,
   type NoviceTwoWheelsStageId,
   type NoviceUpwindTackStageId,
+  type SmoothGybeHudState,
   NoviceVoiceOver,
 } from './sim/noviceDemo';
 import {
@@ -166,11 +180,9 @@ import {
   vibrateTwoWheelRecord,
 } from './sim/haptics';
 import {
-  completePendingGoogleRedirect,
   computeChronoMedal,
   computeSpeed30Medal,
   computeTwoWheelMedal,
-  flushPendingClubScores,
   getCourseDisplayName,
   getDailyChallenge,
   type LeaderboardMode,
@@ -178,11 +190,8 @@ import {
   type LocalClubRecords,
   queuePendingClubScore,
   saveLocalClubRecords,
-  signInClubWithGoogle,
-  signOutClub,
   submitClubScore,
   type SubmitClubScoreInput,
-  subscribeClubAuth,
 } from './sim/leaderboard';
 import {
   type IncomingChallenge,
@@ -378,11 +387,6 @@ export function App(): React.ReactElement {
   const [incomingChallenge, setIncomingChallenge] = useState<IncomingChallenge | null>(() =>
     parseChallengeFromUrl(),
   );
-  const [clubUser, setClubUser] = useState<User | null>(null);
-  const clubUserRef = useRef<User | null>(null);
-  const [clubAuthBusy, setClubAuthBusy] = useState<boolean>(false);
-  const [clubAuthError, setClubAuthError] = useState<string | null>(null);
-  const [clubPublishStatus, setClubPublishStatus] = useState<string | null>(null);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [leaderboardOpen, setLeaderboardOpen] = useState<boolean>(false);
   const [leaderboardTab, setLeaderboardTab] = useState<LeaderboardMode>('daily');
@@ -408,7 +412,6 @@ export function App(): React.ReactElement {
   const localClubRecordsRef = useRef<LocalClubRecords>(localClubRecords);
   const [isDailyChallengeRun, setIsDailyChallengeRun] = useState<boolean>(false);
   const isDailyChallengeRunRef = useRef<boolean>(false);
-  const pendingClubSubmitRef = useRef<SubmitClubScoreInput | null>(null);
 
   // Speed Run 30s state & refs
   const [speedRunLive, setSpeedRunLive] = useState<SpeedRunLiveState>({
@@ -530,6 +533,15 @@ export function App(): React.ReactElement {
   const [noviceUpwindDistM, setNoviceUpwindDistM] = useState<number>(80);
   const [noviceSmoothGybeStage, setNoviceSmoothGybeStage] =
     useState<NoviceSmoothGybeStageId>('approach_broad');
+  const [noviceSmoothGybeHud, setNoviceSmoothGybeHud] = useState<SmoothGybeHudState>({
+    completedCount: 0,
+    totalCount: NOVICE_SMOOTH_GYBE_TOTAL,
+    turnSide: 'right',
+    distToBuoyM: 74,
+    sheetOk: true,
+    wrongWayTack: false,
+    buoyLabel: NOVICE_SMOOTH_GYBE_MARKS[0].label,
+  });
   const [noviceApparentWindStage, setNoviceApparentWindStage] =
     useState<NoviceApparentWindStageId>('trim_green');
   const [noviceApparentWindHoldSec, setNoviceApparentWindHoldSec] = useState<number>(0);
@@ -572,7 +584,6 @@ export function App(): React.ReactElement {
   const [loadingInstructors, setLoadingInstructors] = useState<boolean>(false);
   const [cloudStages, setCloudStages] = useState<CloudStageSummary[]>([]);
   const [loadingCloudStages, setLoadingCloudStages] = useState<boolean>(false);
-  const [voiceClips, setVoiceClips] = useState<Record<string, VoiceClipRecord>>({});
   const [activeCloudHostCode, setActiveCloudHostCode] = useState<string | null>(null);
   const [cloudHostSnapshot, setCloudHostSnapshot] = useState<StageSessionSnapshot | null>(null);
   const [activeCloudStudentStage, setActiveCloudStudentStage] = useState<CloudStageSummary | null>(
@@ -622,10 +633,18 @@ export function App(): React.ReactElement {
   });
   const noviceSmoothGybeRef = useRef<{
     stage: NoviceSmoothGybeStageId;
+    completedCount: number;
     passedDownwind: boolean;
+    easedSheet: boolean;
+    wrongWayWarnMs: number;
+    lastHudSyncMs: number;
   }>({
     stage: 'approach_broad',
+    completedCount: 0,
     passedDownwind: false,
+    easedSheet: false,
+    wrongWayWarnMs: 0,
+    lastHudSyncMs: 0,
   });
   const noviceApparentWindRef = useRef<{
     stage: NoviceApparentWindStageId;
@@ -725,36 +744,20 @@ export function App(): React.ReactElement {
     isDailyChallengeRunRef.current = isDailyChallengeRun;
   }, [isDailyChallengeRun]);
 
-  // Subscribe to Firebase Club Auth state & automatically flush any queued scores on login!
-  useEffect(() => {
-    void completePendingGoogleRedirect();
-    const unsub = subscribeClubAuth((user) => {
-      clubUserRef.current = user;
-      setClubUser(user);
-      let resolvedName = pilotNameRef.current;
-      if (user?.displayName && resolvedName === 'Pilote CVBM') {
-        const clean = sanitizePilotName(user.displayName.split(' ')[0] || user.displayName);
-        resolvedName = clean;
-        setPilotName(clean);
-      }
-      if (user && user.emailVerified) {
-        void flushPendingClubScores(resolvedName)
-          .then((res) => {
-            if (res.publishedCount > 0) {
-              const rankPart =
-                res.lastRank !== null && res.lastTotal > 0
-                  ? ` · #${res.lastRank}/${res.lastTotal} au club !`
-                  : ' !';
-              setClubPublishStatus(`Publié automatiquement${rankPart}`);
-            }
-          })
-          .catch(() => {
-            // Non-blocking background flush; scores remain queued for retry
-          });
-      }
-    });
-    return unsub;
-  }, []);
+  const {
+    clubUser,
+    clubUserRef,
+    clubAuthBusy,
+    clubAuthError,
+    clubPublishStatus,
+    setClubPublishStatus,
+    publishScoreToClub,
+    handleSignInGoogle,
+    handleSignOutGoogle,
+  } = useClubAuth({
+    pilotNameRef,
+    onAutoResolvePilotName: setPilotName,
+  });
 
   const ensureAudioReadyOnGesture = useCallback(() => {
     const audio = audioRef.current;
@@ -763,125 +766,6 @@ export function App(): React.ReactElement {
     if (!userManuallyMutedRef.current) {
       audio.setMuted(false);
       setSoundEnabled(true);
-    }
-  }, []);
-
-  const publishScoreToClub = useCallback(async (input: SubmitClubScoreInput) => {
-    pendingClubSubmitRef.current = input;
-    const user = clubUserRef.current;
-    if (!user || !user.emailVerified) {
-      queuePendingClubScore(input);
-      setClubPublishStatus(null);
-      return;
-    }
-    try {
-      setClubPublishStatus('Publication automatique…');
-      const res = await submitClubScore(input);
-      if (res.saved) {
-        pendingClubSubmitRef.current = null;
-        const rankSuffix =
-          res.rank !== null && res.total > 0 ? ` · #${res.rank}/${res.total} au club !` : ' !';
-        setClubPublishStatus(
-          res.improved
-            ? `Publié automatiquement${rankSuffix}`
-            : `Ton record club reste meilleur${rankSuffix}`,
-        );
-      }
-    } catch {
-      setClubPublishStatus('Erreur réseau — réessaie depuis le classement.');
-    }
-  }, []);
-
-  const handleSignInGoogle = useCallback(
-    async (publishPending = false) => {
-      setClubAuthBusy(true);
-      setClubAuthError(null);
-      try {
-        let user: User | null = null;
-        try {
-          user = await signInClubWithGoogle();
-        } catch (err) {
-          const code =
-            typeof err === 'object' && err !== null && 'code' in err
-              ? String((err as { code?: unknown }).code ?? '')
-              : '';
-          const msg = err instanceof Error ? err.message : '';
-          const combined = `${code} ${msg}`;
-
-          if (combined.includes('unauthorized-domain')) {
-            const host = window.location.hostname || 'ce domaine';
-            setClubAuthError(
-              `Domaine « ${host} » non autorisé par Firebase : ajoute-le dans Firebase Console → Authentication → Paramètres → Domaines autorisés.`,
-            );
-          } else if (combined.includes('popup-blocked')) {
-            setClubAuthError(
-              'Pop-up bloquée : autorise les pop-ups ou ouvre l’appli directement dans Safari/Chrome.',
-            );
-          } else if (combined.includes('operation-not-supported-in-this-environment')) {
-            setClubAuthError(
-              'Ouvre le lien dans Safari ou Chrome (hors navigateur intégré WhatsApp/Messenger) pour te connecter avec Google.',
-            );
-          } else if (combined.includes('network-request-failed')) {
-            setClubAuthError('Erreur réseau : vérifie ta connexion internet et réessaie.');
-          } else if (
-            !combined.includes('popup-closed-by-user') &&
-            !combined.includes('cancelled-popup-request')
-          ) {
-            setClubAuthError(
-              `Connexion Google impossible (${code || 'bloquée par le navigateur'}).`,
-            );
-          }
-          return;
-        }
-
-        // Redirect fallback initiated — page is navigating to Google Sign-In
-        if (!user) return;
-
-        clubUserRef.current = user;
-        setClubUser(user);
-        const resolvedName =
-          pilotNameRef.current !== 'Pilote CVBM'
-            ? pilotNameRef.current
-            : sanitizePilotName(user.displayName?.split(' ')[0] || 'Pilote CVBM');
-        if (pilotNameRef.current === 'Pilote CVBM') {
-          setPilotName(resolvedName);
-        }
-
-        try {
-          const flushed = await flushPendingClubScores(resolvedName);
-          if (flushed.publishedCount > 0) {
-            pendingClubSubmitRef.current = null;
-            const rankSuffix =
-              flushed.lastRank !== null && flushed.lastTotal > 0
-                ? ` · #${flushed.lastRank}/${flushed.lastTotal} au club !`
-                : ' !';
-            setClubPublishStatus(`Publié automatiquement${rankSuffix}`);
-          } else if (publishPending && pendingClubSubmitRef.current) {
-            const pending = pendingClubSubmitRef.current;
-            await publishScoreToClub({
-              ...pending,
-              pilotName: resolvedName,
-            });
-          }
-        } catch {
-          setClubPublishStatus('Connecté ! Erreur d’envoi — réessaie au prochain tour.');
-        }
-      } finally {
-        setClubAuthBusy(false);
-      }
-    },
-    [publishScoreToClub],
-  );
-
-  const handleSignOutGoogle = useCallback(async () => {
-    setClubAuthBusy(true);
-    try {
-      await signOutClub();
-      clubUserRef.current = null;
-      setClubUser(null);
-      setClubPublishStatus(null);
-    } finally {
-      setClubAuthBusy(false);
     }
   }, []);
 
@@ -1023,6 +907,12 @@ export function App(): React.ReactElement {
     };
   }, []);
 
+  const modalOpenRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    modalOpenRef.current = leaderboardOpen || raceLobbyOpen || stageModalOpen;
+  }, [leaderboardOpen, raceLobbyOpen, stageModalOpen]);
+
   useEffect(() => {
     showWelcomeRef.current = showWelcome;
   }, [showWelcome]);
@@ -1134,6 +1024,7 @@ export function App(): React.ReactElement {
 
     const sim = new LandYachtSimulation({
       onGatePassed: (lapCompleted, raceFinished, record) => {
+        if (uiModeRef.current === 'novice') return;
         const s = simRef.current;
         if (!s) return;
         const marks = s.getActiveCourseMarks();
@@ -1292,7 +1183,6 @@ export function App(): React.ReactElement {
       },
     });
     sim.assistSheet = false;
-    sim.autoReleaseConfig.enabled = false;
     sim.realismLevel = 0.45;
     sim.steerFeel = 'fin';
     sim.setYachtClass(customization.yachtClassId);
@@ -1357,6 +1247,19 @@ export function App(): React.ReactElement {
             progressScore,
           });
 
+          // Feed active multiplayer rivals to live ISRR-2019 Art. 2.8 Orange Zone referee
+          const myId = mpLocalIdRef.current;
+          const rivals = room.players
+            .filter((p) => p.id !== myId && p.connected !== false)
+            .map((p) => ({
+              id: p.id,
+              name: p.name,
+              x: p.x,
+              z: p.z,
+              speedMs: Math.hypot(p.vx, p.vz),
+            }));
+          simInst.updateOrangeZoneRivals(rivals);
+
           // Refresh live standings HUD gently ~3 Hz without thrashing React
           const nowMs = performance.now();
           if (nowMs - lastStandingsRefreshRef.current > 360) {
@@ -1366,6 +1269,8 @@ export function App(): React.ReactElement {
               setMpRoom({ ...snap, players: snap.players.map((p) => ({ ...p })) });
             }
           }
+        } else if (simInst) {
+          simInst.updateOrangeZoneRivals([]);
         }
 
         // Countdown 3-2-1 audio + Android haptic ticks
@@ -1519,9 +1424,11 @@ export function App(): React.ReactElement {
           }
         }
 
-        // In non-chrono free buoy sailing, advance active buoy highlight automatically + celebrate completed loop!
+        // In non-chrono free buoy sailing (Plage & Club ONLY — never in Découverte/École!),
+        // advance active buoy highlight automatically + celebrate completed loop!
         const mode = courseModeRef.current;
         if (
+          uiModeRef.current !== 'novice' &&
           mode !== 'free' &&
           t.race.phase === 'idle' &&
           !showWelcomeRef.current &&
@@ -1614,7 +1521,12 @@ export function App(): React.ReactElement {
         hide3dReliefs: initialPano.hide3dReliefs,
       });
     }
-    controller.syncCourseMarks(getMarksForCourseMode(courseModeRef.current), activeMarkIdxRef.current);
+    if (uiModeRef.current !== 'novice') {
+      controller.syncCourseMarks(
+        getMarksForCourseMode(courseModeRef.current),
+        activeMarkIdxRef.current,
+      );
+    }
     sceneRef.current = controller;
 
     // Continuous 60 Hz progressive keyboard/button input loop (realistic footbar feel!)
@@ -2091,37 +2003,120 @@ export function App(): React.ReactElement {
             }
           } else if (activity === 'smooth_gybe') {
             const sg = noviceSmoothGybeRef.current;
-            if (sg.stage === 'approach_broad') {
+            if (sg.stage !== 'completed' && sg.stage !== 'capsized') {
+              const activeMarkIdx = sg.completedCount % NOVICE_SMOOTH_GYBE_MARKS.length;
+              const targetMark = NOVICE_SMOOTH_GYBE_MARKS[activeMarkIdx];
+              const turnSide: 'right' | 'left' = activeMarkIdx === 0 ? 'right' : 'left';
+              const distToBuoyM = Math.hypot(s.x - targetMark.x, s.z - targetMark.z);
+              const sheetOk = s.input.sheetTrim <= 0.62;
+              const absHeelDeg = Math.abs(s.heelRad) * (180 / Math.PI);
+              const wrongWayTack = sg.stage === 'gybe_through' && s.lastTrueWindRelDeg < 48;
+
               if (s.capsized) {
                 sg.stage = 'capsized';
                 setNoviceSmoothGybeStage('capsized');
                 noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.capsized.voiceHint);
-              } else if (speedKmh >= 13) {
-                sg.stage = 'gybe_through';
-                setNoviceSmoothGybeStage('gybe_through');
-                noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.gybe_through.voiceHint);
-              }
-            } else if (sg.stage === 'gybe_through') {
-              if (s.capsized) {
-                sg.stage = 'capsized';
-                setNoviceSmoothGybeStage('capsized');
-                noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.capsized.voiceHint);
-              } else {
-                if (Math.abs(s.lastTrueWindRelDeg) >= 132) {
+              } else if (sg.stage === 'approach_broad') {
+                const nearBuoyZone =
+                  distToBuoyM <= 34 ||
+                  (activeMarkIdx === 0 ? s.z <= targetMark.z + 24 : s.z >= targetMark.z - 24);
+                const startedBearingAway = s.lastTrueWindRelDeg >= 115 && distToBuoyM <= 54;
+                if ((speedKmh >= 11 && nearBuoyZone) || startedBearingAway) {
+                  sg.stage = 'gybe_through';
+                  sg.passedDownwind = false;
+                  sg.easedSheet = sheetOk;
+                  setNoviceSmoothGybeStage('gybe_through');
+                  noviceVoiceRef.current?.speak(
+                    turnSide === 'right'
+                      ? 'Bouée proche ! Choque un peu ton écoute et tourne large à droite côté dune pour passer dos au vent.'
+                      : 'Bouée proche ! Choque un peu ton écoute et tourne large à gauche côté dune pour passer dos au vent.',
+                  );
+                }
+              } else if (sg.stage === 'gybe_through') {
+                if (sheetOk) sg.easedSheet = true;
+                if (wrongWayTack && now - sg.wrongWayWarnMs > 7000) {
+                  sg.wrongWayWarnMs = now;
+                  noviceVoiceRef.current?.speak(
+                    turnSide === 'right'
+                      ? 'Attention, tu remontes face au vent ! Tourne à droite vers la dune pour garder le vent dans le dos.'
+                      : 'Attention, tu remontes face au vent ! Tourne à gauche vers la dune pour garder le vent dans le dos.',
+                  );
+                }
+                if (s.lastTrueWindRelDeg >= 142) {
                   sg.passedDownwind = true;
+                  sg.stage = 'stabilize_exit';
+                  setNoviceSmoothGybeStage('stabilize_exit');
+                  noviceVoiceRef.current?.speak(
+                    sg.easedSheet
+                      ? 'Bien ! La bôme est passée, redresse progressivement au travers et reborde en douceur.'
+                      : 'La bôme est passée ! Pense à choquer un peu plus au prochain empannage, puis redresse au travers.',
+                  );
                 }
-                // Completed downwind curve onto opposite (North / Port) board cleanly
-                if (
-                  sg.passedDownwind &&
-                  Math.cos(s.headingRad) > 0.32 &&
-                  speedKmh >= 6.5 &&
-                  Math.abs(s.heelRad) * (180 / Math.PI) < 28
-                ) {
-                  sg.stage = 'completed';
-                  setNoviceSmoothGybeStage('completed');
-                  vibrateFinish(true);
-                  noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.completed.voiceHint);
+              } else if (sg.stage === 'stabilize_exit') {
+                if (sheetOk) sg.easedSheet = true;
+                const onNewBoard =
+                  activeMarkIdx === 0
+                    ? Math.cos(s.headingRad) < -0.35
+                    : Math.cos(s.headingRad) > 0.35;
+                const outOfDownwind = s.lastTrueWindRelDeg <= 130 && s.lastTrueWindRelDeg >= 48;
+                if (onNewBoard && outOfDownwind && speedKmh >= 6.5 && absHeelDeg < 27) {
+                  sg.completedCount += 1;
+                  sg.passedDownwind = false;
+                  sg.easedSheet = false;
+                  if (sg.completedCount >= NOVICE_SMOOTH_GYBE_TOTAL) {
+                    sg.stage = 'completed';
+                    setNoviceSmoothGybeStage('completed');
+                    setNoviceSmoothGybeHud({
+                      completedCount: NOVICE_SMOOTH_GYBE_TOTAL,
+                      totalCount: NOVICE_SMOOTH_GYBE_TOTAL,
+                      turnSide,
+                      distToBuoyM: 0,
+                      sheetOk: true,
+                      wrongWayTack: false,
+                      buoyLabel: targetMark.label,
+                    });
+                    vibrateFinish(true);
+                    audioRef.current?.playFinishFanfare('gold');
+                    noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.completed.voiceHint);
+                  } else {
+                    const nextIdx = sg.completedCount % NOVICE_SMOOTH_GYBE_MARKS.length;
+                    const nextMark = NOVICE_SMOOTH_GYBE_MARKS[nextIdx];
+                    const nextTurnSide: 'right' | 'left' = nextIdx === 0 ? 'right' : 'left';
+                    sg.stage = 'approach_broad';
+                    setNoviceSmoothGybeStage('approach_broad');
+                    sceneRef.current?.syncCourseMarks(NOVICE_SMOOTH_GYBE_MARKS, nextIdx);
+                    audioRef.current?.playGateChime(false);
+                    setNoviceSmoothGybeHud({
+                      completedCount: sg.completedCount,
+                      totalCount: NOVICE_SMOOTH_GYBE_TOTAL,
+                      turnSide: nextTurnSide,
+                      distToBuoyM: Math.round(Math.hypot(s.x - nextMark.x, s.z - nextMark.z)),
+                      sheetOk,
+                      wrongWayTack: false,
+                      buoyLabel: nextMark.label,
+                    });
+                    noviceVoiceRef.current?.speak(
+                      sg.completedCount === 1
+                        ? 'Empannage un sur trois validé ! Cap au sud vers la bouée bleue pour un empannage à gauche.'
+                        : 'Empannage deux sur trois réussi ! Remonte au nord vers la bouée orange pour le troisième et dernier empannage à droite.',
+                    );
+                  }
                 }
+              }
+
+              if (sg.stage !== 'completed' && now - sg.lastHudSyncMs > 90) {
+                sg.lastHudSyncMs = now;
+                const syncIdx = sg.completedCount % NOVICE_SMOOTH_GYBE_MARKS.length;
+                const syncMark = NOVICE_SMOOTH_GYBE_MARKS[syncIdx];
+                setNoviceSmoothGybeHud({
+                  completedCount: sg.completedCount,
+                  totalCount: NOVICE_SMOOTH_GYBE_TOTAL,
+                  turnSide: syncIdx === 0 ? 'right' : 'left',
+                  distToBuoyM: Math.round(Math.hypot(s.x - syncMark.x, s.z - syncMark.z)),
+                  sheetOk,
+                  wrongWayTack,
+                  buoyLabel: syncMark.label,
+                });
               }
             }
           } else if (activity === 'apparent_wind') {
@@ -2312,11 +2307,11 @@ export function App(): React.ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch live real-world wind for all French spots on mount
+  // Fetch live real-world wind for all French spots on mount (backed by server + browser cache)
   const loadLiveWeather = useCallback(
-    async (autoPickBest: boolean) => {
+    async (autoPickBest: boolean, forceRefresh = false) => {
       setLoadingWeather(true);
-      const fresh = await fetchAllSpotsLiveWeather();
+      const fresh = await fetchAllSpotsLiveWeather({ forceRefresh });
       setWeatherMap(fresh);
       setLoadingWeather(false);
 
@@ -2716,54 +2711,7 @@ export function App(): React.ReactElement {
     };
   }, []);
 
-  // Load instructor-recorded voice clips from Firestore (public read) and attach to narrator
-  useEffect(() => {
-    let active = true;
-    void listVoiceClips()
-      .then((clips) => {
-        if (!active) return;
-        setVoiceClips(clips);
-      })
-      .catch(() => {
-        // Silent fallback to built-in French voice synthesis
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    const map: Record<string, string> = {};
-    for (const [key, rec] of Object.entries(voiceClips)) {
-      map[key] = rec.audioDataUrl;
-    }
-    noviceVoiceRef.current?.setCustomClips(map);
-  }, [voiceClips]);
-
-  const handleSaveVoiceClip = useCallback(
-    async (params: {
-      clipKey: VoiceClipKey;
-      audioDataUrl: string;
-      durationSec: number;
-      recordedByName: string;
-    }) => {
-      const saved = await saveVoiceClip(params);
-      setVoiceClips((prev) => ({
-        ...prev,
-        [saved.clipKey]: saved,
-      }));
-    },
-    [],
-  );
-
-  const handleDeleteVoiceClip = useCallback(async (clipKey: VoiceClipKey) => {
-    await deleteVoiceClip(clipKey);
-    setVoiceClips((prev) => {
-      const next = { ...prev };
-      delete next[clipKey];
-      return next;
-    });
-  }, []);
+  const { voiceClips, handleSaveVoiceClip, handleDeleteVoiceClip } = useVoiceClips(noviceVoiceRef);
 
   useEffect(() => {
     novicePhaseRef.current = novicePhase;
@@ -2801,7 +2749,6 @@ export function App(): React.ReactElement {
       sim.assistSheet = false;
       sim.brakingToWind = false;
       sim.manualGustKts = 0;
-      sim.autoReleaseConfig.enabled = true;
       sim.resetPosition(
         NOVICE_START_POSE.x,
         NOVICE_START_POSE.z,
@@ -2814,6 +2761,7 @@ export function App(): React.ReactElement {
     }
     setShowWindField(true);
     setShowSailVectors(true);
+    freeMarkRoundingRef.current.reset();
     sceneRef.current?.syncSpotLandscape('lestrevet');
     sceneRef.current?.syncCourseMarks(NOVICE_COURSE_MARKS, 1);
     sceneRef.current?.syncStopZone(null);
@@ -2935,8 +2883,6 @@ export function App(): React.ReactElement {
         });
       } else if (activity === 'gust_reflex') {
         if (sim) {
-          // Disable automatic release during this safety drill so the student performs the manual sheet release!
-          sim.autoReleaseConfig.enabled = false;
           sim.resetPosition(6, 94, 0, true);
           sim.input.sheetTrim = 0.45;
           sim.speedMs = 4.8;
@@ -2965,7 +2911,6 @@ export function App(): React.ReactElement {
             turbulence: 0.06,
           };
           sim.realismLevel = 0.42;
-          sim.autoReleaseConfig.enabled = false;
           sim.resetPosition(6, 94, 0, true);
           sim.input.sheetTrim = 0.52;
           sim.speedMs = 6.2;
@@ -2984,7 +2929,6 @@ export function App(): React.ReactElement {
         });
       } else if (activity === 'parking_garage') {
         if (sim) {
-          sim.autoReleaseConfig.enabled = true;
           sim.resetPosition(6, 74, 0, true);
           sim.input.sheetTrim = 0.42;
           sim.speedMs = 4.6;
@@ -3009,7 +2953,6 @@ export function App(): React.ReactElement {
         setShowWindField(true);
         setShowSailVectors(true);
         if (sim) {
-          sim.autoReleaseConfig.enabled = true;
           sim.wind = {
             ...sim.wind,
             speedKts: labWindKts,
@@ -3033,7 +2976,6 @@ export function App(): React.ReactElement {
       } else if (activity === 'final_course') {
         setCameraMode('haute');
         if (sim) {
-          sim.autoReleaseConfig.enabled = true;
           sim.wind = {
             ...sim.wind,
             speedKts: NOVICE_WIND_KTS,
@@ -3085,7 +3027,6 @@ export function App(): React.ReactElement {
         );
       } else if (activity === 'clean_start') {
         if (sim) {
-          sim.autoReleaseConfig.enabled = true;
           sim.resetPosition(6, 68, -Math.PI * 0.5, false); // Stopped head-to-wind (West)
           sim.speedMs = 0;
           sim.input.sheetTrim = 0.08;
@@ -3101,7 +3042,6 @@ export function App(): React.ReactElement {
         });
       } else if (activity === 'upwind_tack') {
         if (sim) {
-          sim.autoReleaseConfig.enabled = true;
           sim.resetPosition(
             NOVICE_UPWIND_START_POSE.x,
             NOVICE_UPWIND_START_POSE.z,
@@ -3135,17 +3075,41 @@ export function App(): React.ReactElement {
       } else if (activity === 'smooth_gybe') {
         setCameraMode('haute');
         if (sim) {
-          sim.autoReleaseConfig.enabled = false;
-          sim.resetPosition(-10, -26, Math.PI * 0.72, true); // Broad reach SE
-          sim.input.sheetTrim = 0.48;
-          sim.speedMs = 5.0;
+          sim.wind = {
+            ...sim.wind,
+            speedKts: 15,
+            fromDeg: NOVICE_WIND_FROM_DEG,
+            mode: 'regulier',
+            turbulence: 0.05,
+          };
+          sim.resetPosition(
+            NOVICE_SMOOTH_GYBE_START.x,
+            NOVICE_SMOOTH_GYBE_START.z,
+            NOVICE_SMOOTH_GYBE_START.headingRad,
+            true,
+          );
+          sim.input.sheetTrim = 0.5;
+          sim.speedMs = 5.2;
         }
         noviceSmoothGybeRef.current = {
           stage: 'approach_broad',
+          completedCount: 0,
           passedDownwind: false,
+          easedSheet: false,
+          wrongWayWarnMs: 0,
+          lastHudSyncMs: 0,
         };
         setNoviceSmoothGybeStage('approach_broad');
-        sceneRef.current?.syncCourseMarks([], 0);
+        setNoviceSmoothGybeHud({
+          completedCount: 0,
+          totalCount: NOVICE_SMOOTH_GYBE_TOTAL,
+          turnSide: 'right',
+          distToBuoyM: 74,
+          sheetOk: true,
+          wrongWayTack: false,
+          buoyLabel: NOVICE_SMOOTH_GYBE_MARKS[0].label,
+        });
+        sceneRef.current?.syncCourseMarks(NOVICE_SMOOTH_GYBE_MARKS, 0);
         sceneRef.current?.syncStopZone(null);
         noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.approach_broad.voiceHint, {
           clipKey: 'smooth_gybe',
@@ -3155,7 +3119,6 @@ export function App(): React.ReactElement {
         setShowSailVectors(true);
         setShowWindRose(true);
         if (sim) {
-          sim.autoReleaseConfig.enabled = true;
           sim.wind = {
             ...sim.wind,
             speedKts: 16,
@@ -3182,7 +3145,6 @@ export function App(): React.ReactElement {
       } else if (activity === 'right_of_way') {
         setCameraMode('haute');
         if (sim) {
-          sim.autoReleaseConfig.enabled = true;
           sim.resetPosition(
             NOVICE_RIGHT_OF_WAY_START.x,
             NOVICE_RIGHT_OF_WAY_START.z,
@@ -3217,7 +3179,6 @@ export function App(): React.ReactElement {
       } else if (activity === 'beach_hazards') {
         setCameraMode('haute');
         if (sim) {
-          sim.autoReleaseConfig.enabled = true;
           sim.resetPosition(
             NOVICE_BEACH_HAZARDS_START.x,
             NOVICE_BEACH_HAZARDS_START.z,
@@ -3559,7 +3520,6 @@ export function App(): React.ReactElement {
         if (sim) {
           sim.manualGustKts = 0;
           sim.brakingToWind = false;
-          sim.autoReleaseConfig.enabled = true;
           sim.assistSheet = assistSheet;
           if (rideStyle === 'debutant') {
             sim.realismLevel = 0.22;
@@ -3612,6 +3572,7 @@ export function App(): React.ReactElement {
 
   // Sync course buoys to 3D scene whenever courseMode changes (skip if currently inside Novice loop)
   useEffect(() => {
+    freeMarkRoundingRef.current.reset();
     if (uiMode === 'novice') return;
     const marks = getMarksForCourseMode(courseMode);
     const startIdx = marks.length > 1 ? 1 : 0;
@@ -3633,12 +3594,20 @@ export function App(): React.ReactElement {
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return;
       }
+      if (modalOpenRef.current) return;
       const inNovice = uiModeRef.current === 'novice';
       const inNovicePractice = inNovice && novicePhaseRef.current === 'practice';
       if (showWelcomeRef.current && !inNovicePractice) return;
+      if (!inNovice && activePanelRef.current !== 'play') return;
 
       if (
         e.code === 'ArrowUp' ||
@@ -3721,6 +3690,7 @@ export function App(): React.ReactElement {
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (modalOpenRef.current) return;
       const zoomed = sceneRef.current?.adjustCameraZoom(e.deltaY);
       const inNovice = uiModeRef.current === 'novice';
       const inNovicePractice = inNovice && novicePhaseRef.current === 'practice';
@@ -3893,6 +3863,7 @@ export function App(): React.ReactElement {
         handleStartChrono(courseModeRef.current, chronoLaps, false);
       } else {
         sim.stopRace();
+        freeMarkRoundingRef.current.reset();
         const preset = COURSE_PRESETS.find((c) => c.id === courseModeRef.current);
         if (preset) {
           sim.resetPosition(preset.spawn.x, preset.spawn.z, preset.spawn.headingRad, true);
@@ -3901,6 +3872,7 @@ export function App(): React.ReactElement {
           sceneRef.current?.syncCourseMarks(preset.marks, 1);
         } else {
           sim.resetForCurrentWind(true);
+          sceneRef.current?.syncCourseMarks([], 0);
         }
       }
     }
@@ -4500,7 +4472,11 @@ export function App(): React.ReactElement {
       const roomSettings: MultiplayerRoomSettings = {
         spotId: activeSpotId,
         courseMode:
-          courseMode === 'triangle' || courseMode === 'test_2' || courseMode === 'test_3'
+          courseMode === 'triangle' ||
+          courseMode === 'test_2' ||
+          courseMode === 'test_3' ||
+          courseMode === 'isrr_banane' ||
+          courseMode === 'isrr_trapeze'
             ? courseMode
             : 'banane',
         laps: chronoLaps,
@@ -4593,7 +4569,8 @@ export function App(): React.ReactElement {
 
       {/* Flagship École & Pédagogie Experience (Curriculum, Voice-Over Demo, Drills, Monitor Wind Lab & Passport) */}
       {uiMode === 'novice' && (
-        <NoviceExperience
+        <Suspense fallback={null}>
+          <NoviceExperience
           phase={novicePhase}
           activity={noviceActivity}
           telemetry={telemetry}
@@ -4616,6 +4593,7 @@ export function App(): React.ReactElement {
           upwindTackCount={noviceUpwindTackCount}
           upwindDistM={noviceUpwindDistM}
           smoothGybeStage={noviceSmoothGybeStage}
+          smoothGybeHud={noviceSmoothGybeHud}
           apparentWindStage={noviceApparentWindStage}
           apparentWindHoldSec={noviceApparentWindHoldSec}
           rightOfWayStage={noviceRightOfWayStage}
@@ -4689,6 +4667,7 @@ export function App(): React.ReactElement {
           onSwitchUiMode={handleSwitchUiModeClean}
           onOpenIntro={handleEnterNoviceMode}
         />
+        </Suspense>
       )}
 
       {/* Live Instructor Broadcast Toast for Connected Students (non-intrusive 1-tap atelier launch) */}
@@ -4742,7 +4721,9 @@ export function App(): React.ReactElement {
         })()}
 
       {/* Classroom / Stage QR Code & Locked Instructor Admin Dashboard Modal */}
-      <SchoolStageModal
+      {stageModalOpen && (
+        <Suspense fallback={null}>
+          <SchoolStageModal
         open={stageModalOpen}
         defaultMode={stageModalDefaultMode}
         initialJoinCode={stageUrlCode}
@@ -4840,6 +4821,8 @@ export function App(): React.ReactElement {
         }}
         onClose={() => setStageModalOpen(false)}
       />
+        </Suspense>
+      )}
 
       {/* Virtual Regatta-Style Welcome Launch Screen over Live Orbiting 3D Yacht */}
       {showWelcome && uiMode !== 'novice' && (
@@ -4871,7 +4854,7 @@ export function App(): React.ReactElement {
             setWindChoice('live');
             handleSelectSpot(id);
           }}
-          onRefreshWeather={() => void loadLiveWeather(false)}
+          onRefreshWeather={() => void loadLiveWeather(false, true)}
           onChangeSailSize={(id) =>
             setCustomization((prev) => ({ ...prev, sailSizeId: id }))
           }
@@ -4932,7 +4915,6 @@ export function App(): React.ReactElement {
               cameraMode={cameraMode}
               soundEnabled={soundEnabled}
               showWindField={showWindField}
-              showSailVectors={showSailVectors}
               controlMode={mobileControlMode}
               gyroStatus={gyroStatus}
               gyroSteer={gyroSteerDisplay}
@@ -4985,7 +4967,6 @@ export function App(): React.ReactElement {
               onRightYacht={handleRightYachtInPlace}
               onToggleSound={handleToggleSound}
               onToggleWindField={() => setShowWindField((v) => !v)}
-              onToggleSailVectors={() => setShowSailVectors((v) => !v)}
               spotifyActive={spotifyActive}
               onOpenSpotify={handleOpenSpotify}
               onOpenSpots={() => handleSelectPanel('spots')}
@@ -5022,7 +5003,6 @@ export function App(): React.ReactElement {
                 activePanel={activePanel}
                 cameraMode={cameraMode}
                 showWindField={showWindField}
-                showSailVectors={showSailVectors}
                 soundEnabled={soundEnabled}
                 spotifyOpen={spotifyOpen}
                 spotifyActive={spotifyActive}
@@ -5032,7 +5012,6 @@ export function App(): React.ReactElement {
                 onOpenWelcome={handleOpenWelcome}
                 onSelectCamera={(cam) => setCameraMode(cam)}
                 onToggleWindField={() => setShowWindField((v) => !v)}
-                onToggleSailVectors={() => setShowSailVectors((v) => !v)}
                 onResetPosition={handleResetPosition}
                 onToggleSound={handleToggleSound}
                 onToggleSpotify={handleToggleSpotify}
@@ -5046,75 +5025,77 @@ export function App(): React.ReactElement {
 
               {telemetry && (
                 <>
-                  <TelemetryHud
-                    telemetry={telemetry}
-                    speedUnit={speedUnit}
-                    activeSpot={activeSpot}
-                    spotWeather={activeWeather}
-                    usingTestBreeze={usingTestBreeze}
-                    onToggleUnit={() => setSpeedUnit((u) => (u === 'kmh' ? 'kts' : 'kmh'))}
-                    onOpenSpots={() => handleSelectPanel('spots')}
-                    onEnableTestBreeze={() => {
-                      setUsingTestBreeze(true);
-                      syncSpotConditionsToSim(
-                    activeSpotId,
-                    weatherMap,
-                    true,
-                    autoSandBySpot,
-                    sandType,
-                  );
-                }}
-                onJumpToWindiestSpot={handleJumpToWindiestSpot}
-                onRightYacht={handleRightYachtInPlace}
-              />
+                  {/* Non-overlapping Left Instrument Rail (guarantees clean layout even on 720p laptops) */}
+                  <div className="fixed top-[58px] bottom-3 left-3.5 z-10 flex flex-col justify-between gap-2 pointer-events-none">
+                    <TelemetryHud
+                      telemetry={telemetry}
+                      speedUnit={speedUnit}
+                      activeSpot={activeSpot}
+                      spotWeather={activeWeather}
+                      usingTestBreeze={usingTestBreeze}
+                      onToggleUnit={() => setSpeedUnit((u) => (u === 'kmh' ? 'kts' : 'kmh'))}
+                      onOpenSpots={() => handleSelectPanel('spots')}
+                      onEnableTestBreeze={() => {
+                        setUsingTestBreeze(true);
+                        syncSpotConditionsToSim(
+                          activeSpotId,
+                          weatherMap,
+                          true,
+                          autoSandBySpot,
+                          sandType,
+                        );
+                      }}
+                      onJumpToWindiestSpot={handleJumpToWindiestSpot}
+                      onRightYacht={handleRightYachtInPlace}
+                    />
 
-              {/* Global Tactical Beach & Wind-Gust Minimap (Top-Right) */}
-              {activePanel !== 'garage' && simRef.current && (
-                <BeachMinimap
-                  telemetry={telemetry}
-                  windConfig={simRef.current.wind}
-                  timeSec={simRef.current.timeSec}
-                  hullColor={customization.hullColor}
-                  courseMode={courseMode}
-                  courseMarks={courseMarks}
-                  nextMarkIndex={
-                    telemetry.race.phase !== 'idle'
-                      ? telemetry.race.nextMarkIndex
-                      : activeMarkIdx
-                  }
-                  chronoLaps={chronoLaps}
-                  bestCourseTimeSec={bestCourseRecord ? bestCourseRecord.timeSec : null}
-                  onSelectCourseMode={handleSelectCourseMode}
-                  onChangeChronoLaps={setChronoLaps}
-                  onStartChrono={() => handleStartChrono()}
-                  onStopChrono={handleStopChrono}
-                  remoteRacers={
-                    mpRoom
-                      ? mpRoom.players
-                          .filter((p) => p.id !== mpLocalId)
-                          .map((p) => ({ id: p.id, x: p.x, z: p.z, hullColor: p.hullColor }))
-                      : undefined
-                  }
-                />
-              )}
+                    {activePanel !== 'garage' && (
+                      <div className="flex flex-col gap-2 pointer-events-none">
+                        <WindScaleLegend
+                          currentWindKts={telemetry.trueWindKts}
+                          showWindField={showWindField}
+                          onToggleWindField={() => setShowWindField((v) => !v)}
+                        />
+                        <SailProfileWidget
+                          telemetry={telemetry}
+                          sailSizeId={customization.sailSizeId}
+                          onSelectSailSize={(id) =>
+                            setCustomization((prev) => ({ ...prev, sailSizeId: id }))
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
 
-              {activePanel !== 'garage' && (
-                <WindScaleLegend
-                  currentWindKts={telemetry.trueWindKts}
-                  showWindField={showWindField}
-                  onToggleWindField={() => setShowWindField((v) => !v)}
-                />
-              )}
-
-              {activePanel !== 'garage' && (
-                <SailProfileWidget
-                  telemetry={telemetry}
-                  sailSizeId={customization.sailSizeId}
-                  onSelectSailSize={(id) =>
-                    setCustomization((prev) => ({ ...prev, sailSizeId: id }))
-                  }
-                />
-              )}
+                  {/* Global Tactical Beach & Wind-Gust Minimap (Top-Right) */}
+                  {activePanel !== 'garage' && simRef.current && (
+                    <BeachMinimap
+                      telemetry={telemetry}
+                      windConfig={simRef.current.wind}
+                      timeSec={simRef.current.timeSec}
+                      hullColor={customization.hullColor}
+                      courseMode={courseMode}
+                      courseMarks={courseMarks}
+                      nextMarkIndex={
+                        telemetry.race.phase !== 'idle'
+                          ? telemetry.race.nextMarkIndex
+                          : activeMarkIdx
+                      }
+                      chronoLaps={chronoLaps}
+                      bestCourseTimeSec={bestCourseRecord ? bestCourseRecord.timeSec : null}
+                      onSelectCourseMode={handleSelectCourseMode}
+                      onChangeChronoLaps={setChronoLaps}
+                      onStartChrono={() => handleStartChrono()}
+                      onStopChrono={handleStopChrono}
+                      remoteRacers={
+                        mpRoom
+                          ? mpRoom.players
+                              .filter((p) => p.id !== mpLocalId)
+                              .map((p) => ({ id: p.id, x: p.x, z: p.z, hullColor: p.hullColor }))
+                          : undefined
+                      }
+                    />
+                  )}
 
               {activePanel !== 'garage' && (
                 <>
@@ -5142,12 +5123,12 @@ export function App(): React.ReactElement {
                     sailFlow={telemetry.sailFlow}
                     assistSheet={telemetry.assistSheet}
                     mouseSheetTracking={false}
-                    released={false}
                     examLocked={false}
                     drawerOpen={false}
                     rightOffsetPx={14}
                     simplified
                     onSheetChange={(val) => {
+                      directSheetRef.current = null;
                       if (simRef.current) {
                         if (simRef.current.assistSheet) {
                           simRef.current.assistSheet = false;
@@ -5158,6 +5139,7 @@ export function App(): React.ReactElement {
                       }
                     }}
                     onToggleAssist={() => {
+                      directSheetRef.current = null;
                       if (simRef.current) {
                         const next = !simRef.current.assistSheet;
                         simRef.current.assistSheet = next;
@@ -5166,6 +5148,7 @@ export function App(): React.ReactElement {
                     }}
                     onToggleMouseTracking={() => {}}
                     onDumpSheet={() => {
+                      directSheetRef.current = null;
                       if (simRef.current) {
                         if (simRef.current.assistSheet) {
                           simRef.current.assistSheet = false;
@@ -5184,51 +5167,55 @@ export function App(): React.ReactElement {
 
           {/* Spots & Live Wind + Sand + Real 360° Panorama Selector Modal */}
           {activePanel === 'spots' && (
-            <SpotsModal
-              activeSpotId={activeSpotId}
-              weatherMap={weatherMap}
-              loadingWeather={loadingWeather}
-              sandType={sandType}
-              autoSandBySpot={autoSandBySpot}
-              usingTestBreeze={usingTestBreeze}
-              panoramasBySpot={panoramasBySpot}
-              panoramaStorageNotice={panoramaStorageNotice}
-              onSelectSpot={handleSelectSpot}
-              onRefreshWeather={() => void loadLiveWeather(false)}
-              onSelectSand={handleSelectSand}
-              onToggleAutoSand={handleToggleAutoSand}
-              onToggleTestBreeze={handleToggleTestBreeze}
-              onImportPanorama={handleSetSpotPanorama}
-              onUpdatePanorama={handleUpdateSpotPanorama}
-              onClearPanorama={handleClearSpotPanorama}
-              onClose={() => handleSelectPanel('play')}
-            />
+            <Suspense fallback={null}>
+              <SpotsModal
+                activeSpotId={activeSpotId}
+                weatherMap={weatherMap}
+                loadingWeather={loadingWeather}
+                sandType={sandType}
+                autoSandBySpot={autoSandBySpot}
+                usingTestBreeze={usingTestBreeze}
+                panoramasBySpot={panoramasBySpot}
+                panoramaStorageNotice={panoramaStorageNotice}
+                onSelectSpot={handleSelectSpot}
+                onRefreshWeather={() => void loadLiveWeather(false, true)}
+                onSelectSand={handleSelectSand}
+                onToggleAutoSand={handleToggleAutoSand}
+                onToggleTestBreeze={handleToggleTestBreeze}
+                onImportPanorama={handleSetSpotPanorama}
+                onUpdatePanorama={handleUpdateSpotPanorama}
+                onClearPanorama={handleClearSpotPanorama}
+                onClose={() => handleSelectPanel('play')}
+              />
+            </Suspense>
           )}
 
           {/* Yacht Customization Garage Panel (with live 360° 3D orbit) */}
           {activePanel === 'garage' && (
-            <GaragePanel
-              customization={customization}
-              currentWindKts={telemetry ? telemetry.trueWindKts : activeWeather.windKts}
-              onChangeSailSize={(id) =>
-                setCustomization((prev) => ({ ...prev, sailSizeId: id }))
-              }
-              onChangeHullColor={(hex) =>
-                setCustomization((prev) => ({ ...prev, hullColor: hex }))
-              }
-              onChangeSailTheme={(themeId, primaryHex, accentHex) =>
-                setCustomization((prev) => ({
-                  ...prev,
-                  sailThemeId: themeId,
-                  sailPrimaryColor: primaryHex,
-                  sailAccentColor: accentHex,
-                }))
-              }
-              onChangeSailNumber={(num) =>
-                setCustomization((prev) => ({ ...prev, sailNumber: num }))
-              }
-              onClose={() => handleSelectPanel('play')}
-            />
+            <Suspense fallback={null}>
+              <GaragePanel
+                customization={customization}
+                currentWindKts={telemetry ? telemetry.trueWindKts : activeWeather.windKts}
+                onChangeSailSize={(id) =>
+                  setCustomization((prev) => ({ ...prev, sailSizeId: id }))
+                }
+                onChangeHullColor={(hex) =>
+                  setCustomization((prev) => ({ ...prev, hullColor: hex }))
+                }
+                onChangeSailTheme={(themeId, primaryHex, accentHex) =>
+                  setCustomization((prev) => ({
+                    ...prev,
+                    sailThemeId: themeId,
+                    sailPrimaryColor: primaryHex,
+                    sailAccentColor: accentHex,
+                  }))
+                }
+                onChangeSailNumber={(num) =>
+                  setCustomization((prev) => ({ ...prev, sailNumber: num }))
+                }
+                onClose={() => handleSelectPanel('play')}
+              />
+            </Suspense>
           )}
           {/* Unified Countdown, Milestone Flashes, Speed 30s, 2-Wheel Gauge & Finish Screens (BOTH Mobile & PC!) */}
           {telemetry &&
@@ -5284,92 +5271,102 @@ export function App(): React.ReactElement {
 
           {/* Live Multiplayer Standings, Beach Staging Grid Bar, Synchronized Countdown & Podium (PC + Mobile) */}
           {mpRoom && activePanel === 'play' && (
-            <MultiplayerHud
-              uiMode={uiMode === 'mobile' ? 'mobile' : 'pc'}
-              room={mpRoom}
-              localPlayerId={mpLocalId}
-              syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
-              latestChat={mpLatestChat}
-              onOpenLobby={() => setRaceLobbyOpen(true)}
-              onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
-              onSendChat={(text) => mpClientRef.current?.sendChat(text)}
-              onStartRace={() => mpClientRef.current?.startRace(5, false)}
-              onReturnToLobby={() => mpClientRef.current?.returnToLobby()}
-              onExtendWaitTimer={(extraSec) => mpClientRef.current?.extendWaitTimer(extraSec)}
-              onSetWaitTimer={(waitSec) => mpClientRef.current?.setWaitTimer(waitSec)}
-              onAlignOnGrid={handleAlignOnStartGrid}
-              onLeaveRoom={() => {
-                mpClientRef.current?.leaveRoom();
-                simRef.current?.stopRace();
-              }}
-            />
+            <Suspense fallback={null}>
+              <MultiplayerHud
+                uiMode={uiMode === 'mobile' ? 'mobile' : 'pc'}
+                room={mpRoom}
+                localPlayerId={mpLocalId}
+                syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
+                latestChat={mpLatestChat}
+                onOpenLobby={() => setRaceLobbyOpen(true)}
+                onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
+                onSendChat={(text) => mpClientRef.current?.sendChat(text)}
+                onStartRace={() => mpClientRef.current?.startRace(5, false)}
+                onReturnToLobby={() => mpClientRef.current?.returnToLobby()}
+                onExtendWaitTimer={(extraSec) => mpClientRef.current?.extendWaitTimer(extraSec)}
+                onSetWaitTimer={(waitSec) => mpClientRef.current?.setWaitTimer(waitSec)}
+                onAlignOnGrid={handleAlignOnStartGrid}
+                onLeaveRoom={() => {
+                  mpClientRef.current?.leaveRoom();
+                  simRef.current?.stopRace();
+                }}
+              />
+            </Suspense>
           )}
         </>
       )}
 
       {/* Club Leaderboard & Daily Challenge Modal (accessible from Welcome, Finish, Mobile Menu & PC TopBar) */}
       {leaderboardOpen && (
-        <LeaderboardModal
-          dailyChallenge={dailyChallenge}
-          localRecords={localClubRecords}
-          clubUser={clubUser}
-          authBusy={clubAuthBusy}
-          authError={clubAuthError}
-          initialTab={leaderboardTab}
-          initialCourseId={courseMode === 'free' ? 'test_3' : courseMode}
-          initialLaps={leaderboardLapsOverride ?? chronoLaps}
-          onSignInGoogle={() => void handleSignInGoogle(true)}
-          onSignOutGoogle={() => void handleSignOutGoogle()}
-          onLaunchDailyChallenge={handleStartDailyChallenge}
-          onLaunchSpeed30={handleStartSpeedRun30}
-          onLaunchCourseChrono={handleLaunchCourseFromLeaderboard}
-          onClose={() => setLeaderboardOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <LeaderboardModal
+            dailyChallenge={dailyChallenge}
+            localRecords={localClubRecords}
+            clubUser={clubUser}
+            authBusy={clubAuthBusy}
+            authError={clubAuthError}
+            initialTab={leaderboardTab}
+            initialCourseId={courseMode === 'free' ? 'test_3' : courseMode}
+            initialLaps={leaderboardLapsOverride ?? chronoLaps}
+            onSignInGoogle={() => void handleSignInGoogle(true)}
+            onSignOutGoogle={() => void handleSignOutGoogle()}
+            onLaunchDailyChallenge={handleStartDailyChallenge}
+            onLaunchSpeed30={handleStartSpeedRun30}
+            onLaunchCourseChrono={handleLaunchCourseFromLeaderboard}
+            onClose={() => setLeaderboardOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Multiplayer Race Lobby Modal (accessible from Welcome, PC TopBar, and Mobile HUD) */}
       {raceLobbyOpen && (
-        <RaceLobbyModal
-          pilotName={pilotName}
-          initialJoinCode={initialInviteCode}
-          room={mpRoom}
-          localPlayerId={mpLocalId}
-          connecting={mpConnecting}
-          transport={mpTransport}
-          error={mpError}
-          publicRooms={mpPublicRooms}
-          loadingPublicRooms={mpLoadingPublicRooms}
-          onRefreshPublicRooms={() => void refreshPublicRooms()}
-          syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
-          onChangePilotName={setPilotName}
-          onCreateRoom={handleCreateMultiplayerRoom}
-          onJoinRoom={handleJoinMultiplayerRoom}
-          onUpdateSettings={(partial) => mpClientRef.current?.updateSettings(partial)}
-          onSetWaitTimer={(waitSec) => mpClientRef.current?.setWaitTimer(waitSec)}
-          onExtendWaitTimer={(extraSec) => mpClientRef.current?.extendWaitTimer(extraSec)}
-          onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
-          onSendChat={(text) => mpClientRef.current?.sendChat(text)}
-          onStartRace={(force) => mpClientRef.current?.startRace(5, Boolean(force))}
-          onReturnToLobby={() => mpClientRef.current?.returnToLobby()}
-          onLeaveRoom={() => {
-            mpClientRef.current?.leaveRoom();
-            simRef.current?.stopRace();
-          }}
-          onClose={handleCloseRaceLobbyAndDrive}
-        />
+        <Suspense fallback={null}>
+          <RaceLobbyModal
+            pilotName={pilotName}
+            initialJoinCode={initialInviteCode}
+            room={mpRoom}
+            localPlayerId={mpLocalId}
+            connecting={mpConnecting}
+            transport={mpTransport}
+            error={mpError}
+            publicRooms={mpPublicRooms}
+            loadingPublicRooms={mpLoadingPublicRooms}
+            onRefreshPublicRooms={() => void refreshPublicRooms()}
+            syncedNowMs={() => mpClientRef.current?.getSyncedNowMs() ?? Date.now()}
+            onChangePilotName={setPilotName}
+            onCreateRoom={handleCreateMultiplayerRoom}
+            onJoinRoom={handleJoinMultiplayerRoom}
+            onUpdateSettings={(partial) => mpClientRef.current?.updateSettings(partial)}
+            onSetWaitTimer={(waitSec) => mpClientRef.current?.setWaitTimer(waitSec)}
+            onExtendWaitTimer={(extraSec) => mpClientRef.current?.extendWaitTimer(extraSec)}
+            onToggleReady={(ready) => mpClientRef.current?.setReady(ready)}
+            onSendChat={(text) => mpClientRef.current?.sendChat(text)}
+            onStartRace={(force) => mpClientRef.current?.startRace(5, Boolean(force))}
+            onReturnToLobby={() => mpClientRef.current?.returnToLobby()}
+            onLeaveRoom={() => {
+              mpClientRef.current?.leaveRoom();
+              simRef.current?.stopRace();
+            }}
+            onClose={handleCloseRaceLobbyAndDrive}
+          />
+        </Suspense>
       )}
 
       {/* Non-intrusive Spotify Mini-Player (Spin Doctors + Custom Club Playlist URL) */}
-      <SpotifyMiniPlayer
-        open={spotifyOpen}
-        activeSession={spotifyActive}
-        onOpen={handleOpenSpotify}
-        onMinimize={() => setSpotifyOpen(false)}
-        onStopAndClose={() => {
-          setSpotifyOpen(false);
-          setSpotifyActive(false);
-        }}
-      />
+      {(spotifyOpen || spotifyActive) && (
+        <Suspense fallback={null}>
+          <SpotifyMiniPlayer
+            open={spotifyOpen}
+            activeSession={spotifyActive}
+            onOpen={handleOpenSpotify}
+            onMinimize={() => setSpotifyOpen(false)}
+            onStopAndClose={() => {
+              setSpotifyOpen(false);
+              setSpotifyActive(false);
+            }}
+          />
+        </Suspense>
+      )}
     </main>
   );
 }

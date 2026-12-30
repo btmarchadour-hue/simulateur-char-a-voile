@@ -1,9 +1,11 @@
 import type {
   ChassisId,
   ChassisSpec,
+  CourseMark,
   CoursePreset,
   EvalCriterionId,
   InstructorSession,
+  OrangeZoneGeometry,
   RockObstacle,
   SailColorTheme,
   SailSizeId,
@@ -334,15 +336,15 @@ export const YACHT_SPECS: Record<YachtClassId, YachtSpec> = {
     sailAreaM2: 4.5,
     minSailAreaM2: 2.5,
     maxSailAreaM2: 6.0,
-    massKg: 42,
-    axleWidthM: 1.96,
+    massKg: 48,
+    axleWidthM: 2.18,
     mastHeightM: 4.55,
     boomLengthM: 2.24,
     hullLengthM: 2.66,
     liftFactor: 1.0,
     dragFactor: 0.132,
     rollingResistance: 0.0195,
-    maxHeelCapsizeDeg: 47,
+    maxHeelCapsizeDeg: 52,
     narrowTires: false,
     hullColor: '#1d63dc',
     sailPrimaryColor: '#f6f8fa',
@@ -828,7 +830,128 @@ export const COURSE_PRESETS: CoursePreset[] = [
       { id: 'm3', label: 'Épingle Sud', x: 0, z: 136, radiusM: 12, kind: 'bouee' },
     ],
   },
+  {
+    id: 'isrr_banane',
+    name: 'Banane ISRR · Zones Orange',
+    description: 'Parcours officiel FFCV/FISLY (ISRR Art. 3.7) · Zones orange & lignes infranchissables (3 tours)',
+    recommendedTerrain: 'beach_baches',
+    laps: 3,
+    spawn: { x: -6, z: 132, headingRad: 0 },
+    marks: [
+      { id: 'start', label: 'Ligne Départ / Arrivée ISRR', x: -6, z: 110, radiusM: 14, kind: 'start' },
+      {
+        id: 'm1',
+        label: 'Bouée Nord (Zone Orange)',
+        x: 6,
+        z: -145,
+        radiusM: 15,
+        kind: 'bouee',
+        orangeZone: { imDistM: 25, omDistM: 35, widthM: 34, roundingSide: 'right' },
+      },
+      {
+        id: 'm2',
+        label: 'Bouée Sud (Zone Orange)',
+        x: -8,
+        z: 145,
+        radiusM: 15,
+        kind: 'bouee',
+        orangeZone: { imDistM: 25, omDistM: 35, widthM: 34, roundingSide: 'right' },
+      },
+    ],
+  },
+  {
+    id: 'isrr_trapeze',
+    name: 'Trapèze ISRR · Zones Orange',
+    description: 'Parcours officiel FFCV/FISLY 3 marques de parcours avec zones orange & arbitrage (2 tours)',
+    recommendedTerrain: 'beach_smooth',
+    laps: 2,
+    spawn: { x: 18, z: 134, headingRad: 0 },
+    marks: [
+      { id: 'start', label: 'Ligne Départ / Arrivée ISRR', x: 18, z: 112, radiusM: 14, kind: 'start' },
+      {
+        id: 'm1',
+        label: 'Marque 1 Nord-Est (Zone Orange)',
+        x: 24,
+        z: -135,
+        radiusM: 15,
+        kind: 'bouee',
+        orangeZone: { imDistM: 24, omDistM: 34, widthM: 32, roundingSide: 'right' },
+      },
+      {
+        id: 'm2',
+        label: 'Marque 2 Bas de Plage (Zone Orange)',
+        x: -36,
+        z: -95,
+        radiusM: 15,
+        kind: 'bouee',
+        orangeZone: { imDistM: 22, omDistM: 32, widthM: 30, roundingSide: 'right' },
+      },
+      {
+        id: 'm3',
+        label: 'Marque 3 Sud (Zone Orange)',
+        x: -28,
+        z: 130,
+        radiusM: 15,
+        kind: 'bouee',
+        orangeZone: { imDistM: 24, omDistM: 34, widthM: 32, roundingSide: 'right' },
+      },
+    ],
+  },
 ];
+
+/**
+ * Computes the official ISRR-2019 Art. 3.7 right-trapezoid Orange Zone geometry
+ * around a turning mark (TM) from the course's previous mark approach axis.
+ * Shared single source of truth for 3D scene rendering, minimap radar, and live referee.
+ */
+export function computeOrangeZoneGeometry(
+  marks: CourseMark[],
+  markIndex: number,
+): OrangeZoneGeometry | null {
+  const tm = marks[markIndex];
+  if (!tm || !tm.orangeZone) return null;
+  const spec = tm.orangeZone;
+
+  const prevIdx = (markIndex - 1 + marks.length) % marks.length;
+  const prev = marks[prevIdx];
+  let dx = prev ? tm.x - prev.x : 0;
+  let dz = prev ? tm.z - prev.z : -1;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-3) {
+    dx = 0;
+    dz = -1;
+  } else {
+    dx /= len;
+    dz /= len;
+  }
+
+  // Right of approach vector in world (X=East, Z=South): (-dz, dx); Left: (dz, -dx)
+  const nx = spec.roundingSide === 'right' ? -dz : dz;
+  const nz = spec.roundingSide === 'right' ? dx : -dx;
+
+  const imDist = Math.max(20, spec.imDistM);
+  const omDist = Math.max(30, spec.omDistM);
+  const outerW = Math.max(18, spec.widthM);
+  const entryW = outerW * 0.78;
+
+  const im = { x: tm.x - dx * imDist, z: tm.z - dz * imDist };
+  const om = { x: tm.x + dx * omDist, z: tm.z + dz * omDist };
+  const outerOm = { x: om.x + nx * outerW, z: om.z + nz * outerW };
+  const outerIm = { x: im.x + nx * entryW, z: im.z + nz * entryW };
+
+  return {
+    markId: tm.id,
+    markLabel: tm.label,
+    tm: { x: tm.x, z: tm.z },
+    im,
+    om,
+    outerOm,
+    outerIm,
+    approachDir: { x: dx, z: dz },
+    outwardNormal: { x: nx, z: nz },
+    polygon: [im, om, outerOm, outerIm],
+  };
+}
 
 export const OBJECTIVE_LABELS: Record<SessionObjective, string> = {
   demarrage_arret: 'Démarrage & Arrêt en zone de sécurité',

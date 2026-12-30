@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AlertTriangle,
   Award,
   CheckCircle2,
   Flame,
@@ -246,6 +247,12 @@ export const RaceChronoOverlay: React.FC<RaceChronoOverlayProps> = ({
               <div className="font-display font-mono-tabular text-4xl font-extrabold text-white mt-0.5 leading-none">
                 {formatChrono(race.elapsedSec)}
               </div>
+              {race.penaltySec > 0 && (
+                <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-bold text-orange-300">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Dont +{race.penaltySec} s de pénalité ISRR (Zone Orange)
+                </div>
+              )}
             </div>
 
             {/* 3 Clean Tabular Stats */}
@@ -661,11 +668,42 @@ export const RaceChronoOverlay: React.FC<RaceChronoOverlayProps> = ({
       </div>
     ) : null;
 
+  // 4D. Live ISRR-2019 Orange-Zone Referee Banner (Violation alert OR clean Zone Orange entry cue)
+  const isrrBanner = telemetry.isrrAlert ? (
+    <div
+      role="alert"
+      className={`fixed left-1/2 -translate-x-1/2 z-25 pointer-events-none select-none px-3 ${
+        uiMode === 'mobile' ? 'top-[108px]' : 'top-[146px]'
+      }`}
+    >
+      <div className="inline-flex items-center gap-2 rounded-xl bg-rose-950/95 border border-orange-400/75 px-3.5 py-2 text-white shadow-xl">
+        <AlertTriangle className="w-4 h-4 text-orange-400 shrink-0" aria-hidden="true" />
+        <span className="text-xs font-extrabold tracking-tight leading-tight">
+          {telemetry.isrrAlert.message}
+        </span>
+      </div>
+    </div>
+  ) : telemetry.inOrangeZoneMarkId ? (
+    <div
+      className={`fixed left-1/2 -translate-x-1/2 z-20 pointer-events-none select-none px-3 ${
+        uiMode === 'mobile' ? 'top-[108px]' : 'top-[146px]'
+      }`}
+    >
+      <div className="inline-flex items-center gap-2 rounded-xl bg-orange-950/90 border border-orange-400/60 px-3 py-1.5 text-orange-100 shadow-lg">
+        <Flag className="w-3.5 h-3.5 text-orange-400 shrink-0" aria-hidden="true" />
+        <span className="text-[11px] font-bold tracking-wide">
+          Zone Orange ISRR · Ne coupe pas la ligne orange/bleue
+        </span>
+      </div>
+    </div>
+  ) : null;
+
   // On Mobile during active running (or idle), MobileHud already renders the compact buoy direction + mini-track
   if (uiMode === 'mobile' || race.phase !== 'running') {
     return (
       <>
         {speedRunBanner}
+        {isrrBanner}
         {twoWheelGauge}
         {flashBanner}
       </>
@@ -697,6 +735,11 @@ export const RaceChronoOverlay: React.FC<RaceChronoOverlayProps> = ({
             <span className="font-display font-mono-tabular text-lg font-bold text-white tracking-tight">
               {formatChrono(race.elapsedSec)}
             </span>
+            {race.penaltySec > 0 && (
+              <span className="text-[10px] font-mono-tabular font-extrabold text-orange-300 bg-orange-500/20 border border-orange-400/40 rounded px-1.5 py-0.5">
+                +{race.penaltySec}s ISRR
+              </span>
+            )}
           </div>
 
           <div className="w-px h-5 bg-white/12" />
@@ -767,6 +810,7 @@ export const RaceChronoOverlay: React.FC<RaceChronoOverlayProps> = ({
         </div>
       </div>
       {speedRunBanner}
+      {isrrBanner}
       {twoWheelGauge}
       {flashBanner}
     </>

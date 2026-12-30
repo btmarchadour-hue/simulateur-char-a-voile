@@ -31,6 +31,21 @@ export default defineConfig(() => {
     ],
     build: {
       target: ['es2020', 'safari15'],
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/three/')) return 'vendor-three';
+            if (id.includes('/firebase/') || id.includes('/@firebase/')) return 'vendor-firebase';
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('/lucide-react/')) return 'vendor-icons';
+            if (id.includes('/peerjs/') || id.includes('/qrcode/')) return 'vendor-comms';
+            return undefined;
+          },
+        },
+      },
     },
     resolve: {
       alias: {

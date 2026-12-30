@@ -3,6 +3,7 @@ import { AlertTriangle, MapPin, RotateCcw, Waves, Wind } from 'lucide-react';
 import { SAND_TYPE_PRESETS } from '../sim/catalog';
 import { formatCompassCardinal } from '../sim/realWind';
 import type { SimTelemetry, SpeedUnit, SpotLiveWeather, SpotSpec } from '../sim/types';
+import { describeRelativeWind, WindVaneGauge } from './WindVaneGauge';
 
 interface TelemetryHudProps {
   telemetry: SimTelemetry;
@@ -40,10 +41,10 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
 
   return (
     <>
-      {/* Top-Left Compact Virtual Regatta Instrument Cluster */}
+      {/* Top-Left Compact Instrument Cluster (stacked inside left HUD rail in App.tsx — zero overlap!) */}
       <aside
         aria-label="Instruments de vitesse et de vent"
-        className="fixed top-[60px] left-3.5 z-10 w-[236px] bg-[#0b121e]/92 border border-white/12 rounded-xl p-3 text-slate-100 pointer-events-auto select-none"
+        className="w-[236px] bg-[#0b121e]/92 border border-white/12 rounded-xl p-3 text-slate-100 pointer-events-auto select-none"
       >
         {/* Spot & Sand quick header */}
         <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/10">
@@ -82,41 +83,22 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
             </div>
           </button>
 
-          {/* Compact Dual-Wind Compass (Blue = True Wind, Cyan = Apparent Wind) */}
-          <div className="relative w-14 h-14 shrink-0" title="Bleu : Vent réel · Cyan : Vent apparent">
-            <svg viewBox="0 0 100 100" className="w-full h-full">
-              <circle
-                cx="50"
-                cy="50"
-                r="44"
-                fill="#0f172a"
-                stroke="rgba(255,255,255,0.16)"
-                strokeWidth="2"
-              />
-              {/* Yacht centerline silhouette */}
-              <path
-                d="M50 30 L56 58 L50 54 L44 58 Z"
-                fill="rgba(255,255,255,0.28)"
-              />
-              {/* True wind arrow (Blue) */}
-              <g transform={`rotate(${twCompassRel} 50 50)`}>
-                <line x1="50" y1="8" x2="50" y2="25" stroke="#3b82f6" strokeWidth="3.5" strokeLinecap="round" />
-                <polygon points="50,30 44,21 56,21" fill="#3b82f6" />
-              </g>
-              {/* Apparent wind arrow (Cyan) */}
-              <g transform={`rotate(${awCompassRel} 50 50)`}>
-                <line x1="50" y1="10" x2="50" y2="27" stroke="#22d3ee" strokeWidth="3" strokeLinecap="round" />
-                <polygon points="50,32 45,23 55,23" fill="#22d3ee" />
-              </g>
-            </svg>
-          </div>
+          {/* Wind-Flow Dial (Blue arrows = True Wind flow, Live curved sail, Orange rim chevron = Apparent Wind) */}
+          <WindVaneGauge
+            trueWindRelDeg={twCompassRel}
+            apparentWindRelDeg={awCompassRel}
+            boomAngleDeg={telemetry.boomAngleDeg}
+            theme="dark"
+            size={74}
+            title="Flux de vent (char pointé vers le haut) · Flèches bleues : sens du vent réel · Voile en direct · Repère orange : vent apparent"
+          />
         </div>
 
-        {/* True Wind & Apparent Wind Side-by-Side Readouts */}
+        {/* True Wind (Blue) & Apparent Wind (Orange — matches 3D cue & WindVaneGauge!) */}
         <div className="mt-2.5 grid grid-cols-2 gap-1.5">
           <div className="rounded-lg bg-slate-900/90 border border-white/8 px-2.5 py-1.5">
-            <div className="flex items-center gap-1 text-[10px] font-semibold text-blue-300">
-              <span className="w-2 h-2 rounded-sm bg-blue-500 shrink-0" />
+            <div className="flex items-center gap-1 text-[10px] font-semibold text-sky-300">
+              <span className="w-2 h-2 rounded-sm bg-sky-400 shrink-0" />
               Vent réel
             </div>
             <div className="font-mono-tabular text-sm font-bold text-white mt-0.5">
@@ -128,8 +110,8 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
           </div>
 
           <div className="rounded-lg bg-slate-900/90 border border-white/8 px-2.5 py-1.5">
-            <div className="flex items-center gap-1 text-[10px] font-semibold text-cyan-300">
-              <span className="w-2 h-2 rounded-sm bg-cyan-400 shrink-0" />
+            <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-300">
+              <span className="w-2 h-2 rounded-sm bg-orange-400 shrink-0" />
               Vent apparent
             </div>
             <div className="font-mono-tabular text-sm font-bold text-white mt-0.5">
@@ -139,13 +121,19 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
           </div>
         </div>
 
-        {/* Footer: Allure + Sand type */}
-        <div className="mt-2 pt-2 border-t border-white/10 flex items-center justify-between text-[11px]">
-          <span className="text-slate-300 font-medium">{telemetry.pointOfSail}</span>
+        {/* Footer: Wind Side + Allure + Sand type */}
+        <div className="mt-2 pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
+          <span className="truncate">
+            <span className={`font-bold ${describeRelativeWind(twCompassRel).darkColor}`}>
+              {describeRelativeWind(twCompassRel).label}
+            </span>
+            <span className="text-slate-500 mx-1" aria-hidden="true">·</span>
+            <span className="text-slate-300 font-medium">{telemetry.pointOfSail}</span>
+          </span>
           <button
             type="button"
             onClick={onOpenSpots}
-            className="text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
+            className="text-amber-300 hover:text-amber-200 font-semibold cursor-pointer shrink-0"
           >
             Sable : {sandPreset.shortLabel}
           </button>
@@ -178,11 +166,11 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         )}
       </aside>
 
-      {/* Proactive Terrain & Water Proximity Warning (soft sand, bâche, sea edge, dune) */}
+      {/* Proactive Terrain & Water Proximity Warning (positioned cleanly at top-[100px] below camera bar!) */}
       {!telemetry.capsized && telemetry.hazardAlert.severity !== 'none' && (
         <div
           role="status"
-          className={`fixed top-[68px] left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2.5 shadow-lg pointer-events-auto ${
+          className={`fixed top-[100px] left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2.5 shadow-lg pointer-events-auto ${
             telemetry.hazardAlert.kind === 'water' || telemetry.hazardAlert.kind === 'bache'
               ? 'bg-sky-950/95 border-sky-400/60 text-sky-100'
               : 'bg-amber-950/95 border-amber-400/60 text-amber-100'
@@ -197,13 +185,13 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
             <div className="font-bold">{telemetry.hazardAlert.label}</div>
             <div className="text-[11px] opacity-90 font-normal">{telemetry.hazardAlert.advice}</div>
           </div>
-          {telemetry.surface === 'mer' && (
+          {(telemetry.surface === 'mer' || telemetry.surface === 'sable_mou') && (
             <button
               type="button"
               onClick={onRightYacht}
               className="ml-1 px-2.5 py-1 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-[11px] cursor-pointer whitespace-nowrap"
             >
-              Redresser
+              Dégager (R)
             </button>
           )}
         </div>

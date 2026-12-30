@@ -9,7 +9,7 @@ export type NoviceLessonId =
   | 'heel_gust'
   | 'safety_stop';
 
-export type AppMode = 'pilotage' | 'nelly' | 'course' | 'moniteur' | 'atelier';
+export type AppMode = 'pilotage' | 'course' | 'moniteur' | 'atelier';
 
 export type CameraMode =
   | 'haute'
@@ -247,25 +247,46 @@ export interface TerrainPreset {
   defaultSpawn: { x: number; z: number; headingRad: number };
 }
 
-export interface AutoReleaseConfig {
-  enabled: boolean;
-  alertDeg: number;
-  limitDeg: number;
-  beginnerFreeze: boolean;
-}
-
-export interface AutoReleaseState {
-  released: boolean;
-  alertActive: boolean;
-  dangerElapsedMs: number;
-  servoAngleDeg: number;
-  ledGreenOn: boolean;
-  ledRedOn: boolean;
-}
-
 export interface SimInput {
   steer: number; // -1 (left) to +1 (right)
   sheetTrim: number; // 0 (choqué) to 1 (bordé poulie dans poulie)
+}
+
+export interface OrangeZoneSpec {
+  /** Distance from Turning Mark (TM) back to Inner Marker (IM) along approach axis (>= 20m per ISRR Art. 3.7) */
+  imDistM: number;
+  /** Distance from Turning Mark (TM) forward to Outer Marker (OM) beyond TM (>= 30m per ISRR Art. 3.7) */
+  omDistM: number;
+  /** Outer width of the right-trapezoid orange zone on the rounding side */
+  widthM: number;
+  /** Side of the approach vector on which the trapezoid lies ('right' for counter-clockwise port rounding, 'left' for clockwise) */
+  roundingSide: 'left' | 'right';
+}
+
+export interface OrangeZoneGeometry {
+  markId: string;
+  markLabel: string;
+  tm: { x: number; z: number };
+  im: { x: number; z: number };
+  om: { x: number; z: number };
+  /** Outer corner abreast OM (forms right angle with IM-OM axis) */
+  outerOm: { x: number; z: number };
+  /** Outer corner abreast IM */
+  outerIm: { x: number; z: number };
+  /** Unit approach vector (from previous mark toward TM) */
+  approachDir: { x: number; z: number };
+  /** Outward unit normal pointing into the trapezoid rounding zone */
+  outwardNormal: { x: number; z: number };
+  /** Ordered 4-vertex polygon [IM, OM, outerOm, outerIm] */
+  polygon: Array<{ x: number; z: number }>;
+}
+
+export interface IsrrAlertInfo {
+  kind: 'entered_zone' | 'impassable_line' | 'priority_overlap';
+  markLabel: string;
+  message: string;
+  penaltyAddedSec: number;
+  atMs: number;
 }
 
 export interface CourseMark {
@@ -275,6 +296,7 @@ export interface CourseMark {
   z: number;
   radiusM: number;
   kind: 'start' | 'bouee' | 'plot';
+  orangeZone?: OrangeZoneSpec;
 }
 
 export interface StopZoneConfig {
@@ -330,6 +352,7 @@ export interface RaceState {
   ghostEnabled: boolean;
   examMode: boolean;
   ocsFlag: boolean;
+  penaltySec: number;
   examCapsizeCount: number;
   examWaterPenaltyCount: number;
 }
@@ -406,7 +429,6 @@ export interface PedestrianState {
 
 export type ScenarioPresetId =
   | 'tuto_pilotage'
-  | 'nelly_rafale'
   | 'course_chrono'
   | 'karting_f50'
   | 'moniteur_pieton'
@@ -470,7 +492,6 @@ export interface SimTelemetry {
   dragForceN: number;
   heelingMomentNm: number;
   rightingMomentNm: number;
-  autoRelease: AutoReleaseState;
   gustBoostKts: number;
   realismLevel: number;
   steerFeel: SteerFeel;
@@ -479,5 +500,7 @@ export interface SimTelemetry {
   terrainId: TerrainId;
   weatherId: WeatherScenarioId;
   race: RaceState;
+  inOrangeZoneMarkId: string | null;
+  isrrAlert: IsrrAlertInfo | null;
   pedestrian: PedestrianState;
 }

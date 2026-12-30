@@ -29,16 +29,16 @@ export const SailProfileWidget: React.FC<SailProfileWidgetProps> = ({
   return (
     <aside
       aria-label="Réglage de voile et choix des 4 surfaces"
-      className="fixed bottom-3 left-3.5 z-10 w-[236px] bg-[#0b121e]/92 border border-white/12 rounded-xl p-3 text-slate-100 pointer-events-auto select-none"
+      className="w-[236px] bg-[#0b121e]/92 border border-white/12 rounded-xl p-3 text-slate-100 pointer-events-auto select-none"
     >
       {/* Top Row: Mini Sail Diagram + Plain-French Trim Feedback */}
       <div className="flex items-center gap-2.5 pb-2.5 border-b border-white/10">
         <svg viewBox="0 0 80 80" className="w-12 h-12 shrink-0">
           <circle cx="40" cy="40" r="36" fill="#0f172a" stroke="rgba(255,255,255,0.12)" strokeWidth="1.5" />
-          {/* Apparent wind direction arrow */}
+          {/* Apparent wind direction arrow (Orange — unified with 3D cue & WindVaneGauge) */}
           <g transform={`rotate(${awSvgDeg} 40 40)`}>
-            <line x1="40" y1="6" x2="40" y2="20" stroke="#22d3ee" strokeWidth="2.5" strokeLinecap="round" />
-            <polygon points="40,24 36,17 44,17" fill="#22d3ee" />
+            <line x1="40" y1="6" x2="40" y2="20" stroke="#fb923c" strokeWidth="2.5" strokeLinecap="round" />
+            <polygon points="40,24 36,17 44,17" fill="#fb923c" />
           </g>
           {/* Hull axis */}
           <line x1="40" y1="22" x2="40" y2="62" stroke="rgba(255,255,255,0.3)" strokeWidth="2" />
@@ -69,7 +69,7 @@ export const SailProfileWidget: React.FC<SailProfileWidgetProps> = ({
             {flowBadge.label}
           </div>
           <div className="text-[10px] text-slate-400 mt-0.5">
-            {telemetry.assistSheet ? 'Écoute assistée' : 'Écoute manuelle (Z/S)'}
+            {telemetry.assistSheet ? 'Écoute assistée' : 'Manuelle (Z/S ou ↑/↓)'}
           </div>
         </div>
       </div>

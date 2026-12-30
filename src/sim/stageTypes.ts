@@ -70,6 +70,7 @@ export type StageClientToServerMessage =
       type: 'stage:join_student';
       code: string;
       studentId: string;
+      studentToken?: string;
       name: string;
       currentActivity: StageStudentActivity;
       completedModules: Record<SchoolModuleId, boolean>;
@@ -105,6 +106,7 @@ export type StageServerToClientMessage =
   | {
       type: 'stage:student_joined';
       studentId: string;
+      studentToken?: string;
       snapshot: StageSessionSnapshot;
     }
   | {

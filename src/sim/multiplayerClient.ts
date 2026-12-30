@@ -73,6 +73,7 @@ export class MultiplayerRaceClient {
   private activeSession: {
     code: string;
     playerId: string;
+    reconnectToken?: string;
     profile: MultiplayerProfile;
   } | null = null;
   private lastProfile: MultiplayerProfile | null = null;
@@ -317,6 +318,7 @@ export class MultiplayerRaceClient {
         type: 'room:rejoin',
         code: session.code,
         playerId: session.playerId,
+        reconnectToken: session.reconnectToken,
         profile: this.lastProfile ?? session.profile,
       }).catch(() => {
         this.scheduleWsReconnect();
@@ -346,6 +348,7 @@ export class MultiplayerRaceClient {
         this.activeSession = {
           code: msg.snapshot.code,
           playerId: msg.playerId,
+          reconnectToken: msg.reconnectToken ?? this.activeSession?.reconnectToken,
           profile: this.lastProfile,
         };
       }

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Compass, Flag, Play, Square, Timer } from 'lucide-react';
-import { BEACH_BOUNDS } from '../sim/catalog';
+import { BEACH_BOUNDS, computeOrangeZoneGeometry } from '../sim/catalog';
 import { getWindSpeedHex, sampleWindFieldAt } from '../sim/physics';
 import { formatCompassCardinal } from '../sim/realWind';
 import type { CourseMark, SimTelemetry, WindConfig } from '../sim/types';
@@ -164,8 +164,48 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
       }
     }
 
-    // 3. Course Legs & Buoys (when Banane or Triangle active)
+    // 3. Course Legs, ISRR Orange Zones & Buoys
     if (courseMode !== 'free' && courseMarks.length > 0) {
+      // 3a. ISRR-2019 Orange Zones (trapezoids + orange/blue impassable line [IM, TM])
+      courseMarks.forEach((mark, idx) => {
+        if (!mark.orangeZone) return;
+        const oz = computeOrangeZoneGeometry(courseMarks, idx);
+        if (!oz) return;
+
+        ctx.save();
+        ctx.beginPath();
+        oz.polygon.forEach((pt, pIdx) => {
+          const [px, py] = worldToMap(pt.x, pt.z);
+          if (pIdx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(249, 115, 22, 0.30)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.88)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Impassable line [IM, TM] highlighted in bold orange/blue
+        const [imX, imY] = worldToMap(oz.im.x, oz.im.z);
+        const [tmX, tmY] = worldToMap(oz.tm.x, oz.tm.z);
+        ctx.strokeStyle = '#f97316';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(imX, imY);
+        ctx.lineTo(tmX, tmY);
+        ctx.stroke();
+
+        ctx.setLineDash([2.5, 2.5]);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(imX, imY);
+        ctx.lineTo(tmX, tmY);
+        ctx.stroke();
+        ctx.restore();
+      });
+
       ctx.save();
       ctx.setLineDash([3, 3]);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
@@ -303,30 +343,53 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
       </div>
 
       {/* Quick Course Selector */}
-      <div className="mt-1.5 flex items-center gap-1">
-        <Flag className="w-3 h-3 text-slate-400 shrink-0 ml-0.5" aria-hidden="true" />
-        {(
-          [
-            { id: 'free', label: 'Libre' },
-            { id: 'test_2', label: '2B' },
-            { id: 'test_3', label: '3B' },
-            { id: 'banane', label: 'Ban.' },
-            { id: 'triangle', label: 'Tri.' },
-          ] as Array<{ id: QuickCourseMode; label: string }>
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onSelectCourseMode(item.id)}
-            className={`flex-1 py-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
-              courseMode === item.id
-                ? 'bg-sky-400 text-slate-950'
-                : 'bg-slate-900/90 text-slate-300 hover:text-white'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
+      <div className="mt-1.5 space-y-1">
+        <div className="flex items-center gap-1">
+          <Flag className="w-3 h-3 text-slate-400 shrink-0 ml-0.5" aria-hidden="true" />
+          {(
+            [
+              { id: 'free', label: 'Libre' },
+              { id: 'test_2', label: '2B' },
+              { id: 'test_3', label: '3B' },
+              { id: 'banane', label: 'Ban.' },
+              { id: 'triangle', label: 'Tri.' },
+            ] as Array<{ id: QuickCourseMode; label: string }>
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectCourseMode(item.id)}
+              className={`flex-1 py-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
+                courseMode === item.id
+                  ? 'bg-sky-400 text-slate-950'
+                  : 'bg-slate-900/90 text-slate-300 hover:text-white'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-1">
+          {(
+            [
+              { id: 'isrr_banane', label: 'ISRR Banane' },
+              { id: 'isrr_trapeze', label: 'ISRR Trapèze' },
+            ] as Array<{ id: QuickCourseMode; label: string }>
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectCourseMode(item.id)}
+              className={`py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                courseMode === item.id
+                  ? 'bg-orange-500 text-slate-950 border-orange-400'
+                  : 'bg-orange-950/35 text-orange-200 border-orange-400/25 hover:border-orange-400/55'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Lap Chrono Launcher Row (active whenever Banane or Triangle is selected) */}
@@ -334,7 +397,7 @@ export const BeachMinimap: React.FC<BeachMinimapProps> = ({
         <div className="mt-1.5 pt-1.5 border-t border-white/10 space-y-1.5">
           <div className="flex items-center justify-between gap-1">
             <div className="flex items-center gap-0.5 bg-slate-900/90 rounded-md p-0.5 border border-white/10">
-              {[1, 2, 3].map((laps) => (
+              {[1, 2, 3, 5].map((laps) => (
                 <button
                   key={laps}
                   type="button"

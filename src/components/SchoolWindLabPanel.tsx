@@ -327,18 +327,6 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={onToggleSailVectors}
-            className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              showSailVectors
-                ? 'bg-sky-700 border-sky-700 text-white'
-                : 'bg-white border-slate-300 text-slate-700'
-            }`}
-          >
-            <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            Flèches voile
-          </button>
-          <button
-            type="button"
             onClick={onToggleWindField}
             className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               showWindField

@@ -142,6 +142,7 @@ export type ClientToServerMessage =
       type: 'room:rejoin';
       code: string;
       playerId: string;
+      reconnectToken?: string;
       profile: MultiplayerProfile;
     }
   | {
@@ -194,6 +195,7 @@ export type ServerToClientMessage =
   | {
       type: 'room:joined';
       playerId: string;
+      reconnectToken?: string;
       snapshot: RaceRoomSnapshot;
     }
   | {
@@ -310,6 +312,10 @@ export function getMultiplayerGridOrigin(
       return { startX: 10, startZ: 62, nextX: 34, nextZ: -58 };
     case 'triangle':
       return { startX: 18, startZ: 90, nextX: 46, nextZ: -120 };
+    case 'isrr_banane':
+      return { startX: -6, startZ: 110, nextX: 6, nextZ: -145 };
+    case 'isrr_trapeze':
+      return { startX: 18, startZ: 112, nextX: 24, nextZ: -135 };
     case 'banane':
     default:
       return { startX: 0, startZ: 95, nextX: 6, nextZ: -135 };

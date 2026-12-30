@@ -17,8 +17,15 @@ import {
   type StageStudentRecord,
 } from '../src/sim/stageTypes.ts';
 
+import {
+  createSecretToken,
+  safeTokenEqual,
+  SlidingWindowRateLimiter,
+} from './securityUtils.ts';
+
 interface StageServerStudent extends StageStudentRecord {
   ws: WebSocket | null;
+  studentToken: string;
 }
 
 interface StageServerSession {
@@ -40,6 +47,8 @@ interface StageServerSession {
 }
 
 const MAX_STUDENTS_PER_STAGE = 45;
+const MAX_STAGE_SESSIONS = 60;
+const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
 const STAGE_IDLE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 function sendStageMsg(ws: WebSocket | null, msg: StageServerToClientMessage): void {
@@ -54,7 +63,7 @@ function sendStageMsg(ws: WebSocket | null, msg: StageServerToClientMessage): vo
 function buildStageSnapshot(session: StageServerSession): StageSessionSnapshot {
   const students: StageStudentRecord[] = [];
   for (const s of session.students.values()) {
-    const { ws: _ws, ...pub } = s;
+    const { ws: _ws, studentToken: _st, ...pub } = s;
     students.push({
       ...pub,
       completedModules: { ...pub.completedModules },
@@ -115,7 +124,7 @@ function sanitizeFinalCourseSec(raw: unknown): number | null {
 }
 
 export function createStageWebSocketServer(server: http.Server): WebSocketServer {
-  const stageWss = new WebSocketServer({ noServer: true });
+  const stageWss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
   const sessions = new Map<string, StageServerSession>();
 
   // Periodic keep-alive ping & stale session cleanup
@@ -143,6 +152,7 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
     let role: 'none' | 'host' | 'student' = 'none';
     let currentSession: StageServerSession | null = null;
     let currentStudentId: string | null = null;
+    const rateLimiter = new SlidingWindowRateLimiter();
 
     ws.on('error', () => {
       // Handled by close event
@@ -180,14 +190,38 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
       }
 
       if (msg.type === 'stage:create') {
+        if (!rateLimiter.allow('stage_ctrl', 8, 60_000)) {
+          sendStageMsg(ws, {
+            type: 'stage:error',
+            code: 'RATE_LIMITED',
+            message: 'Trop de séances créées récemment. Patiente une minute.',
+          });
+          return;
+        }
         detachCurrent();
+        if (sessions.size >= MAX_STAGE_SESSIONS) {
+          const nowCheck = Date.now();
+          for (const [existingCode, sess] of sessions.entries()) {
+            if (nowCheck - sess.lastActivityMs > STAGE_IDLE_TTL_MS || (!sess.hostWs && sess.students.size === 0)) {
+              sessions.delete(existingCode);
+            }
+          }
+          if (sessions.size >= MAX_STAGE_SESSIONS) {
+            sendStageMsg(ws, {
+              type: 'stage:error',
+              code: 'STAGE_CAPACITY',
+              message: 'Capacité maximale de séances simultanées atteinte. Réessaie plus tard.',
+            });
+            return;
+          }
+        }
         const preferred = msg.preferredCode ? sanitizeStageCode(msg.preferredCode) : '';
         let code =
           preferred.length >= 4 && !sessions.has(preferred) ? preferred : generateStageCode(6);
         while (sessions.has(code)) {
           code = generateStageCode(6);
         }
-        const hostToken = crypto.randomBytes(12).toString('hex');
+        const hostToken = createSecretToken(16);
         const now = Date.now();
         const session: StageServerSession = {
           code,
@@ -222,10 +256,11 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
       }
 
       if (msg.type === 'stage:resume_host') {
+        if (!rateLimiter.allow('stage_ctrl', 12, 60_000)) return;
         detachCurrent();
         const code = sanitizeStageCode(msg.code || '');
         const session = sessions.get(code);
-        if (!session || session.hostToken !== msg.hostToken) {
+        if (!session || !safeTokenEqual(session.hostToken, msg.hostToken)) {
           sendStageMsg(ws, {
             type: 'stage:error',
             code: 'STAGE_NOT_FOUND',
@@ -291,6 +326,7 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
       }
 
       if (msg.type === 'stage:join_student') {
+        if (!rateLimiter.allow('stage_ctrl', 12, 60_000)) return;
         detachCurrent();
         const code = sanitizeStageCode(msg.code || '');
         const session = sessions.get(code);
@@ -302,12 +338,18 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
           });
           return;
         }
-        const safeStudentId =
+        let safeStudentId =
           typeof msg.studentId === 'string' && /^[a-zA-Z0-9_-]{4,48}$/.test(msg.studentId)
             ? msg.studentId
             : `st_${crypto.randomBytes(6).toString('hex')}`;
 
-        const existing = session.students.get(safeStudentId);
+        let existing = session.students.get(safeStudentId);
+        // Prevent spoofing another student's ID: require the secret studentToken to reclaim an existing record
+        if (existing && !safeTokenEqual(existing.studentToken, msg.studentToken)) {
+          safeStudentId = `st_${crypto.randomBytes(8).toString('hex')}`;
+          existing = undefined;
+        }
+
         if (!existing && session.students.size >= MAX_STUDENTS_PER_STAGE) {
           sendStageMsg(ws, {
             type: 'stage:error',
@@ -326,6 +368,7 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
           ? msg.currentActivity
           : 'intro';
 
+        let issuedStudentToken: string;
         if (existing) {
           existing.ws = ws;
           existing.connected = true;
@@ -349,7 +392,9 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
                 ? safeFinalSec
                 : Math.min(existing.bestFinalCourseSec, safeFinalSec);
           }
+          issuedStudentToken = existing.studentToken;
         } else {
+          issuedStudentToken = createSecretToken(16);
           session.students.set(safeStudentId, {
             id: safeStudentId,
             name: safeName,
@@ -362,6 +407,7 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
             bestFinalCourseSec: safeFinalSec,
             source: 'live',
             ws,
+            studentToken: issuedStudentToken,
           });
         }
 
@@ -373,6 +419,7 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
         sendStageMsg(ws, {
           type: 'stage:student_joined',
           studentId: safeStudentId,
+          studentToken: issuedStudentToken,
           snapshot: buildStageSnapshot(session),
         });
         broadcastStageSnapshot(session);
@@ -380,6 +427,7 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
       }
 
       if (msg.type === 'stage:student_progress') {
+        if (!rateLimiter.allow('stage_prog', 15, 10_000)) return;
         if (role !== 'student' || !currentSession || !currentStudentId) return;
         const st = currentSession.students.get(currentStudentId);
         if (!st) return;

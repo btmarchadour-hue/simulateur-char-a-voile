@@ -414,12 +414,35 @@ export async function updateCloudStageFields(
 }
 
 /**
- * Deletes a cloud stage owned by the instructor.
+ * Deletes a cloud stage owned by the instructor along with its student submissions subcollection.
  */
 export async function deleteCloudStage(rawCode: string): Promise<void> {
   const code = sanitizeStageCode(rawCode);
   const path = `school_stages/${code}`;
+  const user = auth.currentUser;
+  const email = user?.email ? normalizeEmailKey(user.email) : '';
+  const isRoot = isBootstrappedAdminEmail(email);
   try {
+    if (user) {
+      const subQuery = isRoot
+        ? query(
+            collection(db, 'school_stages', code, 'submissions'),
+            where('stageCode', '==', code),
+            limit(60),
+          )
+        : query(
+            collection(db, 'school_stages', code, 'submissions'),
+            where('stageCode', '==', code),
+            where('stageOwnerUid', '==', user.uid),
+            limit(60),
+          );
+      try {
+        const subSnap = await getDocs(subQuery);
+        await Promise.all(subSnap.docs.map((d) => deleteDoc(d.ref)));
+      } catch {
+        // Proceed with parent deletion even if subcollection is empty or already removed
+      }
+    }
     await deleteDoc(doc(db, 'school_stages', code));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);

@@ -19,6 +19,21 @@ class AppErrorBoundary extends React.Component<
 
   render() {
     if (this.state.error) {
+      const safeMessage = (() => {
+        const raw = this.state.error?.message || 'Erreur inattendue';
+        if (raw.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(raw) as { error?: unknown };
+            if (typeof parsed.error === 'string' && parsed.error.trim()) {
+              return parsed.error.slice(0, 180);
+            }
+          } catch {
+            // fall through
+          }
+          return 'Erreur de synchronisation avec le serveur.';
+        }
+        return raw.slice(0, 180);
+      })();
       return (
         <div className="w-full h-[100dvh] bg-[#0b121e] text-slate-100 flex items-center justify-center p-6">
           <div className="max-w-sm w-full rounded-2xl bg-slate-900 border border-white/15 p-5 text-center space-y-3 shadow-2xl">
@@ -30,7 +45,7 @@ class AppErrorBoundary extends React.Component<
               ci-dessous pour relancer proprement.
             </p>
             <p className="text-[11px] font-mono text-amber-300/90 bg-slate-950/70 rounded-lg p-2 break-words">
-              {this.state.error.message || 'Erreur inattendue'}
+              {safeMessage}
             </p>
             <button
               type="button"

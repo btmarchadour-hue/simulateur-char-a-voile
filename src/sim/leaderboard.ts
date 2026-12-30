@@ -12,6 +12,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -81,6 +82,10 @@ export function getCourseDisplayName(courseId: QuickCourseMode): string {
       return 'Grande Banane';
     case 'triangle':
       return 'Grand Triangle';
+    case 'isrr_banane':
+      return 'Banane ISRR';
+    case 'isrr_trapeze':
+      return 'Trapèze ISRR';
     default:
       return 'Plage libre';
   }
@@ -109,6 +114,12 @@ export function getCourseMedalTargets(
       break;
     case 'triangle':
       baseLapGold = 68;
+      break;
+    case 'isrr_banane':
+      baseLapGold = 58;
+      break;
+    case 'isrr_trapeze':
+      baseLapGold = 72;
       break;
     default:
       baseLapGold = 45;
@@ -286,9 +297,10 @@ export async function signOutClub(): Promise<void> {
 }
 
 /**
- * Fetches up to 40 public leaderboard entries for a given category and sorts them client-side
- * (avoids requiring custom composite Firestore indexes while strictly enforcing `isPublic == true`
- * and bounded query limits).
+ * Fetches up to 50 public leaderboard entries for a given category.
+ * Attempts server-side `orderBy` first so top scores are never dropped when a category
+ * exceeds 50 pilots, and automatically falls back to an index-free bounded query if the
+ * composite index is not provisioned yet.
  */
 export async function fetchClubLeaderboard(
   categoryKey: string,
@@ -296,14 +308,40 @@ export async function fetchClubLeaderboard(
 ): Promise<ClubLeaderboardEntry[]> {
   const safeKey = sanitizeCategoryKey(categoryKey);
   const path = 'leaderboard_entries';
+  const colRef = collection(db, path);
+  const orderField =
+    mode === 'speed30' ? 'peakSpeedKmh' : mode === 'twowheel' ? 'twoWheelSec' : 'timeSec';
+  const orderDir: 'asc' | 'desc' = mode === 'speed30' || mode === 'twowheel' ? 'desc' : 'asc';
+
   try {
-    const q = query(
-      collection(db, path),
-      where('isPublic', '==', true),
-      where('categoryKey', '==', safeKey),
-      limit(40),
-    );
-    const snap = await getDocs(q);
+    let snap;
+    try {
+      const orderedQuery = query(
+        colRef,
+        where('isPublic', '==', true),
+        where('categoryKey', '==', safeKey),
+        orderBy(orderField, orderDir),
+        limit(50),
+      );
+      snap = await getDocs(orderedQuery);
+    } catch (orderedErr) {
+      const code =
+        typeof orderedErr === 'object' && orderedErr !== null && 'code' in orderedErr
+          ? String((orderedErr as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'failed-precondition' || code === 'invalid-argument') {
+        const fallbackQuery = query(
+          colRef,
+          where('isPublic', '==', true),
+          where('categoryKey', '==', safeKey),
+          limit(50),
+        );
+        snap = await getDocs(fallbackQuery);
+      } else {
+        throw orderedErr;
+      }
+    }
+
     const entries: ClubLeaderboardEntry[] = [];
     snap.forEach((docSnap) => {
       const d = docSnap.data();
@@ -408,6 +446,11 @@ export async function submitClubScore(
   const docPath = `leaderboard_entries/${entryId}`;
   const ref = doc(db, 'leaderboard_entries', entryId);
 
+  const rawTimeSec = Math.max(0, Math.min(3600, Number(input.timeSec.toFixed(2))));
+  if ((input.mode === 'chrono' || input.mode === 'daily') && rawTimeSec < 5) {
+    return { saved: false, improved: false, rank: null, total: 0 };
+  }
+
   const sanitized = {
     uid: user.uid,
     pilotName: sanitizePilotNickname(input.pilotName || user.displayName || 'Pilote CVBM'),
@@ -417,7 +460,7 @@ export async function submitClubScore(
     mode: input.mode,
     courseId: input.courseId,
     laps: Math.max(0, Math.min(10, Math.round(input.laps))),
-    timeSec: Math.max(0, Math.min(3600, Number(input.timeSec.toFixed(2)))),
+    timeSec: rawTimeSec,
     peakSpeedKmh: Math.max(0, Math.min(140, Number(input.peakSpeedKmh.toFixed(1)))),
     twoWheelSec: Math.max(0, Math.min(600, Number(input.twoWheelSec.toFixed(2)))),
     medal: input.medal,

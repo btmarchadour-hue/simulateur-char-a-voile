@@ -126,7 +126,7 @@ export const VOICE_CLIP_CATALOG: VoiceClipDescriptor[] = [
     group: 'atelier',
     title: 'Atelier 10 · Labo des allures & vecteurs vent',
     suggestedScript:
-      'Observe les trois flèches devant le char : vent réel en bleu, vent vitesse en jaune et vent apparent en rouge.',
+      'Observe le vent en direct : les lignes bleues montrent le vent réel, et la flèche orange devant le char montre le vent apparent que ressent ta voile.',
   },
   {
     key: 'right_of_way',
@@ -206,7 +206,58 @@ export function blobToAudioDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export async function listVoiceClips(): Promise<Record<string, VoiceClipRecord>> {
+const VOICE_CLIPS_CACHE_KEY = 'cvbm_voice_clips_cache_v1';
+const VOICE_CLIPS_CACHE_TTL_MS = 30 * 60 * 1000;
+let memoryVoiceClipsCache: { fetchedAt: number; clips: Record<string, VoiceClipRecord> } | null = null;
+
+function readCachedVoiceClips(): Record<string, VoiceClipRecord> | null {
+  const now = Date.now();
+  if (memoryVoiceClipsCache && now - memoryVoiceClipsCache.fetchedAt < VOICE_CLIPS_CACHE_TTL_MS) {
+    return memoryVoiceClipsCache.clips;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(VOICE_CLIPS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { fetchedAt?: number; clips?: Record<string, VoiceClipRecord> };
+    if (
+      typeof parsed.fetchedAt === 'number' &&
+      now - parsed.fetchedAt < VOICE_CLIPS_CACHE_TTL_MS &&
+      parsed.clips &&
+      typeof parsed.clips === 'object'
+    ) {
+      memoryVoiceClipsCache = { fetchedAt: parsed.fetchedAt, clips: parsed.clips };
+      return parsed.clips;
+    }
+  } catch {
+    // ignore storage access/quota errors
+  }
+  return null;
+}
+
+function writeCachedVoiceClips(clips: Record<string, VoiceClipRecord>): void {
+  const payload = { fetchedAt: Date.now(), clips };
+  memoryVoiceClipsCache = payload;
+  try {
+    window.sessionStorage.setItem(VOICE_CLIPS_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // sessionStorage may be full if many clips are recorded; keep in-memory cache
+  }
+}
+
+export function invalidateVoiceClipsCache(): void {
+  memoryVoiceClipsCache = null;
+  try {
+    window.sessionStorage.removeItem(VOICE_CLIPS_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function listVoiceClips(options?: { forceRefresh?: boolean }): Promise<Record<string, VoiceClipRecord>> {
+  if (!options?.forceRefresh) {
+    const cached = readCachedVoiceClips();
+    if (cached) return { ...cached };
+  }
   try {
     const q = query(collection(db, 'voice_clips'), limit(30));
     const snap = await getDocs(q);
@@ -230,6 +281,7 @@ export async function listVoiceClips(): Promise<Record<string, VoiceClipRecord>>
         updatedAtMs: toMillis(d.updatedAt),
       };
     });
+    writeCachedVoiceClips(out);
     return out;
   } catch {
     return {};
@@ -261,6 +313,7 @@ export async function saveVoiceClip(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `voice_clips/${params.clipKey}`);
   }
+  invalidateVoiceClipsCache();
   return {
     clipKey: params.clipKey,
     audioDataUrl: params.audioDataUrl,
@@ -281,4 +334,5 @@ export async function deleteVoiceClip(clipKey: VoiceClipKey): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `voice_clips/${clipKey}`);
   }
+  invalidateVoiceClipsCache();
 }

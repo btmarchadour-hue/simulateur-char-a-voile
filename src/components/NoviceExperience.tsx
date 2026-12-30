@@ -12,7 +12,6 @@ import {
   Home,
   MoreHorizontal,
   Music,
-  Navigation,
   Pause,
   Play,
   QrCode,
@@ -27,6 +26,7 @@ import {
   Wind,
   X,
 } from 'lucide-react';
+import { describeRelativeWind, WindVaneGauge } from './WindVaneGauge';
 import type { AppUiMode } from '../sim/mobileMotion';
 import { downloadClubDiplomaPng } from '../sim/diplomaGenerator';
 import {
@@ -55,6 +55,7 @@ import {
   type NoviceSmoothGybeStageId,
   type NoviceTwoWheelsStageId,
   type NoviceUpwindTackStageId,
+  type SmoothGybeHudState,
 } from '../sim/noviceDemo';
 import {
   ALL_SCHOOL_MODULE_IDS,
@@ -104,6 +105,7 @@ interface NoviceExperienceProps {
   upwindTackCount: number;
   upwindDistM: number;
   smoothGybeStage: NoviceSmoothGybeStageId;
+  smoothGybeHud: SmoothGybeHudState;
   apparentWindStage: NoviceApparentWindStageId;
   apparentWindHoldSec: number;
   rightOfWayStage: NoviceRightOfWayStageId;
@@ -170,6 +172,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   upwindTackCount,
   upwindDistM,
   smoothGybeStage,
+  smoothGybeHud,
   apparentWindStage,
   apparentWindHoldSec,
   rightOfWayStage,
@@ -1713,9 +1716,11 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   const speedKmh = telemetry ? Math.round(telemetry.speedKmh) : 0;
   const trueWindFrom = telemetry ? telemetry.trueWindFromDeg : labWindFromDeg;
   const headingDeg = telemetry ? telemetry.headingDeg : 0;
-  const absTwa = Math.abs((((trueWindFrom - headingDeg) % 360) + 540) % 360 - 180);
+  const trueWindRelDeg = trueWindFrom - headingDeg;
+  const apparentWindRelDeg = telemetry ? telemetry.apparentWindRelDeg : trueWindRelDeg;
+  const absTwa = Math.abs((((trueWindRelDeg) % 360) + 540) % 360 - 180);
   const pointOfSail = classifyPointOfSail(absTwa);
-  const windArrowDeg = telemetry ? telemetry.trueWindFromDeg - telemetry.headingDeg + 180 : 90;
+  const windSide = describeRelativeWind(trueWindRelDeg);
   const compactHint = isNarrowPortrait || isShortLandscape;
   const isWindLab = activity === 'wind_lab';
 
@@ -1779,26 +1784,28 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
 
           <div className="w-px h-5 sm:h-6 bg-slate-200" aria-hidden="true" />
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <span
-              className={`${
-                isShortLandscape ? 'w-6 h-6' : 'w-7 h-7'
-              } rounded-full bg-sky-100 border border-sky-300 flex items-center justify-center shrink-0`}
-              title="Direction du vent"
-            >
-              <Navigation
-                className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-700 fill-sky-600/25 transition-transform duration-150"
-                style={{ transform: `rotate(${windArrowDeg}deg)` }}
-                aria-hidden="true"
-              />
-            </span>
+          <div className="flex items-center gap-2">
+            <WindVaneGauge
+              trueWindRelDeg={trueWindRelDeg}
+              apparentWindRelDeg={apparentWindRelDeg}
+              boomAngleDeg={telemetry?.boomAngleDeg ?? 0}
+              theme="light"
+              size={isShortLandscape ? 44 : isNarrowPortrait ? 50 : 60}
+              title="Flux de vent (char pointé vers le haut) · Flèches bleues : sens du vent réel · Voile en direct · Repère orange : vent apparent"
+            />
             <div className="leading-tight">
               <div className="font-mono-tabular text-[11px] sm:text-xs font-bold text-slate-900 whitespace-nowrap flex items-center gap-1.5">
+                <span className={windSide.lightColor}>
+                  {isNarrowPortrait ? windSide.shortLabel : windSide.label}
+                </span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
                 <span>{telemetry ? Math.round(telemetry.trueWindKts) : Math.round(labWindKts)} nds</span>
                 {!isNarrowPortrait && (
                   <>
                     <span className="text-slate-300" aria-hidden="true">·</span>
-                    <span style={{ color: pointOfSail.accentHex }}>{pointOfSail.shortLabel}</span>
+                    <span style={{ color: pointOfSail.accentHex }}>
+                      {pointOfSail.shortLabel}
+                    </span>
                   </>
                 )}
               </div>
@@ -1826,22 +1833,6 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             >
               <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Rose 3D</span>
-            </button>
-          )}
-
-          {!isShortLandscape && !isNarrowPortrait && !isWindLab && (
-            <button
-              type="button"
-              onClick={onToggleSailVectors}
-              title="Afficher ou masquer les vecteurs Vent réel, Vitesse et Apparent autour du char"
-              className={`hidden sm:flex min-h-[42px] px-3 rounded-xl border text-xs font-bold items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm ${
-                showSailVectors
-                  ? 'bg-sky-700 border-sky-700 text-white'
-                  : 'bg-[#f8fafc]/95 border-slate-900/12 text-slate-700'
-              }`}
-            >
-              <Wind className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              Vecteurs vent
             </button>
           )}
 
@@ -1986,22 +1977,6 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             <button
               type="button"
               onClick={() => {
-                onToggleSailVectors();
-                setMoreMenuOpen(false);
-              }}
-              className="w-full min-h-[44px] px-3 rounded-xl hover:bg-slate-100 text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer"
-            >
-              <span className="flex items-center gap-2">
-                <Wind className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
-                Vecteurs vent 3D
-              </span>
-              <span className={showSailVectors ? 'text-sky-700 font-bold' : 'text-slate-400'}>
-                {showSailVectors ? 'On' : 'Off'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
                 onRightYacht();
                 setMoreMenuOpen(false);
               }}
@@ -2108,8 +2083,9 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             activity === 'two_wheels' && twoWheelsStage === 'balancing' && twoWheelsHeelDeg >= 28;
           const isCleanStartWarn = activity === 'clean_start' && cleanStartStallWarn;
           const isSoftSandWarn = activity === 'beach_hazards' && beachHazardsInSoftSand;
+          const isGybeWrongWay = activity === 'smooth_gybe' && smoothGybeHud.wrongWayTack;
           const isUrgentBanner =
-            isUrgentGust || isTwoWheelsWarning || isCleanStartWarn || isSoftSandWarn;
+            isUrgentGust || isTwoWheelsWarning || isCleanStartWarn || isSoftSandWarn || isGybeWrongWay;
 
           const turnCueLabel =
             finalCourseHud.turnCue === 'left'
@@ -2155,10 +2131,30 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
               bannerTitle = currentUpwindTackSpec.title;
               bannerInstruction = currentUpwindTackSpec.instruction;
               break;
-            case 'smooth_gybe':
-              bannerTitle = currentSmoothGybeSpec.title;
-              bannerInstruction = currentSmoothGybeSpec.instruction;
+            case 'smooth_gybe': {
+              const gybeNum = Math.min(smoothGybeHud.completedCount + 1, smoothGybeHud.totalCount);
+              const dirLabel =
+                smoothGybeHud.turnSide === 'right' ? 'à droite → dune' : 'à gauche ← dune';
+              if (smoothGybeHud.wrongWayTack) {
+                bannerTitle = `Empannage ${gybeNum}/${smoothGybeHud.totalCount} · Mauvais côté (virement) !`;
+                bannerInstruction =
+                  smoothGybeHud.turnSide === 'right'
+                    ? 'Tu remontes face au vent ! Tourne à droite côté dune pour passer vent dans le dos.'
+                    : 'Tu remontes face au vent ! Tourne à gauche côté dune pour passer vent dans le dos.';
+              } else if (smoothGybeStage === 'approach_broad') {
+                bannerTitle = `Empannage ${gybeNum}/${smoothGybeHud.totalCount} · Vers ${smoothGybeHud.buoyLabel}`;
+                bannerInstruction = `Prends de l’élan vers la bouée puis prépare-toi à contourner large ${dirLabel}.`;
+              } else if (smoothGybeStage === 'gybe_through') {
+                bannerTitle = `Empannage ${gybeNum}/${smoothGybeHud.totalCount} · Tourne ${dirLabel}`;
+                bannerInstruction = smoothGybeHud.sheetOk
+                  ? `Écoute OK ! Fais une belle courbe large ${dirLabel} jusqu’au vent dans le dos.`
+                  : `Choque un peu l’écoute (≤ 60 %) et tourne large ${dirLabel} dos au vent !`;
+              } else {
+                bannerTitle = currentSmoothGybeSpec.title;
+                bannerInstruction = currentSmoothGybeSpec.instruction;
+              }
               break;
+            }
             case 'apparent_wind':
               bannerTitle = currentApparentWindSpec.title;
               bannerInstruction = currentApparentWindSpec.instruction;
@@ -2342,6 +2338,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                         {bannerTitle}
                         {activity === 'parking_garage' ? ` · ${parkingDistM} m` : ''}
                         {activity === 'upwind_tack' ? ` · ${upwindDistM} m` : ''}
+                        {activity === 'smooth_gybe' ? ` · ${smoothGybeHud.distToBuoyM} m` : ''}
                         {activity === 'right_of_way' ? ` · ${rightOfWayDistM} m` : ''}
                         {activity === 'beach_hazards' ? ` · ${beachHazardsDistM} m` : ''}
                       </span>
@@ -2398,6 +2395,16 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                             · {upwindDistM} m · Virements : {upwindTackCount}
                           </span>
                         )}
+                        {activity === 'smooth_gybe' && (
+                          <span
+                            className={`font-mono-tabular ${
+                              isUrgentBanner ? 'text-amber-100' : 'text-emerald-700'
+                            }`}
+                          >
+                            · {smoothGybeHud.distToBuoyM} m · {smoothGybeHud.completedCount}/
+                            {smoothGybeHud.totalCount} validés
+                          </span>
+                        )}
                         {activity === 'right_of_way' && (
                           <span className="font-mono-tabular text-emerald-700">
                             · Arrivée {rightOfWayDistM} m
@@ -2422,6 +2429,59 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                       >
                         {bannerInstruction}
                       </p>
+
+                      {/* Integrated 3-Gybe Guided Step Strip */}
+                      {activity === 'smooth_gybe' && (
+                        <div className="mt-1.5 pt-1.5 border-t border-slate-900/10 flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 text-[10.5px] font-semibold">
+                          <span
+                            className={
+                              smoothGybeStage === 'approach_broad'
+                                ? isUrgentBanner
+                                  ? 'text-white font-bold'
+                                  : 'text-sky-800 font-bold'
+                                : isUrgentBanner
+                                  ? 'text-amber-100'
+                                  : 'text-emerald-700'
+                            }
+                          >
+                            {smoothGybeStage === 'approach_broad' ? '1. Élan' : '✓ 1. Élan'}
+                          </span>
+                          <span aria-hidden="true" className="opacity-35">→</span>
+                          <span
+                            className={
+                              smoothGybeStage === 'gybe_through'
+                                ? isUrgentBanner
+                                  ? 'text-white font-bold'
+                                  : 'text-sky-800 font-bold'
+                                : smoothGybeStage === 'stabilize_exit'
+                                  ? 'text-emerald-700'
+                                  : isUrgentBanner
+                                    ? 'text-amber-100/80'
+                                    : 'text-slate-400'
+                            }
+                          >
+                            {smoothGybeStage === 'stabilize_exit'
+                              ? '✓ 2. Dos au vent'
+                              : smoothGybeStage === 'gybe_through'
+                                ? smoothGybeHud.sheetOk
+                                  ? '2. Écoute OK · Tourne'
+                                  : '2. Choque ≤ 60 % !'
+                                : '2. Choquer & Dos au vent'}
+                          </span>
+                          <span aria-hidden="true" className="opacity-35">→</span>
+                          <span
+                            className={
+                              smoothGybeStage === 'stabilize_exit'
+                                ? 'text-sky-800 font-bold'
+                                : isUrgentBanner
+                                  ? 'text-amber-100/80'
+                                  : 'text-slate-400'
+                            }
+                          >
+                            3. Nouveau bord
+                          </span>
+                        </div>
+                      )}
 
                       {/* Integrated Live Apparent Wind 6.0s Optimal Trim Bar */}
                       {activity === 'apparent_wind' && (
@@ -2701,27 +2761,6 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                     <RotateCcw className="w-4 h-4" aria-hidden="true" />
                     Retour au départ
                   </button>
-                </div>
-              )}
-
-              {/* Compact 3D Wind Triangle Legend (bottom-center when 3D vectors are active) */}
-              {showSailVectors && !isDrillFault && !isVictory && !isShortLandscape && (
-                <div
-                  className="fixed left-1/2 -translate-x-1/2 z-15 pointer-events-none hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-[#0b121e]/85 border border-white/15 text-[11px] font-semibold text-white shadow-md whitespace-nowrap"
-                  style={{ bottom: 'max(0.9rem, env(safe-area-inset-bottom))' }}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0" />
-                    Vent réel
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0" />
-                    Vent vitesse
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
-                    Vent apparent
-                  </span>
                 </div>
               )}
             </>

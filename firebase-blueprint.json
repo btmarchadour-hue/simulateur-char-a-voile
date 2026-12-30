@@ -46,7 +46,7 @@
         "courseId": {
           "type": "string",
           "description": "Course identifier",
-          "enum": ["free", "test_2", "test_3", "banane", "triangle"]
+          "enum": ["free", "test_2", "test_3", "banane", "triangle", "isrr_banane", "isrr_trapeze"]
         },
         "laps": {
           "type": "integer",

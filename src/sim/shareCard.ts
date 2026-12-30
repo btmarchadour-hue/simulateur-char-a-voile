@@ -37,6 +37,8 @@ const VALID_COURSES: ReadonlySet<string> = new Set([
   'test_3',
   'banane',
   'triangle',
+  'isrr_banane',
+  'isrr_trapeze',
 ]);
 
 export function parseChallengeFromUrl(): IncomingChallenge | null {

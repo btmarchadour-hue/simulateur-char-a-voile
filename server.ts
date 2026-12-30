@@ -21,7 +21,15 @@ import {
   renderOAuthCallbackHtml,
   saveSpotifySession,
 } from './server/spotifyOAuth.ts';
+import {
+  createCryptographicId,
+  createSecretToken,
+  safeTokenEqual,
+  SlidingWindowRateLimiter,
+  validateRaceFinishTime,
+} from './server/securityUtils.ts';
 import { createStageWebSocketServer } from './server/stageServer.ts';
+import { getCachedFrenchSpotsWeather } from './server/weatherCache.ts';
 import type {
   ClientToServerMessage,
   MultiplayerProfile,
@@ -48,6 +56,7 @@ import {
 interface ServerPlayer extends RacePlayerState {
   ws: WebSocket | null;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
+  reconnectToken: string;
 }
 
 interface ServerRoom {
@@ -71,13 +80,15 @@ interface ServerRoom {
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS_PER_ROOM = 12;
+const MAX_ROOMS = 60;
+const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
 /** Keep disconnected mobile players & rooms alive for 3 minutes (e.g. switching to WhatsApp to share code) */
 const RECONNECT_GRACE_MS = 180_000;
 const MIN_JOIN_BUFFER_MS = 25_000;
 const rooms = new Map<string, ServerRoom>();
 
 function createPlayerId(): string {
-  return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  return createCryptographicId('p', 8);
 }
 
 function sendRawSafe(ws: WebSocket | null, payload: string): void {
@@ -109,7 +120,7 @@ function setRoomEvent(room: ServerRoom, kind: RaceRoomEventKind, actorName?: str
 function buildSnapshot(room: ServerRoom): RaceRoomSnapshot {
   const players: RacePlayerState[] = [];
   for (const p of room.players.values()) {
-    const { ws: _ws, disconnectTimer: _dt, ...publicState } = p;
+    const { ws: _ws, disconnectTimer: _dt, reconnectToken: _rt, ...publicState } = p;
     players.push(publicState);
   }
   players.sort((a, b) => a.gridSlot - b.gridSlot);
@@ -295,6 +306,7 @@ function makeDefaultPlayer(
     id,
     ws,
     disconnectTimer: null,
+    reconnectToken: createSecretToken(16),
     connected: true,
     ready: false,
     name: sanitizePilotName(profile.name),
@@ -384,7 +396,7 @@ async function startServer(): Promise<void> {
   const app = express();
   // Trust Nginx TLS proxy so Secure; SameSite=None cookies work inside the AI Studio iframe
   app.set('trust proxy', 1);
-  app.use(express.json());
+  app.use(express.json({ limit: '64kb' }));
   app.use(cookieParser());
 
   const server = http.createServer(app);
@@ -393,6 +405,7 @@ async function startServer(): Promise<void> {
     httpOnly: true,
     secure: true,
     sameSite: 'none' as const,
+    partitioned: true,
     path: '/',
   };
 
@@ -400,6 +413,7 @@ async function startServer(): Promise<void> {
     httpOnly: true,
     secure: true,
     sameSite: 'none' as const,
+    partitioned: true,
     path: '/auth/callback',
   };
 
@@ -408,6 +422,17 @@ async function startServer(): Promise<void> {
     let totalPlayers = 0;
     for (const r of rooms.values()) totalPlayers += r.players.size;
     res.json({ ok: true, activeRooms: rooms.size, totalPlayers });
+  });
+
+  // Batched + cached live coastal wind endpoint (cuts browser Open-Meteo calls by >95%)
+  app.get('/api/weather', async (_req, res) => {
+    try {
+      const payload = await getCachedFrenchSpotsWeather();
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.json(payload);
+    } catch {
+      res.status(500).json({ error: 'Météo temporairement indisponible.' });
+    }
   });
 
   // Live directory of public multiplayer race rooms (1-tap join like WindGP)
@@ -655,7 +680,7 @@ async function startServer(): Promise<void> {
   });
 
   // Authoritative WebSocket Servers: Multiplayer Racing (/ws/race) + School Stage Classroom (/ws/stage)
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
   const stageWss = createStageWebSocketServer(server);
 
   server.on('upgrade', (request, socket, head) => {
@@ -688,6 +713,7 @@ async function startServer(): Promise<void> {
   wss.on('connection', (ws) => {
     let playerId = createPlayerId();
     let currentRoom: ServerRoom | null = null;
+    const rateLimiter = new SlidingWindowRateLimiter();
 
     // Prevent unhandled mobile TCP reset errors from crashing the server & wiping active rooms
     ws.on('error', () => {
@@ -712,7 +738,32 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'room:create') {
+        if (!rateLimiter.allow('room_ctrl', 10, 30_000)) {
+          sendJson(ws, {
+            type: 'room:error',
+            message: 'Trop de requêtes de salon. Patiente quelques secondes.',
+          });
+          return;
+        }
         if (currentRoom) removePlayerFromRoom(currentRoom, playerId);
+
+        if (rooms.size >= MAX_ROOMS) {
+          for (const [existingCode, existingRoom] of rooms.entries()) {
+            const hasConnected = Array.from(existingRoom.players.values()).some((p) => p.connected);
+            if (!hasConnected) {
+              clearRoomWaitTimer(existingRoom);
+              if (existingRoom.countdownTimer) clearTimeout(existingRoom.countdownTimer);
+              rooms.delete(existingCode);
+            }
+          }
+          if (rooms.size >= MAX_ROOMS) {
+            sendJson(ws, {
+              type: 'room:error',
+              message: 'Serveur de régates complet pour le moment. Réessaie dans un instant.',
+            });
+            return;
+          }
+        }
 
         let code = msg.requestedCode ? sanitizeRoomCode(msg.requestedCode) : '';
         if (code.length < 3 || rooms.has(code)) {
@@ -737,7 +788,9 @@ async function startServer(): Promise<void> {
             courseMode:
               msg.settings.courseMode === 'triangle' ||
               msg.settings.courseMode === 'test_2' ||
-              msg.settings.courseMode === 'test_3'
+              msg.settings.courseMode === 'test_3' ||
+              msg.settings.courseMode === 'isrr_banane' ||
+              msg.settings.courseMode === 'isrr_trapeze'
                 ? msg.settings.courseMode
                 : 'banane',
             laps: Math.max(1, Math.min(5, Math.round(msg.settings.laps || 2))),
@@ -778,12 +831,14 @@ async function startServer(): Promise<void> {
         sendJson(ws, {
           type: 'room:joined',
           playerId,
+          reconnectToken: player.reconnectToken,
           snapshot: buildSnapshot(room),
         });
         return;
       }
 
       if (msg.type === 'room:rejoin') {
+        if (!rateLimiter.allow('room_ctrl', 12, 30_000)) return;
         const code = sanitizeRoomCode(msg.code || '');
         const room = rooms.get(code);
         if (!room) {
@@ -795,6 +850,13 @@ async function startServer(): Promise<void> {
         }
         const existing = room.players.get(msg.playerId);
         if (existing) {
+          if (!safeTokenEqual(existing.reconnectToken, msg.reconnectToken)) {
+            sendJson(ws, {
+              type: 'room:error',
+              message: 'Reconnexion refusée : jeton de session invalide. Rejoins le salon normalement.',
+            });
+            return;
+          }
           if (existing.disconnectTimer) {
             clearTimeout(existing.disconnectTimer);
             existing.disconnectTimer = null;
@@ -820,6 +882,7 @@ async function startServer(): Promise<void> {
           sendJson(ws, {
             type: 'room:joined',
             playerId,
+            reconnectToken: existing.reconnectToken,
             snapshot: buildSnapshot(room),
           });
           broadcastSnapshot(room, playerId);
@@ -849,6 +912,7 @@ async function startServer(): Promise<void> {
         sendJson(ws, {
           type: 'room:joined',
           playerId,
+          reconnectToken: rejoined.reconnectToken,
           snapshot: buildSnapshot(room),
         });
         broadcastSnapshot(room, playerId);
@@ -856,6 +920,13 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'room:join') {
+        if (!rateLimiter.allow('room_ctrl', 12, 30_000)) {
+          sendJson(ws, {
+            type: 'room:error',
+            message: 'Trop de tentatives. Patiente quelques secondes.',
+          });
+          return;
+        }
         if (currentRoom) removePlayerFromRoom(currentRoom, playerId);
 
         const code = sanitizeRoomCode(msg.code || '');
@@ -904,6 +975,7 @@ async function startServer(): Promise<void> {
         sendJson(ws, {
           type: 'room:joined',
           playerId,
+          reconnectToken: player.reconnectToken,
           snapshot: buildSnapshot(room),
         });
         broadcastSnapshot(room, playerId);
@@ -923,7 +995,9 @@ async function startServer(): Promise<void> {
           s.courseMode === 'banane' ||
           s.courseMode === 'triangle' ||
           s.courseMode === 'test_2' ||
-          s.courseMode === 'test_3'
+          s.courseMode === 'test_3' ||
+          s.courseMode === 'isrr_banane' ||
+          s.courseMode === 'isrr_trapeze'
         ) {
           room.settings.courseMode = s.courseMode;
         }
@@ -1036,6 +1110,7 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'room:chat') {
+        if (!rateLimiter.allow('chat', 6, 10_000)) return;
         const text = sanitizeChatText(msg.text || '');
         if (!text) return;
         room.chatSeq += 1;
@@ -1076,6 +1151,7 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'player:state') {
+        if (!rateLimiter.allow('state', 40, 1_000)) return;
         const st = msg.state;
         player.x = Number.isFinite(st.x) ? st.x : player.x;
         player.z = Number.isFinite(st.z) ? st.z : player.z;
@@ -1110,14 +1186,14 @@ async function startServer(): Promise<void> {
 
       if (msg.type === 'player:finish') {
         if (room.phase !== 'running' || player.finished) return;
+        const check = validateRaceFinishTime(
+          room.raceStartedAtMs,
+          msg.finishTimeSec,
+          room.settings.laps,
+        );
+        if (!check.valid) return;
         player.finished = true;
-        const authoritativeElapsed = room.raceStartedAtMs
-          ? Math.max(1, (Date.now() - room.raceStartedAtMs) / 1000)
-          : msg.finishTimeSec;
-        player.finishTimeSec =
-          Number.isFinite(msg.finishTimeSec) && Math.abs(msg.finishTimeSec - authoritativeElapsed) < 8
-            ? msg.finishTimeSec
-            : authoritativeElapsed;
+        player.finishTimeSec = check.finishTimeSec;
 
         const allFinished = Array.from(room.players.values()).every((p) => p.finished || !p.connected);
         if (allFinished) {

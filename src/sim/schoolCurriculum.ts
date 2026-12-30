@@ -97,11 +97,11 @@ export const SCHOOL_MODULES: SchoolModuleSpec[] = [
   {
     id: 'smooth_gybe',
     number: '07',
-    shortTitle: 'Empannage',
-    title: 'Empannage en douceur',
-    subtitle: 'Changer de bord dos au vent en accompagnant la bôme avec l’écoute sans coup brutal.',
-    durationLabel: '1 min 30',
-    competency: 'Passage dos au vent maîtrisé',
+    shortTitle: '3 Empannages',
+    title: 'Enchaîner 3 empannages guidés',
+    subtitle: 'Enchaîner 3 empannages en douceur (droite, gauche, droite) autour de 2 bouées en accompagnant l’écoute.',
+    durationLabel: '2 min 30',
+    competency: '3 passages dos au vent maîtrisés',
     category: 'manoeuvres',
   },
   {

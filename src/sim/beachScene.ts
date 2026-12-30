@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   BEACH_BOUNDS,
+  computeOrangeZoneGeometry,
   KARTING_TRACK,
   SAIL_SIZE_PRESETS,
   WATER_POOLS_BY_TERRAIN,
@@ -277,96 +278,140 @@ const GUST_CORRIDOR_FRAGMENT_SHADER = `
 `;
 
 function buildWindArrowGeometry(): THREE.BufferGeometry {
-  // Ultra-sleek streamlined wind arrow (thin tapered shaft + sharp pointed arrowhead)
-  // Crossed horizontal & delicate vertical fin so it stays razor-sharp in Cockpit, Chase, 3/4 & Top-down views!
+  // Bold, unmistakable 3D volumetric wind arrow (+Z = sharp wide 3D pyramid arrowhead, -Z = slim fading tail)
+  // Vertex-colored top/bottom facets + bright head / cooler shaded tail give immediate directional depth
+  // from EVERY camera angle (Pilot eye-level, Chase, Haute & Top-Down) against BOTH sunny sand AND bright sky!
   const positions: number[] = [];
   const normals: number[] = [];
+  const colors: number[] = [];
   const indices: number[] = [];
 
   const pushTri = (
-    ax: number, ay: number, az: number,
-    bx: number, by: number, bz: number,
-    cx: number, cy: number, cz: number,
-    nx: number, ny: number, nz: number,
+    ax: number, ay: number, az: number, ca: [number, number, number],
+    bx: number, by: number, bz: number, cb: [number, number, number],
+    cx: number, cy: number, cz: number, cc: [number, number, number],
   ) => {
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
     const base = positions.length / 3;
     positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
     normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    colors.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2]);
     indices.push(base, base + 1, base + 2);
   };
 
-  // Streamlined elongated proportions (~2.42 m total length, crisp daylight legibility on mobile & PC)
-  const tipZ = 1.18;
-  const wingZ = 0.30;
-  const notchZ = 0.38;
-  const tailZ = -1.24;
-  const wingW = 0.235;
-  const neckW = 0.056;
-  const tailW = 0.032;
+  // Chunky, bold proportions (~2.75 m total, giant 1.15 m wide flared 3D arrowhead!)
+  const tipZ = 1.40;
+  const wingZ = 0.22;
+  const notchZ = 0.42;
+  const tailZ = -1.35;
+  const wingW = 0.58;
+  const headTopY = 0.22;
+  const headBotY = -0.22;
+  const neckW = 0.14;
+  const neckH = 0.11;
+  const tailW = 0.025;
+  const tailH = 0.02;
 
-  // 1. Horizontal sleek arrowhead + tapered shaft
-  pushTri(0, 0, tipZ, -wingW, 0, wingZ, 0, 0, notchZ, 0, 1, 0);
-  pushTri(0, 0, tipZ, 0, 0, notchZ, wingW, 0, wingZ, 0, 1, 0);
-  pushTri(-neckW, 0, notchZ, -tailW, 0, tailZ, tailW, 0, tailZ, 0, 1, 0);
-  pushTri(-neckW, 0, notchZ, tailW, 0, tailZ, neckW, 0, notchZ, 0, 1, 0);
+  // Vertex tint multipliers (multiplied with instanceColor): bright vivid head top, deep contrast underside, sleek faded tail
+  const cTip: [number, number, number] = [1.0, 1.0, 1.0];
+  const cTopWing: [number, number, number] = [0.92, 0.96, 1.0];
+  const cTopSpine: [number, number, number] = [1.0, 1.0, 1.0];
+  const cBotWing: [number, number, number] = [0.36, 0.44, 0.58];
+  const cBotSpine: [number, number, number] = [0.28, 0.36, 0.50];
+  const cBackCap: [number, number, number] = [0.24, 0.32, 0.46];
+  const cNeckTop: [number, number, number] = [0.78, 0.84, 0.92];
+  const cNeckBot: [number, number, number] = [0.34, 0.40, 0.52];
+  const cTail: [number, number, number] = [0.46, 0.54, 0.66];
 
-  // 2. Vertical crossed fin (keeps every arrow bold & sharp at Pilote / Chase eye-level!)
-  const finH = 0.195;
-  const neckH = 0.046;
-  const tailH = 0.026;
-  pushTri(0, 0, tipZ, 0, finH, wingZ, 0, 0, notchZ, 1, 0, 0);
-  pushTri(0, 0, tipZ, 0, 0, notchZ, 0, -finH, wingZ, 1, 0, 0);
-  pushTri(0, neckH, notchZ, 0, tailH, tailZ, 0, -tailH, tailZ, 1, 0, 0);
-  pushTri(0, neckH, notchZ, 0, -tailH, tailZ, 0, -neckH, notchZ, 1, 0, 0);
+  // 1. Solid 3D Diamond-Pyramid Arrowhead (reads bold from top AND from eye-level side/rear!)
+  // Upper-left & upper-right sloped faces (bright sunlight catch)
+  pushTri(0, 0, tipZ, cTip, -wingW, 0, wingZ, cTopWing, 0, headTopY, notchZ, cTopSpine);
+  pushTri(0, 0, tipZ, cTip, 0, headTopY, notchZ, cTopSpine, wingW, 0, wingZ, cTopWing);
+  // Lower-left & lower-right underside faces (dark shaded contrast so arrow pops against light sky & sand!)
+  pushTri(0, 0, tipZ, cTip, 0, headBotY, notchZ, cBotSpine, -wingW, 0, wingZ, cBotWing);
+  pushTri(0, 0, tipZ, cTip, wingW, 0, wingZ, cBotWing, 0, headBotY, notchZ, cBotSpine);
+  // Swept-back barb rear faces (deep dark navy-tinted cap making the arrowhead notch crystal clear from behind!)
+  pushTri(-wingW, 0, wingZ, cBackCap, 0, headBotY, notchZ, cBackCap, 0, headTopY, notchZ, cBackCap);
+  pushTri(wingW, 0, wingZ, cBackCap, 0, headTopY, notchZ, cBackCap, 0, headBotY, notchZ, cBackCap);
+
+  // 2. Tapered 3D Diamond Shaft (flows cleanly back from the arrowhead notch to a razor tail)
+  // Upper-left & upper-right shaft faces
+  pushTri(0, neckH, notchZ, cNeckTop, -neckW, 0, notchZ, cNeckTop, -tailW, 0, tailZ, cTail);
+  pushTri(0, neckH, notchZ, cNeckTop, -tailW, 0, tailZ, cTail, 0, tailH, tailZ, cTail);
+  pushTri(0, neckH, notchZ, cNeckTop, 0, tailH, tailZ, cTail, tailW, 0, tailZ, cTail);
+  pushTri(0, neckH, notchZ, cNeckTop, tailW, 0, tailZ, cTail, neckW, 0, notchZ, cNeckTop);
+  // Lower-left & lower-right shaft faces
+  pushTri(0, -neckH, notchZ, cNeckBot, -tailW, 0, tailZ, cTail, -neckW, 0, notchZ, cNeckBot);
+  pushTri(0, -neckH, notchZ, cNeckBot, 0, -tailH, tailZ, cTail, -tailW, 0, tailZ, cTail);
+  pushTri(0, -neckH, notchZ, cNeckBot, tailW, 0, tailZ, cTail, 0, -tailH, tailZ, cTail);
+  pushTri(0, -neckH, notchZ, cNeckBot, neckW, 0, notchZ, cNeckBot, tailW, 0, tailZ, cTail);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   return geo;
 }
 
 function buildWindLineGeometry(): THREE.BufferGeometry {
-  // Long, airy, razor-tapered 3D wind-stream line (~4.2 m long, crossed horizontal & vertical planes)
-  // Gives rich continuous wind lines across the beach readable from Cockpit, Chase, 3/4 & Top-down views!
+  // Asymmetric Directional Comet-Arrow Wind Streak (+Z = wide bright leading V-head, -Z = long slender tapering tail)
+  // Eliminates all symmetric double-pointed needle ambiguity: EVERY wind particle in the air points ONE clear way!
   const positions: number[] = [];
   const normals: number[] = [];
+  const colors: number[] = [];
   const indices: number[] = [];
 
   const pushTri = (
-    ax: number, ay: number, az: number,
-    bx: number, by: number, bz: number,
-    cx: number, cy: number, cz: number,
+    ax: number, ay: number, az: number, ca: [number, number, number],
+    bx: number, by: number, bz: number, cb: [number, number, number],
+    cx: number, cy: number, cz: number, cc: [number, number, number],
     nx: number, ny: number, nz: number,
   ) => {
     const base = positions.length / 3;
     positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
     normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    colors.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2]);
     indices.push(base, base + 1, base + 2);
   };
 
-  const headZ = 2.45;
-  const midF = 0.82;
-  const midB = -0.88;
-  const tailZ = -2.45;
-  const w = 0.042;
-  const h = 0.034;
+  const tipZ = 2.05;
+  const wingZ = 1.25;
+  const neckZ = 1.42;
+  const tailZ = -2.15;
+  const wingW = 0.28;
+  const neckW = 0.065;
+  const tailW = 0.008;
+  const wingH = 0.20;
+  const neckH = 0.05;
+  const tailH = 0.008;
 
-  // Horizontal tapered wind ribbon (pointed nose -> slim body -> pointed tail)
-  pushTri(0, 0, headZ, -w, 0, midF, w, 0, midF, 0, 1, 0);
-  pushTri(-w, 0, midF, -w * 0.8, 0, midB, w * 0.8, 0, midB, 0, 1, 0);
-  pushTri(-w, 0, midF, w * 0.8, 0, midB, w, 0, midF, 0, 1, 0);
-  pushTri(-w * 0.8, 0, midB, 0, 0, tailZ, w * 0.8, 0, midB, 0, 1, 0);
+  const cHead: [number, number, number] = [1.0, 1.0, 1.0];
+  const cMid: [number, number, number] = [0.76, 0.84, 0.94];
+  const cTail: [number, number, number] = [0.42, 0.50, 0.62];
 
-  // Vertical crossed ribbon fin so lines stay legible at Pilote eye-level
-  pushTri(0, 0, headZ, 0, h, midF, 0, -h, midF, 1, 0, 0);
-  pushTri(0, h, midF, 0, h * 0.8, midB, 0, -h * 0.8, midB, 1, 0, 0);
-  pushTri(0, h, midF, 0, -h * 0.8, midB, 0, -h, midF, 1, 0, 0);
-  pushTri(0, h * 0.8, midB, 0, 0, tailZ, 0, -h * 0.8, midB, 1, 0, 0);
+  // Horizontal comet chevron head + long tapered tail
+  pushTri(0, 0, tipZ, cHead, -wingW, 0, wingZ, cHead, 0, 0, neckZ, cHead, 0, 1, 0);
+  pushTri(0, 0, tipZ, cHead, 0, 0, neckZ, cHead, wingW, 0, wingZ, cHead, 0, 1, 0);
+  pushTri(-neckW, 0, neckZ, cMid, -tailW, 0, tailZ, cTail, tailW, 0, tailZ, cTail, 0, 1, 0);
+  pushTri(-neckW, 0, neckZ, cMid, tailW, 0, tailZ, cTail, neckW, 0, neckZ, cMid, 0, 1, 0);
+
+  // Vertical crossed fin (legible at low Pilote / Chase eye-level)
+  pushTri(0, 0, tipZ, cHead, 0, wingH, wingZ, cHead, 0, 0, neckZ, cHead, 1, 0, 0);
+  pushTri(0, 0, tipZ, cHead, 0, 0, neckZ, cHead, 0, -wingH, wingZ, cHead, 1, 0, 0);
+  pushTri(0, neckH, neckZ, cMid, 0, tailH, tailZ, cTail, 0, -tailH, tailZ, cTail, 1, 0, 0);
+  pushTri(0, neckH, neckZ, cMid, 0, -tailH, tailZ, cTail, 0, -neckH, neckZ, cMid, 1, 0, 0);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   return geo;
 }
@@ -501,17 +546,16 @@ export class BeachSceneController {
   private kartingGroup = new THREE.Group();
 
   private oceanMat!: THREE.ShaderMaterial;
-  private windSockPivot!: THREE.Group;
-  private windSockCone!: THREE.Mesh;
+  private windSocks: Array<{ pivot: THREE.Group; cone: THREE.Mesh; phase: number }> = [];
   private gulls: GullAgent[] = [];
 
-  // Organic Streamlined Flowing 3D Wind Arrows + Long Wind Flow Lines (color-coded by wind force) & Rain
+  // Clean, evenly spaced 3D Wind Arrows (single legible layer, zero clutter!) & Rain
   private windArrowMesh!: THREE.InstancedMesh;
   private windFlowArrows: WindArrowParticle[] = [];
-  private windFlowCount = 340;
+  private windFlowCount = 96;
   private windLineMesh!: THREE.InstancedMesh;
   private windFlowLines: WindArrowParticle[] = [];
-  private windLineCount = 260;
+  private windLineCount = 1;
   private gustCorridorMesh!: THREE.Mesh;
   private gustCorridorMat!: THREE.ShaderMaterial;
   private rainMesh!: THREE.InstancedMesh;
@@ -530,6 +574,7 @@ export class BeachSceneController {
 
   private marksGroup = new THREE.Group();
   private markTiltPivots: Array<{ key: string; pivot: THREE.Group }> = [];
+  private markFlagPivots: Array<{ mesh: THREE.Object3D; phase: number }> = [];
   private stopZoneGroup = new THREE.Group();
   private hazardZoneGroup = new THREE.Group();
   private startGridGroup = new THREE.Group();
@@ -542,6 +587,17 @@ export class BeachSceneController {
   private pedagogicalRoseTex: THREE.CanvasTexture | null = null;
   private apparentWindChevron!: THREE.Group;
   private headingNeedle!: THREE.Mesh;
+  private yachtWindCueGroup = new THREE.Group();
+  private yachtWindTrueGroup = new THREE.Group();
+  private yachtWindAppGroup = new THREE.Group();
+  private yachtWindStreamChevrons: Array<{
+    group: THREE.Group;
+    outerMat: THREE.MeshBasicMaterial;
+    innerMat: THREE.MeshBasicMaterial;
+    laneX: number;
+    phase: number;
+  }> = [];
+  private yachtWindFlowPhase = 0;
 
   // Public interactive state
   public cameraMode: CameraMode = 'haute';
@@ -675,6 +731,7 @@ export class BeachSceneController {
     this.buildTireTracksAndSpray();
     this.buildSeagulls();
     this.buildPedagogicalWindRose(maxAniso);
+    this.buildYachtWindCue();
 
     this.scene.add(this.beachGroup);
     this.scene.add(this.poolsGroup);
@@ -685,6 +742,7 @@ export class BeachSceneController {
     this.scene.add(this.hazardZoneGroup);
     this.scene.add(this.startGridGroup);
     this.scene.add(this.pedagogicalRoseGroup);
+    this.scene.add(this.yachtWindCueGroup);
 
     this.currentTerrain = this.sim.terrainId;
     this.currentSandType = this.sim.sandType;
@@ -1051,22 +1109,10 @@ export class BeachSceneController {
   private buildCoastalLandmarks(): void {
     // Per-spot coastal mountains, headlands, piers, lighthouses & pines are dynamically built via syncSpotLandscape().
     // Live Windsock near the dune edge (instant real-world wind reference!)
-    const sockGroup = new THREE.Group();
-    sockGroup.position.set(78, 0, 55);
-    const sockPole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.07, 0.1, 9.5, 10),
-      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.75, roughness: 0.28 }),
-    );
-    sockPole.position.y = 4.75;
-    sockGroup.add(sockPole);
-
-    this.windSockPivot = new THREE.Group();
-    this.windSockPivot.position.y = 9.2;
-    sockGroup.add(this.windSockPivot);
-
-    const sockGeo = new THREE.CylinderGeometry(0.15, 0.4, 2.6, 12, 1, true);
+    // 4 High-Visibility Red & White Windsocks ("manches à air") distributed along the beach so one is always in sight!
+    const sockGeo = new THREE.CylinderGeometry(0.16, 0.44, 2.9, 12, 1, true);
     sockGeo.rotateX(Math.PI / 2);
-    sockGeo.translate(0, 0, 1.3);
+    sockGeo.translate(0, 0, 1.45);
     const sockCanvas = document.createElement('canvas');
     sockCanvas.width = 64;
     sockCanvas.height = 128;
@@ -1077,12 +1123,43 @@ export class BeachSceneController {
     });
     const sockTex = new THREE.CanvasTexture(sockCanvas);
     sockTex.colorSpace = THREE.SRGBColorSpace;
-    this.windSockCone = new THREE.Mesh(
-      sockGeo,
-      new THREE.MeshStandardMaterial({ map: sockTex, roughness: 0.55, side: THREE.DoubleSide }),
-    );
-    this.windSockPivot.add(this.windSockCone);
-    this.scene.add(sockGroup);
+    const sockMat = new THREE.MeshStandardMaterial({
+      map: sockTex,
+      roughness: 0.52,
+      side: THREE.DoubleSide,
+    });
+    const sockPoleMat = new THREE.MeshStandardMaterial({
+      color: '#e2e8f0',
+      metalness: 0.72,
+      roughness: 0.28,
+    });
+
+    const windSockSpecs = [
+      { x: 64, z: 120, height: 8.6, phase: 0.0 },
+      { x: 66, z: 18, height: 9.2, phase: 1.4 },
+      { x: 64, z: -96, height: 8.8, phase: 2.7 },
+      { x: -74, z: -26, height: 7.4, phase: 4.1 },
+    ];
+    this.windSocks = [];
+    for (const ws of windSockSpecs) {
+      const sockGroup = new THREE.Group();
+      sockGroup.position.set(ws.x, 0, ws.z);
+      const sockPole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.068, 0.095, ws.height, 10),
+        sockPoleMat,
+      );
+      sockPole.position.y = ws.height * 0.5;
+      sockGroup.add(sockPole);
+
+      const pivot = new THREE.Group();
+      pivot.position.y = ws.height - 0.25;
+      sockGroup.add(pivot);
+
+      const cone = new THREE.Mesh(sockGeo, sockMat);
+      pivot.add(cone);
+      this.scene.add(sockGroup);
+      this.windSocks.push({ pivot, cone, phase: ws.phase });
+    }
 
     // Clean weathered wooden dune fence posts (ganivelles)
     const woodMat = new THREE.MeshStandardMaterial({ color: '#9c8365', roughness: 0.92 });
@@ -1258,8 +1335,9 @@ export class BeachSceneController {
 
     const arrowMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
+      vertexColors: true,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.80,
       side: THREE.DoubleSide,
       depthWrite: false,
       fog: false,
@@ -1269,7 +1347,7 @@ export class BeachSceneController {
 
     this.windFlowArrows = [];
     for (let i = 0; i < count; i++) {
-      const maxLife = 2.8 + Math.random() * 2.8;
+      const maxLife = 3.2 + Math.random() * 2.8;
       const heightNorm = Math.random();
       this.windFlowArrows.push({
         x: -104 + Math.random() * 214,
@@ -1278,26 +1356,27 @@ export class BeachSceneController {
         age: Math.random() * maxLife,
         maxLife,
         heightNorm,
-        sizeJitter: 0.78 + Math.random() * 0.44,
+        sizeJitter: 0.84 + Math.random() * 0.36,
       });
       _dummy.position.set(0, -10, 0);
       _dummy.scale.set(0, 0, 0);
       _dummy.updateMatrix();
       this.windArrowMesh.setMatrixAt(i, _dummy.matrix);
-      this.windArrowMesh.setColorAt(i, _color.set('#38bdf8'));
+      this.windArrowMesh.setColorAt(i, _color.set('#0284c7'));
     }
 
     this.windArrowMesh.instanceMatrix.needsUpdate = true;
     if (this.windArrowMesh.instanceColor) this.windArrowMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.windArrowMesh);
 
-    // 2. Flowing Tapered 3D Wind Lines ("lignes de vent") sweeping across the beach alongside the arrows!
+    // 2. Directional Comet-Arrow Wind Streaks sweeping across the beach alongside the 3D arrows!
     const lineCount = this.windLineCount;
     const lineGeo = buildWindLineGeometry();
     const lineMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
+      vertexColors: true,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.64,
       side: THREE.DoubleSide,
       depthWrite: false,
       fog: false,
@@ -1787,6 +1866,32 @@ export class BeachSceneController {
     // Keep physics buoy/post contact obstacles 100% synced with the visible course marks!
     this.sim.setObstacleMarks(marks);
     this.markTiltPivots = [];
+    this.markFlagPivots = [];
+
+    // Dispose previous mark geometries and materials to avoid GPU memory leaks on course switches
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    this.marksGroup.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh || (obj as THREE.Line).isLine) {
+        const renderObj = obj as THREE.Mesh | THREE.Line;
+        if (renderObj.geometry && !disposedGeos.has(renderObj.geometry)) {
+          renderObj.geometry.dispose();
+          disposedGeos.add(renderObj.geometry);
+        }
+        const mat = renderObj.material;
+        if (Array.isArray(mat)) {
+          mat.forEach((m) => {
+            if (m && !disposedMats.has(m)) {
+              m.dispose();
+              disposedMats.add(m);
+            }
+          });
+        } else if (mat && !disposedMats.has(mat)) {
+          mat.dispose();
+          disposedMats.add(mat);
+        }
+      }
+    });
 
     while (this.marksGroup.children.length > 0) {
       this.marksGroup.remove(this.marksGroup.children[0]);
@@ -1799,6 +1904,13 @@ export class BeachSceneController {
     const flagGeo = new THREE.PlaneGeometry(1.5, 0.72);
     flagGeo.translate(0.75, 0, 0);
 
+    // Shared geometries/materials for ISRR-2019 Orange Zones (Art. 3.7 & 2.8)
+    const ozPoleGeo = new THREE.CylinderGeometry(0.03, 0.042, 3.1, 8);
+    const ozOuterPoleGeo = new THREE.CylinderGeometry(0.026, 0.036, 2.4, 8);
+    const ozFlagGeo = new THREE.PlaneGeometry(1.25, 0.58);
+    ozFlagGeo.translate(0.625, 0, 0);
+    const ozConeGeo = new THREE.CylinderGeometry(0.12, 0.32, 0.62, 12);
+
     const ballastMat = new THREE.MeshStandardMaterial({
       color: '#1e293b',
       roughness: 0.78,
@@ -1808,6 +1920,16 @@ export class BeachSceneController {
       color: '#f8fafc',
       roughness: 0.3,
       metalness: 0.28,
+    });
+    const ozOrangeMat = new THREE.MeshStandardMaterial({
+      color: '#f97316',
+      roughness: 0.38,
+      side: THREE.DoubleSide,
+    });
+    const ozBlueMat = new THREE.MeshStandardMaterial({
+      color: '#2563eb',
+      roughness: 0.4,
+      side: THREE.DoubleSide,
     });
 
     marks.forEach((mark, idx) => {
@@ -1848,6 +1970,7 @@ export class BeachSceneController {
           const flag = new THREE.Mesh(flagGeo, flagMat);
           flag.position.set(0, 3.4, 0);
           postPivot.add(flag);
+          this.markFlagPivots.push({ mesh: flag, phase: idx * 1.3 + (side < 0 ? 0.2 : 1.1) });
         }
 
         const lineGeo = new THREE.PlaneGeometry(24, 0.55);
@@ -1866,7 +1989,15 @@ export class BeachSceneController {
         g.add(lineMesh);
       } else {
         const accentColor =
-          mark.kind === 'plot' ? '#f97316' : isTarget ? '#10b981' : '#f59e0b';
+          mark.kind === 'plot'
+            ? '#f97316'
+            : mark.orangeZone
+              ? isTarget
+                ? '#10b981'
+                : '#f97316'
+              : isTarget
+                ? '#10b981'
+                : '#f59e0b';
         const accentMat = new THREE.MeshStandardMaterial({
           color: accentColor,
           roughness: 0.42,
@@ -1906,6 +2037,15 @@ export class BeachSceneController {
         );
         flag.position.set(0, 3.55, 0);
         tiltPivot.add(flag);
+        this.markFlagPivots.push({ mesh: flag, phase: idx * 1.7 + 0.4 });
+
+        // ISRR-2019 Art. 3.5: turning marks feature a second visible indicator pennant flying in the wind
+        if (mark.orangeZone) {
+          const secondFlag = new THREE.Mesh(ozFlagGeo, ozOrangeMat);
+          secondFlag.position.set(0, 2.55, 0);
+          tiltPivot.add(secondFlag);
+          this.markFlagPivots.push({ mesh: secondFlag, phase: idx * 1.7 + 1.8 });
+        }
 
         if (isTarget) {
           // Compact, realistic 5 m apex ring (replaces oversized misleading 24 m ring!)
@@ -1948,6 +2088,130 @@ export class BeachSceneController {
           arc.position.y = 0.045;
           arc.rotation.y = -legYaw;
           g.add(arc);
+        }
+
+        // ISRR-2019 Art. 3.7: 3D Orange Zone (Right Trapezoid + IM/OM flags + Impassable Line [IM, TM])
+        const oz = computeOrangeZoneGeometry(marks, idx);
+        if (oz) {
+          const ozGroup = new THREE.Group();
+
+          // 1. Semi-transparent orange right-trapezoid sand fill [IM, OM, outerOm, outerIm]
+          const verts = new Float32Array([
+            oz.im.x, 0.032, oz.im.z,
+            oz.om.x, 0.032, oz.om.z,
+            oz.outerOm.x, 0.032, oz.outerOm.z,
+            oz.im.x, 0.032, oz.im.z,
+            oz.outerOm.x, 0.032, oz.outerOm.z,
+            oz.outerIm.x, 0.032, oz.outerIm.z,
+          ]);
+          const trapGeo = new THREE.BufferGeometry();
+          trapGeo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+          trapGeo.computeVertexNormals();
+          const trapMat = new THREE.MeshBasicMaterial({
+            color: '#f97316',
+            transparent: true,
+            opacity: isTarget ? 0.2 : 0.13,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          });
+          ozGroup.add(new THREE.Mesh(trapGeo, trapMat));
+
+          // 2. Crisp perimeter ribbon around trapezoid edges
+          const perimPts = [
+            new THREE.Vector3(oz.im.x, 0.046, oz.im.z),
+            new THREE.Vector3(oz.om.x, 0.046, oz.om.z),
+            new THREE.Vector3(oz.outerOm.x, 0.046, oz.outerOm.z),
+            new THREE.Vector3(oz.outerIm.x, 0.046, oz.outerIm.z),
+          ];
+          const perimGeo = new THREE.BufferGeometry().setFromPoints(perimPts);
+          const perimMat = new THREE.LineBasicMaterial({
+            color: '#fb923c',
+            transparent: true,
+            opacity: isTarget ? 0.92 : 0.68,
+          });
+          ozGroup.add(new THREE.LineLoop(perimGeo, perimMat));
+
+          // 3. Impassable Line [IM, TM] — alternating orange & blue ground segments + 5 cones!
+          const segCount = 6;
+          const lineLen = Math.hypot(oz.tm.x - oz.im.x, oz.tm.z - oz.im.z);
+          const lineYaw = Math.atan2(oz.tm.x - oz.im.x, oz.tm.z - oz.im.z);
+          const dashLen = (lineLen / segCount) * 0.88;
+          const dashGeo = new THREE.PlaneGeometry(0.62, dashLen);
+          dashGeo.rotateX(-Math.PI / 2);
+
+          const dashOrangeMat = new THREE.MeshBasicMaterial({
+            color: '#f97316',
+            transparent: true,
+            opacity: 0.9,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -3,
+            polygonOffsetUnits: -3,
+          });
+          const dashBlueMat = new THREE.MeshBasicMaterial({
+            color: '#2563eb',
+            transparent: true,
+            opacity: 0.9,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -3,
+            polygonOffsetUnits: -3,
+          });
+
+          for (let s = 0; s < segCount; s++) {
+            const tMid = (s + 0.5) / segCount;
+            const sx = oz.im.x + (oz.tm.x - oz.im.x) * tMid;
+            const sz = oz.im.z + (oz.tm.z - oz.im.z) * tMid;
+            const dash = new THREE.Mesh(dashGeo, s % 2 === 0 ? dashOrangeMat : dashBlueMat);
+            dash.position.set(sx, 0.052, sz);
+            dash.rotation.y = lineYaw;
+            ozGroup.add(dash);
+          }
+
+          // 5 alternating orange/blue cones along [IM, TM]
+          const coneSteps = 5;
+          for (let c = 1; c <= coneSteps; c++) {
+            const t = c / (coneSteps + 1);
+            const cx = oz.im.x + (oz.tm.x - oz.im.x) * t;
+            const cz = oz.im.z + (oz.tm.z - oz.im.z) * t;
+            const ozCone = new THREE.Mesh(ozConeGeo, c % 2 === 1 ? ozOrangeMat : ozBlueMat);
+            ozCone.position.set(cx, 0.31, cz);
+            ozCone.castShadow = !this.isSoftwareGl;
+            ozGroup.add(ozCone);
+          }
+
+          // 4. IM, OM, and outer trapezoid corner orange flags
+          const flagPosts: Array<{ x: number; z: number; major: boolean }> = [
+            { x: oz.im.x, z: oz.im.z, major: true },
+            { x: oz.om.x, z: oz.om.z, major: true },
+            { x: oz.outerOm.x, z: oz.outerOm.z, major: false },
+            { x: oz.outerIm.x, z: oz.outerIm.z, major: false },
+          ];
+          for (const fp of flagPosts) {
+            const postG = new THREE.Group();
+            postG.position.set(fp.x, 0, fp.z);
+
+            const baseCone = new THREE.Mesh(ozConeGeo, ozOrangeMat);
+            baseCone.position.y = 0.31;
+            postG.add(baseCone);
+
+            const postMesh = new THREE.Mesh(fp.major ? ozPoleGeo : ozOuterPoleGeo, whiteMat);
+            postMesh.position.y = fp.major ? 1.55 : 1.2;
+            postMesh.castShadow = !this.isSoftwareGl;
+            postG.add(postMesh);
+
+            const pennant = new THREE.Mesh(ozFlagGeo, ozOrangeMat);
+            pennant.position.set(0, fp.major ? 2.85 : 2.15, 0);
+            postG.add(pennant);
+            this.markFlagPivots.push({ mesh: pennant, phase: fp.x * 0.11 + fp.z * 0.07 });
+
+            ozGroup.add(postG);
+          }
+
+          this.marksGroup.add(ozGroup);
         }
       }
 
@@ -2135,6 +2399,186 @@ export class BeachSceneController {
     this.apparentWindChevron.rotation.y = -THREE.MathUtils.degToRad(apparentFromWorldDeg);
     const speedFactor = THREE.MathUtils.clamp(this.sim.speedMs / 10, 0.35, 1.35);
     this.apparentWindChevron.scale.setScalar(0.85 + speedFactor * 0.25);
+  }
+
+  private buildYachtWindCue(): void {
+    // Ultra-clean, minimalist ground wind guide around the yacht (zero visual clutter!)
+    // Subtle reference ring + upwind blue arc + 2 clean flanking arrows gliding alongside the yacht
+    // in the exact wind-flow direction + crisp orange apparent-wind marker on the ring.
+    const ringGeo = new THREE.RingGeometry(3.32, 3.42, 56);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x0f172a,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.y = 0.04;
+    ring.renderOrder = 2;
+    this.yachtWindCueGroup.add(ring);
+
+    // Crisp deep sky-blue upwind origin arc (±26° on upwind -Z rim)
+    const arcSpan = THREE.MathUtils.degToRad(52);
+    const upwindArcGeo = new THREE.RingGeometry(3.22, 3.50, 24, 1, Math.PI * 0.5 - arcSpan * 0.5, arcSpan);
+    upwindArcGeo.rotateX(-Math.PI / 2);
+    const upwindArcMat = new THREE.MeshBasicMaterial({
+      color: 0x0284c7,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const upwindArc = new THREE.Mesh(upwindArcGeo, upwindArcMat);
+    upwindArc.position.y = 0.048;
+    upwindArc.renderOrder = 3;
+    this.yachtWindTrueGroup.add(upwindArc);
+
+    // Sleek, crisp two-tone full-arrow shape (pointing +Z = downwind)
+    const makeArrowShape = (scale: number) => {
+      const s = new THREE.Shape();
+      s.moveTo(0, 0.68 * scale);
+      s.lineTo(-0.52 * scale, 0.02 * scale);
+      s.lineTo(-0.18 * scale, 0.02 * scale);
+      s.lineTo(-0.14 * scale, -0.52 * scale);
+      s.lineTo(0.14 * scale, -0.52 * scale);
+      s.lineTo(0.18 * scale, 0.02 * scale);
+      s.lineTo(0.52 * scale, 0.02 * scale);
+      s.closePath();
+      return s;
+    };
+
+    const outerArrowGeo = new THREE.ShapeGeometry(makeArrowShape(1.06));
+    outerArrowGeo.rotateX(Math.PI / 2);
+    const innerArrowGeo = new THREE.ShapeGeometry(makeArrowShape(0.76));
+    innerArrowGeo.rotateX(Math.PI / 2);
+
+    // 2 clean flanking lanes outside the hull (left & right, 2 calm arrows per lane = 4 total)
+    this.yachtWindStreamChevrons = [];
+    const lanes = [
+      { laneX: -3.55, phaseOffset: 0.0 },
+      { laneX: 3.55, phaseOffset: 0.25 },
+    ];
+    for (const lane of lanes) {
+      for (let k = 0; k < 2; k++) {
+        const grp = new THREE.Group();
+        const outerMat = new THREE.MeshBasicMaterial({
+          color: 0x0369a1,
+          transparent: true,
+          opacity: 0.78,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -3,
+        });
+        const innerMat = new THREE.MeshBasicMaterial({
+          color: 0xe0f2fe,
+          transparent: true,
+          opacity: 0.90,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
+        });
+        const outerMesh = new THREE.Mesh(outerArrowGeo, outerMat);
+        outerMesh.position.y = 0.052;
+        outerMesh.renderOrder = 3;
+        const innerMesh = new THREE.Mesh(innerArrowGeo, innerMat);
+        innerMesh.position.y = 0.058;
+        innerMesh.renderOrder = 4;
+        grp.add(outerMesh, innerMesh);
+
+        grp.position.set(lane.laneX, 0, 0);
+        grp.scale.set(0.84, 1, 0.84);
+        this.yachtWindTrueGroup.add(grp);
+        this.yachtWindStreamChevrons.push({
+          group: grp,
+          outerMat,
+          innerMat,
+          laneX: lane.laneX,
+          phase: (k / 2 + lane.phaseOffset) % 1,
+        });
+      }
+    }
+    this.yachtWindCueGroup.add(this.yachtWindTrueGroup);
+
+    // Apparent Wind bright orange-red arrow orbiting on the ring so pilots watch apparent wind shift forward with speed!
+    const appOuterMat = new THREE.MeshBasicMaterial({
+      color: 0x9a3412,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const appInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.98,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5,
+    });
+    const appOuter = new THREE.Mesh(outerArrowGeo, appOuterMat);
+    appOuter.position.set(0, 0.062, -3.34);
+    appOuter.scale.set(0.76, 1, 0.82);
+    appOuter.renderOrder = 5;
+    const appInner = new THREE.Mesh(innerArrowGeo, appInnerMat);
+    appInner.position.set(0, 0.068, -3.34);
+    appInner.scale.set(0.76, 1, 0.82);
+    appInner.renderOrder = 6;
+    this.yachtWindAppGroup.add(appOuter, appInner);
+    this.yachtWindCueGroup.add(this.yachtWindAppGroup);
+
+    this.yachtWindCueGroup.visible = false;
+  }
+
+  private updateYachtWindCue(dt: number): void {
+    const visible = this.showWindField && !this.showWindRose && !this.welcomeOrbit;
+    this.yachtWindCueGroup.visible = visible;
+    if (!visible) return;
+
+    this.yachtWindCueGroup.position.set(this.sim.x, 0, this.sim.z);
+    // True wind corridor aligns with world wind origin (-Z rotated to fromDeg -> flows straight toward downwind +Z)
+    this.yachtWindTrueGroup.rotation.y = -THREE.MathUtils.degToRad(this.sim.currentWindFromDeg);
+
+    // Smooth, deliberate gliding ground arrows so every user tracks the flow direction effortlessly
+    const cyclesPerSec = THREE.MathUtils.clamp(this.sim.currentWindKts * 0.032, 0.18, 0.78);
+    this.yachtWindFlowPhase = (this.yachtWindFlowPhase + dt * cyclesPerSec) % 1;
+
+    const halfSpan = 6.8;
+    for (let i = 0; i < this.yachtWindStreamChevrons.length; i++) {
+      const item = this.yachtWindStreamChevrons[i];
+      const frac = (this.yachtWindFlowPhase + item.phase) % 1;
+      const zPos = -halfSpan + frac * (halfSpan * 2);
+      item.group.position.z = zPos;
+
+      const fadeIn = THREE.MathUtils.smoothstep(frac, 0.0, 0.16);
+      const fadeOut = 1 - THREE.MathUtils.smoothstep(frac, 0.82, 1.0);
+      const underHull =
+        item.laneX === 0 ? 1 - 0.72 * (1 - THREE.MathUtils.smoothstep(Math.abs(zPos), 0.8, 2.3)) : 1;
+      const env = fadeIn * fadeOut * underHull;
+      item.outerMat.opacity = (item.laneX === 0 ? 0.86 : 0.72) * env;
+      item.innerMat.opacity = (item.laneX === 0 ? 0.95 : 0.84) * env;
+    }
+
+    // Apparent wind arrow sits on the apparent-wind origin side and points inward
+    const headingDeg = (this.sim.headingRad * 180) / Math.PI;
+    const apparentFromWorldDeg = headingDeg + this.sim.lastApparentWindRelDeg;
+    this.yachtWindAppGroup.rotation.y = -THREE.MathUtils.degToRad(apparentFromWorldDeg);
   }
 
   public syncStopZone(stopZone: StopZoneConfig | null): void {
@@ -3267,8 +3711,6 @@ export class BeachSceneController {
         apparentWindKts: this.sim.currentWindKts,
         driveForceN: 0,
         lateralForceN: 0,
-        autoRelease: this.sim.autoRelease,
-        autoReleaseEnabled: false,
         timeSec: this.sim.timeSec,
         showVectors: false,
         hidePilotHead: false,
@@ -3706,19 +4148,30 @@ export class BeachSceneController {
       }
     }
 
-    // Live Windsock
+    // Live Windsocks & Animated Beach Course Flags (ALL stream realistically in the live wind direction!)
     const fromRad = THREE.MathUtils.degToRad(this.sim.currentWindFromDeg);
     const dirX = -Math.sin(fromRad);
     const dirZ = Math.cos(fromRad);
     const streakYaw = Math.atan2(dirX, dirZ);
-    this.windSockPivot.rotation.y = streakYaw + Math.sin(t * 5.2) * 0.08;
-    const droop = THREE.MathUtils.clamp(0.65 - (this.sim.currentWindKts / 24) * 0.62, 0.03, 0.65);
-    this.windSockCone.rotation.x = droop;
+    const droop = THREE.MathUtils.clamp(0.62 - (this.sim.currentWindKts / 24) * 0.59, 0.03, 0.62);
+    for (let i = 0; i < this.windSocks.length; i++) {
+      const ws = this.windSocks[i];
+      ws.pivot.rotation.y = streakYaw + Math.sin(t * 5.2 + ws.phase) * 0.09;
+      ws.cone.rotation.x = droop + Math.sin(t * 8.4 + ws.phase) * 0.035;
+    }
 
-    // Rich Multi-Layer 3D Wind Field: 340 Streamlined Arrows + 260 Tapered Wind Flow Lines!
+    // Course/start/orange-zone flags extend along local +X -> Ry(atan2(-dirZ, dirX)) aligns +X with (dirX, dirZ)
+    const flagWindYaw = Math.atan2(-dirZ, dirX);
+    const flutterAmp = THREE.MathUtils.clamp(0.06 + (this.sim.currentWindKts / 30) * 0.14, 0.06, 0.22);
+    for (let i = 0; i < this.markFlagPivots.length; i++) {
+      const fp = this.markFlagPivots[i];
+      fp.mesh.rotation.y = flagWindYaw + Math.sin(t * 7.6 + fp.phase) * flutterAmp;
+    }
+
+    // Clean Single-Layer 3D Wind Field: 96 evenly spaced volumetric arrows (zero overlapping clutter!)
     const showArrows = this.showWindField && !this.welcomeOrbit;
     this.windArrowMesh.visible = showArrows;
-    this.windLineMesh.visible = showArrows;
+    this.windLineMesh.visible = false;
     this.gustCorridorMesh.visible = false;
 
     if (showArrows) {
@@ -3728,37 +4181,33 @@ export class BeachSceneController {
 
       const camX = this.camera.position.x;
       const camZ = this.camera.position.z;
-      const yachtFwdX = Math.sin(this.sim.headingRad);
-      const yachtFwdZ = -Math.cos(this.sim.headingRad);
       const isTopView = this.cameraMode === 'dessus' || this.forceMapView;
       const isCockpitView = this.cameraMode === 'pilote';
-      const viewSizeMul = isTopView ? 1.95 : isCockpitView ? 1.18 : 1.28;
-      const minX = terrain === 'karting' ? -95 : -106;
-      const maxX = terrain === 'karting' ? 95 : 108;
+      const viewSizeMul = isTopView ? 1.65 : isCockpitView ? 0.92 : 1.02;
+      const minX = terrain === 'karting' ? -92 : -104;
+      const maxX = terrain === 'karting' ? 92 : 104;
       const spanX = maxX - minX;
-      const halfSpanZ = isTopView ? 175 : 138;
+      const halfSpanZ = isTopView ? 165 : 130;
 
-      const respawnParticle = (p: WindArrowParticle, index: number, total: number, isLine: boolean) => {
+      // Organized 8 x 12 spatial cells around the beach so arrows stay evenly spaced and NEVER pile up!
+      const gridCols = 8;
+      const gridRows = 12;
+      const cellW = spanX / gridCols;
+      const cellD = (halfSpanZ * 2) / gridRows;
+
+      const respawnParticle = (p: WindArrowParticle, index: number) => {
         p.age = 0;
-        p.maxLife = isLine ? 2.2 + Math.random() * 2.2 : 2.8 + Math.random() * 2.6;
-        // Concentrate ~60% of particles in the active visual corridor ahead/around the yacht, 40% wide beach
-        const nearBand = !isTopView && index < total * 0.6;
-        if (nearBand) {
-          const forwardBias = (Math.random() - 0.25) * 115;
-          const lateralSpread = (Math.random() - 0.5) * 105;
-          const rawX = this.sim.x + yachtFwdX * forwardBias - yachtFwdZ * lateralSpread;
-          const rawZ = this.sim.z + yachtFwdZ * forwardBias + yachtFwdX * lateralSpread;
-          p.x = THREE.MathUtils.clamp(rawX, minX, maxX);
-          p.z = rawZ;
-        } else {
-          p.x = minX + Math.random() * spanX;
-          p.z = this.sim.z + (Math.random() - 0.5) * (halfSpanZ * 1.95);
-        }
+        p.maxLife = 4.2 + Math.random() * 2.4;
+        const col = index % gridCols;
+        const row = Math.floor(index / gridCols) % gridRows;
+        const jitterX = (Math.random() - 0.5) * cellW * 0.52;
+        const jitterZ = (Math.random() - 0.5) * cellD * 0.52;
+        p.x = THREE.MathUtils.clamp(minX + (col + 0.5) * cellW + jitterX, minX, maxX);
+        p.z = this.sim.z - halfSpanZ + (row + 0.5) * cellD + jitterZ;
         p.heightNorm = Math.random();
-        p.sizeJitter = isLine ? 0.78 + Math.random() * 0.62 : 0.78 + Math.random() * 0.44;
+        p.sizeJitter = 0.9 + Math.random() * 0.2;
       };
 
-      // Update 340 Streamlined Color-Coded Wind Arrows
       const arrowTotal = this.windFlowArrows.length;
       for (let i = 0; i < arrowTotal; i++) {
         const p = this.windFlowArrows[i];
@@ -3766,38 +4215,37 @@ export class BeachSceneController {
 
         const outOfBounds =
           p.age >= p.maxLife ||
-          p.x < minX - 18 ||
-          p.x > maxX + 18 ||
-          Math.abs(p.z - this.sim.z) > halfSpanZ + 22;
+          p.x < minX - 16 ||
+          p.x > maxX + 16 ||
+          Math.abs(p.z - this.sim.z) > halfSpanZ + 18;
         if (outOfBounds) {
-          respawnParticle(p, i, arrowTotal, false);
+          respawnParticle(p, i);
         }
 
         const local = sampleWindFieldAt(p.x, p.z, t, windCfg, terrain, manualGust);
-        const glideSpeedMs = THREE.MathUtils.clamp(local.speedKts * 0.64, 3.2, 18.0);
+        // Calm, steady glide speed so every arrow reads clearly without frantic motion
+        const glideSpeedMs = THREE.MathUtils.clamp(local.speedKts * 0.38, 2.6, 9.5);
         p.x += local.dirX * glideSpeedMs * dt;
         p.z += local.dirZ * glideSpeedMs * dt;
 
         const lifeFrac = THREE.MathUtils.clamp(p.age / p.maxLife, 0, 1);
         const smoothEnv =
-          THREE.MathUtils.smoothstep(lifeFrac, 0.0, 0.14) *
-          (1 - THREE.MathUtils.smoothstep(lifeFrac, 0.84, 1.0));
+          THREE.MathUtils.smoothstep(lifeFrac, 0.0, 0.18) *
+          (1 - THREE.MathUtils.smoothstep(lifeFrac, 0.80, 1.0));
 
         const distToYacht = Math.hypot(p.x - this.sim.x, p.z - this.sim.z);
         const distToCam = Math.hypot(p.x - camX, p.z - camZ);
 
-        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 3.6, 8.5);
+        // Generous clean halo around the yacht so no floating arrow ever clutters the sail or camera!
+        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 7.5, 13.5);
         const farFade =
-          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 175 : 122, isTopView ? 260 : 185);
+          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 165 : 108, isTopView ? 245 : 165);
 
-        const baseScale = viewSizeMul * p.sizeJitter * smoothEnv * clearOfYacht * farFade;
-        const lenScale = THREE.MathUtils.clamp(0.78 + local.speedKts * 0.04, 0.82, 1.82);
+        const baseScale = viewSizeMul * 0.72 * p.sizeJitter * smoothEnv * clearOfYacht * farFade;
+        const lenScale = THREE.MathUtils.clamp(0.95 + local.speedKts * 0.012, 0.95, 1.18);
 
-        const yPos = isTopView
-          ? 0.55 + p.heightNorm * 0.65
-          : isCockpitView
-            ? 0.48 + p.heightNorm * 2.95
-            : 0.45 + p.heightNorm * 3.35;
+        // Calm, uniform low-mid breeze band (zero messy sky scatter)
+        const yPos = isTopView ? 0.75 : 0.65 + p.heightNorm * 0.80;
 
         const localYaw = Math.atan2(local.dirX, local.dirZ);
         _dummy.position.set(p.x, yPos, p.z);
@@ -3807,75 +4255,12 @@ export class BeachSceneController {
         this.windArrowMesh.setMatrixAt(i, _dummy.matrix);
 
         const rgb = getWindSpeedRgb(local.speedKts);
-        _color.setRGB(rgb.r, rgb.g, rgb.b);
+        _color.setRGB(rgb.r * 0.88, rgb.g * 0.88, rgb.b * 0.96);
         this.windArrowMesh.setColorAt(i, _color);
       }
 
       this.windArrowMesh.instanceMatrix.needsUpdate = true;
       if (this.windArrowMesh.instanceColor) this.windArrowMesh.instanceColor.needsUpdate = true;
-
-      // Update 260 Tapered Flowing Wind Lines ("lignes de vent")
-      const lineTotal = this.windFlowLines.length;
-      for (let i = 0; i < lineTotal; i++) {
-        const p = this.windFlowLines[i];
-        p.age += dt;
-
-        const outOfBounds =
-          p.age >= p.maxLife ||
-          p.x < minX - 20 ||
-          p.x > maxX + 20 ||
-          Math.abs(p.z - this.sim.z) > halfSpanZ + 24;
-        if (outOfBounds) {
-          respawnParticle(p, i, lineTotal, true);
-        }
-
-        const local = sampleWindFieldAt(p.x, p.z, t, windCfg, terrain, manualGust);
-        // Wind lines glide slightly faster than arrows for an airy, dynamic airflow sensation
-        const lineSpeedMs = THREE.MathUtils.clamp(local.speedKts * 0.88, 4.2, 23.0);
-        p.x += local.dirX * lineSpeedMs * dt;
-        p.z += local.dirZ * lineSpeedMs * dt;
-
-        const lifeFrac = THREE.MathUtils.clamp(p.age / p.maxLife, 0, 1);
-        const smoothEnv =
-          THREE.MathUtils.smoothstep(lifeFrac, 0.0, 0.14) *
-          (1 - THREE.MathUtils.smoothstep(lifeFrac, 0.84, 1.0));
-
-        const distToYacht = Math.hypot(p.x - this.sim.x, p.z - this.sim.z);
-        const distToCam = Math.hypot(p.x - camX, p.z - camZ);
-
-        const clearOfYacht = THREE.MathUtils.smoothstep(distToYacht, 3.4, 8.2);
-        const farFade =
-          1 - THREE.MathUtils.smoothstep(distToCam, isTopView ? 180 : 128, isTopView ? 265 : 192);
-
-        const thicknessScale = (isTopView ? 1.75 : 1.18) * smoothEnv * clearOfYacht * farFade;
-        const lengthScale =
-          (isTopView ? 1.72 : 1.15) *
-          p.sizeJitter *
-          THREE.MathUtils.clamp(0.8 + local.speedKts * 0.055, 0.85, 2.3) *
-          smoothEnv *
-          clearOfYacht *
-          farFade;
-
-        const yPos = isTopView
-          ? 0.42 + p.heightNorm * 0.55
-          : isCockpitView
-            ? 0.38 + p.heightNorm * 3.1
-            : 0.36 + p.heightNorm * 3.6;
-
-        const localYaw = Math.atan2(local.dirX, local.dirZ);
-        _dummy.position.set(p.x, yPos, p.z);
-        _dummy.rotation.set(0, localYaw, 0);
-        _dummy.scale.set(thicknessScale, thicknessScale, lengthScale);
-        _dummy.updateMatrix();
-        this.windLineMesh.setMatrixAt(i, _dummy.matrix);
-
-        const rgb = getWindSpeedRgb(local.speedKts);
-        _color.setRGB(rgb.r, rgb.g, rgb.b);
-        this.windLineMesh.setColorAt(i, _color);
-      }
-
-      this.windLineMesh.instanceMatrix.needsUpdate = true;
-      if (this.windLineMesh.instanceColor) this.windLineMesh.instanceColor.needsUpdate = true;
     }
 
     // 3D Slanted Rain Streaks
@@ -3902,16 +4287,7 @@ export class BeachSceneController {
       this.rainMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Stream flags downwind + animate physical damped spring tilt on bumped buoys/posts
-    this.marksGroup.traverse((obj) => {
-      if (
-        obj instanceof THREE.Mesh &&
-        obj.geometry instanceof THREE.PlaneGeometry &&
-        obj.position.y > 2
-      ) {
-        obj.rotation.y = streakYaw - Math.PI / 2 + Math.sin(t * 7 + obj.id) * 0.14;
-      }
-    });
+    // Animate physical damped spring tilt on bumped buoys/posts (flags already animated via markFlagPivots)
     for (let i = 0; i < this.markTiltPivots.length; i++) {
       const item = this.markTiltPivots[i];
       const hit = this.sim.markHits.get(item.key);
@@ -4095,7 +4471,7 @@ export class BeachSceneController {
       surfaceRollRad: this.sim.surfaceRollRad,
       axleFlexDeg: this.sim.axleFlexDeg,
       mastBendRatio: this.sim.mastBendRatio,
-      effectiveSheetTrim: this.sim.autoRelease.released ? 0 : this.sim.input.sheetTrim,
+      effectiveSheetTrim: this.sim.input.sheetTrim,
       steerRad: this.sim.steerRad,
       wheelSpinRad: this.sim.wheelSpinRad,
       boomAngleRad: this.sim.boomAngleRad,
@@ -4110,14 +4486,13 @@ export class BeachSceneController {
       apparentWindKts: this.sim.lastApparentWindKts,
       driveForceN: this.sim.lastDriveForceN,
       lateralForceN: this.sim.lastLateralForceN,
-      autoRelease: this.sim.autoRelease,
-      autoReleaseEnabled: this.sim.autoReleaseConfig.enabled,
       timeSec: this.sim.timeSec,
       showVectors: this.showVectors && (!this.welcomeOrbit || this.showWindRose),
       hidePilotHead: this.cameraMode === 'pilote' && !this.forceMapView,
       mastHeightOverrideM: activeSail.mastHeightM,
     });
     this.updatePedagogicalWindRose();
+    this.updateYachtWindCue(rawDt);
 
     const ghostSample = this.sim.getGhostSampleAt(this.sim.race.elapsedSec);
     if (ghostSample) {
@@ -4142,8 +4517,6 @@ export class BeachSceneController {
         apparentWindKts: 0,
         driveForceN: 0,
         lateralForceN: 0,
-        autoRelease: this.sim.autoRelease,
-        autoReleaseEnabled: false,
         timeSec: this.sim.timeSec,
         showVectors: false,
         hidePilotHead: false,

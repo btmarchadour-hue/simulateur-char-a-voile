@@ -50,6 +50,8 @@ const COURSE_CHOICES: Array<{ id: Exclude<QuickCourseMode, 'free'>; label: strin
   { id: 'test_3', label: 'Test 3B' },
   { id: 'banane', label: 'Banane' },
   { id: 'triangle', label: 'Triangle' },
+  { id: 'isrr_banane', label: 'ISRR Ban.' },
+  { id: 'isrr_trapeze', label: 'ISRR Trap.' },
 ];
 
 function MedalChip({ medal }: { medal: MedalTier }) {

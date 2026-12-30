@@ -212,6 +212,11 @@ export class SchoolStageClient {
 
         if (msg.type === 'stage:student_joined') {
           if (this.studentJoinPayload) {
+            this.studentJoinPayload = {
+              ...this.studentJoinPayload,
+              studentId: msg.studentId,
+              studentToken: msg.studentToken ?? this.studentJoinPayload.studentToken,
+            };
             savePersistedStudentSession({
               code: msg.snapshot.code,
               name: this.studentJoinPayload.name,
@@ -382,6 +387,10 @@ export class SchoolStageClient {
       type: 'stage:join_student',
       code: params.code.trim().toUpperCase(),
       studentId: this.state.studentId,
+      studentToken:
+        this.studentJoinPayload?.code === params.code.trim().toUpperCase()
+          ? this.studentJoinPayload.studentToken
+          : undefined,
       name: params.name.trim() || 'Élève',
       currentActivity: params.currentActivity,
       completedModules: { ...params.completedModules },

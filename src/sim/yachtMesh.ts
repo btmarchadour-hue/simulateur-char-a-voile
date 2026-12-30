@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CHASSIS_SPECS } from './catalog';
 import { createBraidedRopeTexture, createSailTexture } from './textures';
-import type { AutoReleaseState, ChassisId, SailFlowState, YachtSpec } from './types';
+import type { ChassisId, SailFlowState, YachtSpec } from './types';
 
 export interface SleekVectorArrow3D {
   group: THREE.Group;
@@ -48,6 +48,8 @@ export interface YachtRigHandles {
   sailPenonRight: THREE.Mesh;
   sailPenonUpperLeft: THREE.Mesh;
   sailPenonUpperRight: THREE.Mesh;
+  leechRibbonLower: THREE.Mesh;
+  leechRibbonUpper: THREE.Mesh;
   clewBlockGroup: THREE.Group;
   clewSheave: THREE.Mesh;
   clewBecketAnchor: THREE.Object3D;
@@ -69,19 +71,9 @@ export interface YachtRigHandles {
   ropeTexture: THREE.CanvasTexture | null;
   boomTackleAnchor: THREE.Object3D;
   pilotHandAnchor: THREE.Object3D;
-  autoReleaseServoArm: THREE.Mesh;
-  ledGreenMat: THREE.MeshStandardMaterial;
-  ledRedMat: THREE.MeshStandardMaterial;
   contactShadow: THREE.Mesh;
   sailWindArrows: SleekVectorArrow3D[];
   sailArrowPins: THREE.Mesh[];
-  windTriangleGroup: THREE.Group;
-  trueWindVecArrow: SleekVectorArrow3D;
-  speedWindVecArrow: SleekVectorArrow3D;
-  apparentWindVecArrow: SleekVectorArrow3D;
-  trueWindLabel: THREE.Sprite;
-  speedWindLabel: THREE.Sprite;
-  apparentWindLabel: THREE.Sprite;
   sailMastHeightM: number;
   sailBoomLengthM: number;
   isSweptFootRig: boolean;
@@ -105,62 +97,6 @@ const SAIL_ARROW_TIERS = [
   { v: 0.51, lenScale: 1.08, phase: 2.1 },
   { v: 0.74, lenScale: 0.90, phase: 4.2 },
 ] as const;
-
-function createWindVectorLabelSprite(
-  text: string,
-  bgColor: string,
-  borderColor: string,
-  track: <T extends { dispose: () => void }>(item: T) => T,
-): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 72;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const r = 18;
-    const x = 10;
-    const y = 10;
-    const w = canvas.width - 20;
-    const h = canvas.height - 20;
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-    ctx.fillStyle = bgColor;
-    ctx.fill();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = borderColor;
-    ctx.stroke();
-
-    ctx.font = '800 28px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
-  }
-  const tex = track(new THREE.CanvasTexture(canvas));
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = track(
-    new THREE.SpriteMaterial({
-      map: tex,
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-    }),
-  );
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(1.12, 0.315, 1);
-  sprite.renderOrder = 22;
-  return sprite;
-}
 
 function buildSleekShaftGeometry(): THREE.BufferGeometry {
   // Ultra-sleek tapered crossed-fin blade matching the beach wind arrows (unit length 0..1 along +Y)
@@ -865,243 +801,128 @@ export function buildLandYachtMesh(
     }),
   );
 
-  const axleZCenter = chassisId === '10PEM' ? 0.82 : 0.76;
-  const axleZWheel = chassisId === '10PEM' ? 0.88 : 0.84;
-  const axleArchY = chassisId === '10PEM' ? 0.075 : 0.095;
-  const frontHubZ = -hullLen * 0.44; // ~ -1.17 m for Ludic
+  // Compact authentic Seagull Ludic proportions (matching Jérôme's real beach photo!)
+  const axleZCenter = chassisId === '10PEM' ? 0.56 : 0.50;
+  const axleZWheel = chassisId === '10PEM' ? 0.60 : 0.54;
+  const axleArchY = chassisId === '10PEM' ? 0.045 : 0.055;
+  const frontHubZ = -0.94;
 
   // =========================================================================
-  // 1. SEAGULL LUDIC OPEN TUBULAR STAINLESS STEEL CHASSIS ("Châssis Inox")
+  // 1. MINIMAL SEAGULL LUDIC STAINLESS FRONT TUBE (NO BULKY EXTERNAL FRAME!)
   // =========================================================================
-
-  // Square brushed-aluminum / galvanized central front beam ("poutre avant carrée Ludic" seen in real photo)
-  const frontBeamGeo = track(new THREE.BoxGeometry(0.088, 0.082, 1.38));
-  const frontBeamMesh = new THREE.Mesh(frontBeamGeo, aluMastMat);
-  frontBeamMesh.position.set(0, 0.305 + bodyLiftY, -0.45);
-  frontBeamMesh.castShadow = !isGhost;
-  bodyGroup.add(frontBeamMesh);
-
-  // Rear structural spine under the bucket seat to axle cradle
-  const mainSpineCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0.31 + bodyLiftY, axleZCenter + 0.08),
-    new THREE.Vector3(0, 0.3 + bodyLiftY, 0.25),
+  // Short clean round stainless spine connecting front steering head directly into the blue monocoque nose
+  const frontSpineCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.305 + bodyLiftY, frontHubZ + 0.04),
+    new THREE.Vector3(0, 0.305 + bodyLiftY, -0.42),
   ]);
-  const mainSpineGeo = track(new THREE.TubeGeometry(mainSpineCurve, 10, 0.032, 12, false));
-  const mainSpine = new THREE.Mesh(mainSpineGeo, alloyMat);
-  mainSpine.castShadow = !isGhost;
-  bodyGroup.add(mainSpine);
+  const frontSpineGeo = track(new THREE.TubeGeometry(frontSpineCurve, 10, 0.025, 12, false));
+  const frontSpine = new THREE.Mesh(frontSpineGeo, alloyMat);
+  frontSpine.castShadow = !isGhost;
+  bodyGroup.add(frontSpine);
 
-  // Mast-step clamping collar plate on the square aluminum front beam
-  const clampGeo = track(new THREE.BoxGeometry(0.102, 0.092, 0.11));
-  const clampMesh = new THREE.Mesh(clampGeo, carbonMat);
-  clampMesh.position.set(0, 0.308 + bodyLiftY, -0.44);
-  bodyGroup.add(clampMesh);
-
-  // Twin curved stainless side chassis rails framing the open bucket seat (kart-à-voile signature!)
-  for (const side of [-1, 1] as const) {
-    const railCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.04, 0.31 + bodyLiftY, -0.42),
-      new THREE.Vector3(side * 0.26, 0.34 + bodyLiftY, -0.1),
-      new THREE.Vector3(side * 0.35, 0.4 + bodyLiftY, 0.22),
-      new THREE.Vector3(side * 0.34, 0.43 + bodyLiftY, 0.58),
-      new THREE.Vector3(side * 0.3, 0.34 + bodyLiftY, axleZCenter + 0.01),
-    ]);
-    const railGeo = track(new THREE.TubeGeometry(railCurve, 22, 0.018, 10, false));
-    const railMesh = new THREE.Mesh(railGeo, alloyMat);
-    railMesh.castShadow = !isGhost;
-    bodyGroup.add(railMesh);
-
-    // Lower diagonal stainless seat-support strut down to rear axle cradle
-    const braceCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.28, 0.33 + bodyLiftY, 0.36),
-      new THREE.Vector3(side * 0.3, 0.33 + bodyLiftY, axleZCenter),
-    ]);
-    const braceGeo = track(new THREE.TubeGeometry(braceCurve, 6, 0.015, 8, false));
-    bodyGroup.add(new THREE.Mesh(braceGeo, alloyMat));
-  }
-
-  // Stainless rear axle clamping cradle box ("boîtier d'essieu inox") + 4 clamping bolts
-  const axleCradleGeo = track(new THREE.BoxGeometry(0.68, 0.088, 0.13));
-  const axleCradle = new THREE.Mesh(axleCradleGeo, alloyMat);
-  axleCradle.position.set(0, wheelRadius + axleArchY + bodyLiftY, axleZCenter);
-  axleCradle.castShadow = !isGhost;
-  bodyGroup.add(axleCradle);
-
-  const boltGeo = track(new THREE.CylinderGeometry(0.011, 0.011, 0.105, 8));
-  for (const bx of [-0.26, -0.1, 0.1, 0.26]) {
-    const bolt = new THREE.Mesh(boltGeo, carbonMat);
-    bolt.position.set(bx, wheelRadius + axleArchY + 0.006 + bodyLiftY, axleZCenter);
-    bodyGroup.add(bolt);
-  }
-
-  // Compact Stainless Rear Safety Roll Hoop rising cleanly behind the reclined Ludic seat back
-  const arceauCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.28, 0.36 + bodyLiftY, axleZCenter + 0.02),
-    new THREE.Vector3(-0.26, 0.74 + bodyLiftY, 0.84),
-    new THREE.Vector3(0, 0.96 + bodyLiftY, 0.85),
-    new THREE.Vector3(0.26, 0.74 + bodyLiftY, 0.84),
-    new THREE.Vector3(0.28, 0.36 + bodyLiftY, axleZCenter + 0.02),
-  ]);
-  const arceauGeo = track(new THREE.TubeGeometry(arceauCurve, 22, 0.018, 10, false));
-  const arceauMesh = new THREE.Mesh(arceauGeo, alloyMat);
-  arceauMesh.castShadow = !isGhost;
-  bodyGroup.add(arceauMesh);
-
-  // Front protective stainless bumper loop around steering column base
-  const bumperCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.18, 0.31 + bodyLiftY, frontHubZ + 0.24),
-    new THREE.Vector3(-0.22, 0.32 + bodyLiftY, frontHubZ + 0.02),
-    new THREE.Vector3(0, 0.33 + bodyLiftY, frontHubZ - 0.14),
-    new THREE.Vector3(0.22, 0.32 + bodyLiftY, frontHubZ + 0.02),
-    new THREE.Vector3(0.18, 0.31 + bodyLiftY, frontHubZ + 0.24),
-  ]);
-  const bumperGeo = track(new THREE.TubeGeometry(bumperCurve, 18, 0.014, 8, false));
-  const bumperMesh = new THREE.Mesh(bumperGeo, alloyMat);
-  bumperMesh.castShadow = !isGhost;
-  bodyGroup.add(bumperMesh);
+  // Subtle internal keel bar linking the nose tube under the blue bucket to the rear axle
+  const underKeelGeo = track(new THREE.CylinderGeometry(0.02, 0.02, axleZCenter + 0.44, 10));
+  underKeelGeo.rotateX(Math.PI / 2);
+  const underKeel = new THREE.Mesh(underKeelGeo, alloyMat);
+  underKeel.position.set(0, 0.22 + bodyLiftY, (axleZCenter - 0.44) * 0.5);
+  bodyGroup.add(underKeel);
 
   // =========================================================================
-  // 2. MOLDED ERGONOMIC COMPOSITE BUCKET SEAT ("Siège Coque Ludic")
-  // Note: Front = -Z, Rear = +Z, Up = +Y. Positive rotation.x leans BACK (+Z)!
+  // 2. AUTHENTIC SEAGULL LUDIC ROTOMOLDED MONOCOQUE BUCKET HULL (COQUE BLEUE)
+  //    Single seamless sculpted royal-blue polyethylene clamshell — short, plump,
+  //    rounded nose with top deck pulley, high curved bucket walls, bulbous rear!
   // =========================================================================
-  const seatReclineRad = 0.84; // ~48° reclined land-yacht bucket posture
+  const seatReclineRad = 0.78; // Compact sporty reclined Ludic posture
 
-  // Molded composite seat pan (low curved fiberglass tub, open front edge for pilot legs)
-  const panShape = new THREE.Shape();
-  panShape.moveTo(-0.22, -0.06);
-  panShape.bezierCurveTo(-0.32, 0.08, -0.34, 0.32, -0.3, 0.56);
-  panShape.quadraticCurveTo(0, 0.62, 0.3, 0.56);
-  panShape.bezierCurveTo(0.34, 0.32, 0.32, 0.08, 0.22, -0.06);
-  panShape.quadraticCurveTo(0, -0.1, -0.22, -0.06);
-
-  const panGeom = track(
-    new THREE.ExtrudeGeometry(panShape, {
-      depth: 0.055,
-      bevelEnabled: true,
-      bevelThickness: 0.026,
-      bevelSize: 0.024,
-      bevelSegments: 3,
-    }),
-  );
-  panGeom.rotateX(Math.PI / 2);
-  const seatShellPan = new THREE.Mesh(panGeom, hullMat);
-  seatShellPan.position.set(0, 0.375 + bodyLiftY, -0.02);
-  seatShellPan.castShadow = !isGhost;
-  seatShellPan.receiveShadow = !isGhost;
-  bodyGroup.add(seatShellPan);
-
-  // Low-profile reclined molded composite backrest shell (tilted BACKWARD toward +Z!)
-  const backShellShape = new THREE.Shape();
-  backShellShape.moveTo(-0.28, 0);
-  backShellShape.bezierCurveTo(-0.31, 0.14, -0.28, 0.32, -0.2, 0.43);
-  backShellShape.quadraticCurveTo(0, 0.49, 0.2, 0.43);
-  backShellShape.bezierCurveTo(0.28, 0.32, 0.31, 0.14, 0.28, 0);
-  backShellShape.quadraticCurveTo(0, -0.04, -0.28, 0);
-
-  const backShellGeom = track(
-    new THREE.ExtrudeGeometry(backShellShape, {
-      depth: 0.044,
-      bevelEnabled: true,
-      bevelThickness: 0.022,
-      bevelSize: 0.022,
-      bevelSegments: 3,
-    }),
-  );
-  const seatShellBack = new THREE.Mesh(backShellGeom, hullMat);
-  seatShellBack.position.set(0, 0.345 + bodyLiftY, 0.45);
-  seatShellBack.rotation.x = seatReclineRad;
-  seatShellBack.castShadow = !isGhost;
-  seatShellBack.receiveShadow = !isGhost;
-  bodyGroup.add(seatShellBack);
-
-  // Continuous U-shaped sculpted composite coaming rim wrapping smoothly around hips & backrest crest
-  const coamingCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.22, 0.385 + bodyLiftY, -0.04),
-    new THREE.Vector3(-0.315, 0.435 + bodyLiftY, 0.22),
-    new THREE.Vector3(-0.3, 0.495 + bodyLiftY, 0.49),
-    new THREE.Vector3(-0.21, 0.62 + bodyLiftY, 0.74),
-    new THREE.Vector3(0, 0.665 + bodyLiftY, 0.795),
-    new THREE.Vector3(0.21, 0.62 + bodyLiftY, 0.74),
-    new THREE.Vector3(0.3, 0.495 + bodyLiftY, 0.49),
-    new THREE.Vector3(0.315, 0.435 + bodyLiftY, 0.22),
-    new THREE.Vector3(0.22, 0.385 + bodyLiftY, -0.04),
-  ]);
-  const coamingGeo = track(new THREE.TubeGeometry(coamingCurve, 36, 0.044, 12, false));
-  const coamingMesh = new THREE.Mesh(coamingGeo, hullMat);
-  coamingMesh.castShadow = !isGhost;
-  coamingMesh.receiveShadow = !isGhost;
-  bodyGroup.add(coamingMesh);
-
-  // Smooth rounded front rim caps so the coaming tube never shows open cut ends
-  const coamingCapGeo = track(new THREE.SphereGeometry(0.044, 10, 8));
-  for (const side of [-1, 1] as const) {
-    const cap = new THREE.Mesh(coamingCapGeo, hullMat);
-    cap.position.set(side * 0.22, 0.385 + bodyLiftY, -0.04);
-    bodyGroup.add(cap);
-  }
-
-  // Molded lower coaming skirts carrying the iconic white "LUDIC by SEAGULL" side branding
-  let ludicDecalMat: THREE.MeshBasicMaterial | null = null;
-  if (!isGhost) {
-    const dCanvas = document.createElement('canvas');
-    dCanvas.width = 512;
-    dCanvas.height = 112;
-    const dCtx = dCanvas.getContext('2d');
-    if (dCtx) {
-      dCtx.clearRect(0, 0, 512, 112);
-      dCtx.fillStyle = '#ffffff';
-      dCtx.font = '800 72px "Oxanium", "Plus Jakarta Sans", sans-serif';
-      dCtx.textBaseline = 'middle';
-      dCtx.textAlign = 'left';
-      dCtx.fillText('LUDIC', 22, 58);
-      dCtx.font = '600 26px "Plus Jakarta Sans", sans-serif';
-      dCtx.fillStyle = 'rgba(255,255,255,0.9)';
-      dCtx.fillText('by SEAGULL', 274, 68);
+  // Build continuous lofted 3D rotomolded monocoque shell from nose (z=-0.46) to rounded tail (z=+0.68)
+  const buildLudicHullGeometry = (): THREE.BufferGeometry => {
+    interface HullStation {
+      z: number;
+      halfW: number;
+      yBot: number;
+      yTop: number;
+      openFrac: number; // 0 = closed rounded foredeck/tail, 1 = open cockpit rim
     }
-    const decalTex = track(new THREE.CanvasTexture(dCanvas));
-    decalTex.colorSpace = THREE.SRGBColorSpace;
-    decalTex.anisotropy = maxAnisotropy;
-    ludicDecalMat = track(
-      new THREE.MeshBasicMaterial({
-        map: decalTex,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      }),
-    );
-  }
-  const sideSkirtGeo = track(new THREE.BoxGeometry(0.055, 0.145, 0.68));
-  const decalPlaneGeo = track(new THREE.PlaneGeometry(0.62, 0.132));
+    const stations: HullStation[] = [
+      { z: -0.47, halfW: 0.055, yBot: 0.26, yTop: 0.36, openFrac: 0.0 },
+      { z: -0.43, halfW: 0.145, yBot: 0.22, yTop: 0.42, openFrac: 0.0 },
+      { z: -0.34, halfW: 0.225, yBot: 0.185, yTop: 0.455, openFrac: 0.0 },
+      { z: -0.22, halfW: 0.275, yBot: 0.165, yTop: 0.46, openFrac: 0.15 },
+      { z: -0.06, halfW: 0.315, yBot: 0.155, yTop: 0.465, openFrac: 0.65 },
+      { z: 0.14, halfW: 0.345, yBot: 0.155, yTop: 0.505, openFrac: 0.85 },
+      { z: 0.34, halfW: 0.345, yBot: 0.17, yTop: 0.575, openFrac: 0.82 },
+      { z: 0.50, halfW: 0.305, yBot: 0.20, yTop: 0.645, openFrac: 0.45 },
+      { z: 0.61, halfW: 0.22, yBot: 0.26, yTop: 0.665, openFrac: 0.0 },
+      { z: 0.67, halfW: 0.105, yBot: 0.36, yTop: 0.62, openFrac: 0.0 },
+      { z: 0.695, halfW: 0.012, yBot: 0.47, yTop: 0.52, openFrac: 0.0 },
+    ];
+    const segs = 24;
+    const positions: number[] = [];
+    const indices: number[] = [];
 
-  for (const side of [-1, 1] as const) {
-    const skirt = new THREE.Mesh(sideSkirtGeo, hullMat);
-    skirt.position.set(side * 0.315, 0.36 + bodyLiftY, 0.25);
-    skirt.castShadow = !isGhost;
-    bodyGroup.add(skirt);
+    for (let si = 0; si < stations.length; si++) {
+      const st = stations[si];
+      const yMid = (st.yBot + st.yTop) * 0.5;
+      const halfH = Math.max(0.01, (st.yTop - st.yBot) * 0.5);
+      for (let j = 0; j <= segs; j++) {
+        // Angle theta goes around cross-section: 0 = top-center, PI/2 = right flank, PI = bottom keel, 3PI/2 = left flank
+        const theta = (j / segs) * Math.PI * 2;
+        const sinT = Math.sin(theta);
+        const cosT = Math.cos(theta);
 
-    if (ludicDecalMat) {
-      const decal = new THREE.Mesh(decalPlaneGeo, ludicDecalMat);
-      decal.position.set(side * 0.346, 0.36 + bodyLiftY, 0.25);
-      decal.rotation.y = side === 1 ? Math.PI / 2 : -Math.PI / 2;
-      bodyGroup.add(decal);
+        // Superellipse-like plump rotomolded cross-section (flat-ish rounded bottom + plump sides)
+        const x = st.halfW * Math.sign(sinT) * Math.pow(Math.abs(sinT), 0.82);
+        let y = yMid + halfH * Math.sign(cosT) * Math.pow(Math.abs(cosT), 0.86);
+
+        // Scoop the top opening cleanly inside the cockpit region while keeping rounded thickened rim flanks!
+        if (st.openFrac > 0 && cosT > 0.28) {
+          const topFocus = Math.pow((cosT - 0.28) / 0.72, 1.35);
+          const scoopDepth = (st.yTop - (st.yBot + 0.09)) * st.openFrac * 0.82;
+          y -= scoopDepth * topFocus;
+        }
+        positions.push(x, y + bodyLiftY, st.z);
+      }
     }
-  }
 
-  // Dark non-slip ergonomic inner seat cushion & lumbar pad nestled ON the front face of the bucket
-  const seatBackGeom = track(new THREE.CapsuleGeometry(0.175, 0.21, 6, 12));
-  seatBackGeom.scale(1.12, 1, 0.22);
+    const ringStride = segs + 1;
+    for (let si = 0; si < stations.length - 1; si++) {
+      for (let j = 0; j < segs; j++) {
+        const a = si * ringStride + j;
+        const b = a + 1;
+        const c = (si + 1) * ringStride + j;
+        const d = c + 1;
+        indices.push(a, c, b);
+        indices.push(b, c, d);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  };
+
+  const ludicHullGeo = track(buildLudicHullGeometry());
+  const ludicHullMesh = new THREE.Mesh(ludicHullGeo, hullMat);
+  ludicHullMesh.castShadow = !isGhost;
+  ludicHullMesh.receiveShadow = !isGhost;
+  bodyGroup.add(ludicHullMesh);
+
+  // Subtle molded backrest crest lip & dark inner seat cushion nestled inside the scooped blue bucket
+  const seatBackGeom = track(new THREE.CapsuleGeometry(0.165, 0.20, 6, 12));
+  seatBackGeom.scale(1.08, 1, 0.22);
   const seatBack = new THREE.Mesh(seatBackGeom, seatMat);
-  seatBack.position.set(0, 0.495 + bodyLiftY, 0.58);
+  seatBack.position.set(0, 0.44 + bodyLiftY, 0.42);
   seatBack.rotation.x = seatReclineRad;
   seatBack.castShadow = !isGhost;
   bodyGroup.add(seatBack);
 
-  const seatCushionGeom = track(new THREE.CapsuleGeometry(0.175, 0.28, 4, 10));
+  const seatCushionGeom = track(new THREE.CapsuleGeometry(0.165, 0.24, 4, 10));
   seatCushionGeom.rotateX(Math.PI / 2);
-  seatCushionGeom.scale(1.14, 0.22, 1);
+  seatCushionGeom.scale(1.1, 0.20, 1);
   const seatCushion = new THREE.Mesh(seatCushionGeom, seatMat);
-  seatCushion.position.set(0, 0.388 + bodyLiftY, 0.24);
+  seatCushion.position.set(0, 0.285 + bodyLiftY, 0.14);
   bodyGroup.add(seatCushion);
 
   // =========================================================================
@@ -1118,26 +939,26 @@ export function buildLandYachtMesh(
     }),
   );
 
-  // Seated pelvis / hips nestled deep in the bucket pan (seamless junction between torso & thighs)
-  const pelvisGeo = track(new THREE.CapsuleGeometry(0.135, 0.14, 6, 12));
+  // Seated pelvis / hips nestled low in the compact Ludic rotomolded bucket
+  const pelvisGeo = track(new THREE.CapsuleGeometry(0.132, 0.13, 6, 12));
   pelvisGeo.rotateZ(Math.PI / 2);
   pelvisGeo.scale(1, 0.72, 0.92);
   const pilotPelvis = new THREE.Mesh(pelvisGeo, pantsMat);
-  pilotPelvis.position.set(0, 0.425 + bodyLiftY, 0.31);
+  pilotPelvis.position.set(0, 0.345 + bodyLiftY, 0.16);
   pilotPelvis.castShadow = !isGhost;
   bodyGroup.add(pilotPelvis);
 
-  // Reclined torso leaning BACKWARD (+seatReclineRad) snugly against the lumbar cushion!
-  const pilotTorsoGeom = track(new THREE.CapsuleGeometry(0.136, 0.29, 6, 12));
-  pilotTorsoGeom.scale(1.14, 1, 0.74);
+  // Reclined torso leaning BACKWARD snugly against the compact bucket back wall
+  const pilotTorsoGeom = track(new THREE.CapsuleGeometry(0.134, 0.27, 6, 12));
+  pilotTorsoGeom.scale(1.12, 1, 0.74);
   const pilotTorso = new THREE.Mesh(pilotTorsoGeom, pilotJacketMat);
-  pilotTorso.position.set(0, 0.555 + bodyLiftY, 0.468);
+  pilotTorso.position.set(0, 0.485 + bodyLiftY, 0.315);
   pilotTorso.rotation.x = seatReclineRad;
   pilotTorso.castShadow = !isGhost;
   bodyGroup.add(pilotTorso);
 
-  const vestGeo = track(new THREE.CapsuleGeometry(0.142, 0.16, 4, 10));
-  vestGeo.scale(1.16, 1, 0.8);
+  const vestGeo = track(new THREE.CapsuleGeometry(0.14, 0.15, 4, 10));
+  vestGeo.scale(1.14, 1, 0.8);
   const vestMat = track(
     new THREE.MeshStandardMaterial({
       color: isGhost ? '#38bdf8' : '#0284c7',
@@ -1148,25 +969,25 @@ export function buildLandYachtMesh(
     }),
   );
   const vest = new THREE.Mesh(vestGeo, vestMat);
-  vest.position.set(0, 0.568 + bodyLiftY, 0.455);
+  vest.position.set(0, 0.498 + bodyLiftY, 0.305);
   vest.rotation.x = seatReclineRad;
   bodyGroup.add(vest);
 
   // Pilot neck collar connecting reclined shoulders to forward-looking helmet
-  const neckGeo = track(new THREE.CylinderGeometry(0.056, 0.07, 0.12, 12));
+  const neckGeo = track(new THREE.CylinderGeometry(0.054, 0.068, 0.11, 12));
   const pilotNeck = new THREE.Mesh(neckGeo, pilotJacketMat);
-  pilotNeck.position.set(0, 0.72 + bodyLiftY, 0.61);
-  pilotNeck.rotation.x = 0.22;
+  pilotNeck.position.set(0, 0.655 + bodyLiftY, 0.445);
+  pilotNeck.rotation.x = 0.20;
   bodyGroup.add(pilotNeck);
 
-  // Pilot Legs & Boots with natural bent knees reaching smoothly from hips to the Palonnier pedals!
-  const thighGeo = track(new THREE.CapsuleGeometry(0.064, 0.3, 4, 8));
+  // Pilot Legs & Boots with natural bent knees reaching smoothly from bucket to the blue wing palonnier!
+  const thighGeo = track(new THREE.CapsuleGeometry(0.062, 0.26, 4, 8));
   thighGeo.rotateX(Math.PI / 2);
-  const kneeGeo = track(new THREE.SphereGeometry(0.06, 10, 8));
-  const shinGeo = track(new THREE.CapsuleGeometry(0.052, 0.34, 4, 8));
+  const kneeGeo = track(new THREE.SphereGeometry(0.058, 10, 8));
+  const shinGeo = track(new THREE.CapsuleGeometry(0.050, 0.32, 4, 8));
   shinGeo.rotateX(Math.PI / 2);
-  const bootGeo = track(new THREE.CapsuleGeometry(0.05, 0.125, 4, 8));
-  const soleGeo = track(new THREE.BoxGeometry(0.092, 0.18, 0.03));
+  const bootGeo = track(new THREE.CapsuleGeometry(0.048, 0.12, 4, 8));
+  const soleGeo = track(new THREE.BoxGeometry(0.09, 0.17, 0.028));
   const gloveMat = track(
     new THREE.MeshStandardMaterial({
       color: isGhost ? '#38bdf8' : '#0f172a',
@@ -1189,34 +1010,34 @@ export function buildLandYachtMesh(
 
   const makeLegGroup = (side: -1 | 1): THREE.Group => {
     const grp = new THREE.Group();
-    grp.position.set(side * 0.135, 0.425 + bodyLiftY, 0.26);
+    grp.position.set(side * 0.135, 0.36 + bodyLiftY, 0.10);
 
-    // Upper thigh rising slightly from hip to knee
+    // Upper thigh rising slightly from hip to knee over the rounded nose
     const thigh = new THREE.Mesh(thighGeo, pantsMat);
-    thigh.position.set(0, 0.032, -0.18);
-    thigh.rotation.x = 0.18;
+    thigh.position.set(0, 0.06, -0.17);
+    thigh.rotation.x = 0.22;
     thigh.castShadow = !isGhost;
     grp.add(thigh);
 
     // Slightly flexed knee
     const knee = new THREE.Mesh(kneeGeo, pantsMat);
-    knee.position.set(side * 0.015, 0.068, -0.37);
+    knee.position.set(side * 0.02, 0.105, -0.34);
     grp.add(knee);
 
-    // Lower shin extending gently forward-down to pedal
+    // Lower shin extending forward-down to the royal-blue wing palonnier
     const shin = new THREE.Mesh(shinGeo, pantsMat);
-    shin.position.set(side * 0.035, 0.038, -0.58);
-    shin.rotation.x = -0.13;
+    shin.position.set(side * 0.045, 0.055, -0.55);
+    shin.rotation.x = -0.19;
     shin.castShadow = !isGhost;
     grp.add(shin);
 
     const boot = new THREE.Mesh(bootGeo, bootMat);
-    boot.position.set(side * 0.055, 0.035, -0.8);
+    boot.position.set(side * 0.075, 0.035, -0.76);
     boot.rotation.x = -0.32;
     grp.add(boot);
 
     const sole = new THREE.Mesh(soleGeo, bootAccentMat);
-    sole.position.set(side * 0.055, 0.025, -0.845);
+    sole.position.set(side * 0.075, 0.025, -0.80);
     sole.rotation.x = -0.26;
     grp.add(sole);
 
@@ -1227,44 +1048,44 @@ export function buildLandYachtMesh(
   const rightLegGroup = makeLegGroup(1);
 
   // Pilot Arms & Gloved Hands reaching forward from reclined shoulders to the central sheet rope
-  const upperArmGeo = track(new THREE.CapsuleGeometry(0.044, 0.2, 4, 8));
+  const upperArmGeo = track(new THREE.CapsuleGeometry(0.043, 0.19, 4, 8));
   upperArmGeo.rotateX(Math.PI / 2);
-  const forearmGeo = track(new THREE.CapsuleGeometry(0.038, 0.22, 4, 8));
+  const forearmGeo = track(new THREE.CapsuleGeometry(0.037, 0.21, 4, 8));
   forearmGeo.rotateX(Math.PI / 2);
-  const handGeo = track(new THREE.SphereGeometry(0.048, 10, 8));
+  const handGeo = track(new THREE.SphereGeometry(0.046, 10, 8));
 
   const leftArmGroup = new THREE.Group();
-  leftArmGroup.position.set(-0.185, 0.635 + bodyLiftY, 0.54);
+  leftArmGroup.position.set(-0.18, 0.565 + bodyLiftY, 0.38);
   const leftUpper = new THREE.Mesh(upperArmGeo, pilotJacketMat);
-  leftUpper.position.set(0.01, -0.045, -0.12);
-  leftUpper.rotation.x = -0.32;
+  leftUpper.position.set(0.01, -0.04, -0.11);
+  leftUpper.rotation.x = -0.28;
   leftUpper.rotation.y = -0.14;
   const leftForearm = new THREE.Mesh(forearmGeo, pilotJacketMat);
-  leftForearm.position.set(0.09, -0.085, -0.33);
-  leftForearm.rotation.x = -0.08;
+  leftForearm.position.set(0.09, -0.075, -0.31);
+  leftForearm.rotation.x = -0.06;
   leftForearm.rotation.y = -0.36;
   const leftGlove = new THREE.Mesh(handGeo, gloveMat);
-  leftGlove.position.set(0.16, -0.09, -0.45);
+  leftGlove.position.set(0.16, -0.08, -0.43);
   leftArmGroup.add(leftUpper, leftForearm, leftGlove);
   bodyGroup.add(leftArmGroup);
 
   const rightArmGroup = new THREE.Group();
-  rightArmGroup.position.set(0.185, 0.635 + bodyLiftY, 0.54);
+  rightArmGroup.position.set(0.18, 0.565 + bodyLiftY, 0.38);
   const rightUpper = new THREE.Mesh(upperArmGeo, pilotJacketMat);
-  rightUpper.position.set(-0.01, -0.045, -0.12);
-  rightUpper.rotation.x = -0.32;
+  rightUpper.position.set(-0.01, -0.04, -0.11);
+  rightUpper.rotation.x = -0.28;
   rightUpper.rotation.y = 0.14;
   const rightForearm = new THREE.Mesh(forearmGeo, pilotJacketMat);
-  rightForearm.position.set(-0.09, -0.085, -0.33);
-  rightForearm.rotation.x = -0.08;
+  rightForearm.position.set(-0.09, -0.075, -0.31);
+  rightForearm.rotation.x = -0.06;
   rightForearm.rotation.y = 0.36;
   const rightGlove = new THREE.Mesh(handGeo, gloveMat);
-  rightGlove.position.set(-0.16, -0.09, -0.45);
+  rightGlove.position.set(-0.16, -0.08, -0.43);
   rightArmGroup.add(rightUpper, rightForearm, rightGlove);
   bodyGroup.add(rightArmGroup);
 
   const pilotHandAnchor = new THREE.Object3D();
-  pilotHandAnchor.position.set(0.015, 0.545 + bodyLiftY, 0.09);
+  pilotHandAnchor.position.set(0.015, 0.485 + bodyLiftY, -0.05);
   bodyGroup.add(pilotHandAnchor);
 
   // Marine pulley hardware materials (anodized CNC aluminum sheaves, bronze bearings, carbon cheeks)
@@ -1307,24 +1128,18 @@ export function buildLandYachtMesh(
     accentMat: pulleyAccentMat,
   };
 
-  // 1. Cockpit Ratchet Swivel Turret Block + Twin-Jaw Cam Cleat mounted between pilot's knees!
+  // 1. Cockpit Ratchet Swivel Turret Block mounted directly on top of the rounded blue foredeck (matching Jérôme's photo!)
   const cockpitPulleyAnchor = new THREE.Object3D();
-  cockpitPulleyAnchor.position.set(0, 0.445 + bodyLiftY, -0.17);
+  cockpitPulleyAnchor.position.set(0, 0.505 + bodyLiftY, -0.26);
   bodyGroup.add(cockpitPulleyAnchor);
 
-  const turretBaseGeo = track(new THREE.CylinderGeometry(0.036, 0.044, 0.072, 14));
-  const turretBase = new THREE.Mesh(turretBaseGeo, alloyMat);
-  turretBase.position.set(0, 0.362 + bodyLiftY, -0.17);
+  const turretBaseGeo = track(new THREE.CylinderGeometry(0.032, 0.038, 0.055, 14));
+  const turretBase = new THREE.Mesh(turretBaseGeo, carbonMat);
+  turretBase.position.set(0, 0.455 + bodyLiftY, -0.26);
   bodyGroup.add(turretBase);
 
-  // Rubber stand-up spring boot holding the ratchet block upright on the turret
-  const springBootGeo = track(new THREE.CylinderGeometry(0.022, 0.028, 0.055, 10));
-  const springBoot = new THREE.Mesh(springBootGeo, bootMat);
-  springBoot.position.set(0, 0.412 + bodyLiftY, -0.17);
-  bodyGroup.add(springBoot);
-
   const cockpitPulleyBuilt = buildMarinePulleyBlock(track, pulleyMats, {
-    sheaveRadius: 0.044,
+    sheaveRadius: 0.04,
     hasCamCleat: true,
     isGhost,
   });
@@ -1333,20 +1148,18 @@ export function buildLandYachtMesh(
   bodyGroup.add(cockpitTurretGroup);
   const cockpitSheave = cockpitPulleyBuilt.sheave;
 
-  // 2. Forward Mast-Foot Swivel Pulley Block bolted on stainless U-padeye behind the mast step
-  // (Creates the unmistakable diagonal forward mainsheet purchase triangle visible in the real photo!)
-  const mastFootPadeyeGeo = track(new THREE.TorusGeometry(0.028, 0.007, 8, 14, Math.PI));
+  // 2. Forward Mast-Foot Swivel Pulley Block bolted right behind the mast socket
+  const mastFootPadeyeGeo = track(new THREE.TorusGeometry(0.024, 0.006, 8, 14, Math.PI));
   const mastFootPadeye = new THREE.Mesh(mastFootPadeyeGeo, alloyMat);
-  mastFootPadeye.position.set(0, 0.35 + bodyLiftY, -0.355);
+  mastFootPadeye.position.set(0, 0.34 + bodyLiftY, -0.49);
   bodyGroup.add(mastFootPadeye);
 
   const mastFootBuilt = buildMarinePulleyBlock(track, pulleyMats, {
-    sheaveRadius: 0.036,
+    sheaveRadius: 0.034,
     isGhost,
   });
   const mastFootBlockGroup = mastFootBuilt.group;
-  mastFootBlockGroup.position.set(0, 0.415 + bodyLiftY, -0.355);
-  // Flip so the D-shackle sits down at the padeye and the grooved sheave rises upward toward the clew!
+  mastFootBlockGroup.position.set(0, 0.40 + bodyLiftY, -0.49);
   mastFootBlockGroup.rotation.x = Math.PI;
   bodyGroup.add(mastFootBlockGroup);
   const mastFootSheave = mastFootBuilt.sheave;
@@ -1354,7 +1167,7 @@ export function buildLandYachtMesh(
 
   // Pilot Head Group positioned cleanly above reclined shoulders & backrest crest (hidden in Pilote camera)
   const pilotHeadGroup = new THREE.Group();
-  pilotHeadGroup.position.set(0, 0.835 + bodyLiftY, 0.615);
+  pilotHeadGroup.position.set(0, 0.77 + bodyLiftY, 0.455);
   bodyGroup.add(pilotHeadGroup);
 
   const helmetGeom = track(new THREE.SphereGeometry(0.14, 20, 16));
@@ -1421,46 +1234,14 @@ export function buildLandYachtMesh(
   axleMesh.castShadow = !isGhost;
   bodyGroup.add(axleMesh);
 
-  // Stainless wheel stub-axles ("fusées inox") & authentic chunky domed black Ludic rear mudguards
-  const stubGeo = track(new THREE.CylinderGeometry(0.018, 0.018, 0.22, 10));
+  // Clean stainless wheel stub-axles ("fusées inox") — NO rear mudguards, matching Jérôme's real Ludic photo!
+  const stubGeo = track(new THREE.CylinderGeometry(0.017, 0.017, 0.22, 10));
   stubGeo.rotateZ(Math.PI / 2);
-  const blackFenderMat = track(
-    new THREE.MeshPhysicalMaterial({
-      color: isGhost ? '#7dd3fc' : '#14171d',
-      roughness: 0.32,
-      metalness: 0.08,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.22,
-      side: THREE.DoubleSide,
-      transparent: isGhost,
-      opacity: isGhost ? 0.32 : 1,
-      depthWrite: !isGhost,
-    }),
-  );
-  const rearFenderGeo = track(
-    new THREE.CylinderGeometry(
-      wheelRadius * 1.16,
-      wheelRadius * 1.16,
-      wheelWidth * 1.14,
-      20,
-      1,
-      true,
-      Math.PI * 0.08,
-      Math.PI * 0.84,
-    ),
-  );
-  rearFenderGeo.rotateZ(Math.PI / 2);
 
   for (const side of [-1, 1] as const) {
     const stub = new THREE.Mesh(stubGeo, alloyMat);
     stub.position.set(side * (halfAxle - 0.06), wheelRadius, axleZWheel);
     bodyGroup.add(stub);
-
-    // Chunky glossy-black domed Ludic rear mudguards hugging the TOP of BOTH rear wheels
-    const rearFender = new THREE.Mesh(rearFenderGeo, blackFenderMat);
-    rearFender.position.set(side * halfAxle, wheelRadius, axleZWheel);
-    rearFender.castShadow = !isGhost;
-    bodyGroup.add(rearFender);
   }
 
   // =========================================================================
@@ -1583,126 +1364,50 @@ export function buildLandYachtMesh(
     frontFork.add(horn);
   }
 
-  // Authentic Articulated Seagull Ludic Stainless Palonnier (Foot Steering Bar)
+  // Authentic Seagull Ludic Molded Royal-Blue Wing Palonnier (Footbar) right behind the front wheel!
+  // Matches the iconic boomerang/gull-wing blue footbar in Jérôme's photo.
   const palonnierGroup = new THREE.Group();
-  palonnierGroup.position.set(0, 0.44 + bodyLiftY, -0.6);
+  palonnierGroup.position.set(0, 0.34 + bodyLiftY, -0.74);
   bodyGroup.add(palonnierGroup);
 
-  // Signature Seagull Ludic curved rotomolded front foot-guard / palonnier shield wings
-  // matching the royal-blue curved front guard in Jérôme's real beach photo!
-  if (isLudicAluRig) {
-    const guardCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.34, 0.33 + bodyLiftY, -0.58),
-      new THREE.Vector3(-0.22, 0.34 + bodyLiftY, -0.78),
-      new THREE.Vector3(0, 0.34 + bodyLiftY, -0.84),
-      new THREE.Vector3(0.22, 0.34 + bodyLiftY, -0.78),
-      new THREE.Vector3(0.34, 0.33 + bodyLiftY, -0.58),
-    ]);
-    const guardArchGeo = track(new THREE.TubeGeometry(guardCurve, 24, 0.036, 10, false));
-    guardArchGeo.scale(1, 1.38, 1);
-    const guardArch = new THREE.Mesh(guardArchGeo, hullMat);
-    guardArch.castShadow = !isGhost;
-    guardArch.receiveShadow = !isGhost;
-    bodyGroup.add(guardArch);
-
-    // Lower molded apron connecting the curved front guard cleanly to the stainless spine
-    const apronGeo = track(new THREE.BoxGeometry(0.18, 0.06, 0.14));
-    const apron = new THREE.Mesh(apronGeo, hullMat);
-    apron.position.set(0, 0.31 + bodyLiftY, -0.8);
-    apron.castShadow = !isGhost;
-    bodyGroup.add(apron);
-  }
-
-  // Machined pivot housing + bronze/Delrin collar + top locking bolt on central square beam
-  const palonnierPivotGeo = track(new THREE.CylinderGeometry(0.028, 0.034, 0.16, 14));
+  const palonnierPivotGeo = track(new THREE.CylinderGeometry(0.025, 0.030, 0.14, 14));
   const palonnierPivot = new THREE.Mesh(palonnierPivotGeo, alloyMat);
-  palonnierPivot.position.set(0, -0.062, 0);
+  palonnierPivot.position.set(0, -0.04, 0);
   palonnierGroup.add(palonnierPivot);
 
-  const palBushingGeo = track(new THREE.CylinderGeometry(0.038, 0.038, 0.024, 14));
-  const palBushing = new THREE.Mesh(palBushingGeo, carbonMat);
-  palBushing.position.set(0, 0.022, 0);
-  palonnierGroup.add(palBushing);
-
-  const palBoltGeo = track(new THREE.CylinderGeometry(0.014, 0.014, 0.022, 6));
-  const palBolt = new THREE.Mesh(palBoltGeo, alloyMat);
-  palBolt.position.set(0, 0.04, 0);
-  palonnierGroup.add(palBolt);
-
-  // Gently swept stainless tubular palonnier footbar
-  const palBarCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.31, 0.0, 0.03),
-    new THREE.Vector3(-0.16, 0.0, 0.005),
-    new THREE.Vector3(0, 0.0, 0),
-    new THREE.Vector3(0.16, 0.0, 0.005),
-    new THREE.Vector3(0.31, 0.0, 0.03),
+  // Sculpted rotomolded gull-wing boomerang footbar (hullMat = royal blue on Ludic!)
+  const wingCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.34, 0.08, 0.055),
+    new THREE.Vector3(-0.20, 0.015, 0.012),
+    new THREE.Vector3(0, -0.005, -0.025),
+    new THREE.Vector3(0.20, 0.015, 0.012),
+    new THREE.Vector3(0.34, 0.08, 0.055),
   ]);
-  const palonnierGeom = track(new THREE.TubeGeometry(palBarCurve, 18, 0.018, 12, false));
-  const palonnierBar = new THREE.Mesh(palonnierGeom, alloyMat);
+  const palonnierGeom = track(new THREE.TubeGeometry(wingCurve, 26, 0.032, 12, false));
+  palonnierGeom.scale(1, 1.55, 0.85);
+  const palonnierBar = new THREE.Mesh(palonnierGeom, hullMat);
   palonnierBar.castShadow = !isGhost;
+  palonnierBar.receiveShadow = !isGhost;
   palonnierGroup.add(palonnierBar);
 
-  // Black knurled rubber bar-end caps, ribbed non-slip foot pedals (cale-pieds), heel cups & straps!
-  const gripEndGeo = track(new THREE.CylinderGeometry(0.023, 0.023, 0.075, 12));
-  gripEndGeo.rotateZ(Math.PI / 2);
-  const pedalPlateGeo = track(new THREE.BoxGeometry(0.106, 0.152, 0.014));
-  const pedalPadGeo = track(new THREE.BoxGeometry(0.092, 0.132, 0.012));
-  const pedalRibGeo = track(new THREE.BoxGeometry(0.088, 0.009, 0.008));
-  const heelCupGeo = track(new THREE.BoxGeometry(0.106, 0.016, 0.056));
-  const pedalStrapGeo = track(new THREE.TorusGeometry(0.052, 0.012, 8, 14, Math.PI));
-  const hornTabGeo = track(new THREE.BoxGeometry(0.018, 0.026, 0.075));
-
-  const pedalAccentMat = track(
-    new THREE.MeshStandardMaterial({
-      color: isGhost ? '#7dd3fc' : '#f59e0b',
-      roughness: 0.42,
-      metalness: 0.18,
-      transparent: isGhost,
-      opacity: isGhost ? 0.3 : 1,
-      depthWrite: !isGhost,
-    }),
-  );
+  // Rounded outer wingtips + non-slip molded heel pads on the back face of the blue wing bar
+  const wingTipGeo = track(new THREE.SphereGeometry(0.034, 12, 10));
+  wingTipGeo.scale(1, 1.45, 0.85);
+  const heelPadGeo = track(new THREE.BoxGeometry(0.095, 0.075, 0.016));
+  const hornTabGeo = track(new THREE.BoxGeometry(0.018, 0.024, 0.068));
 
   for (const side of [-1, 1] as const) {
-    // Black rubber bar end-cap
-    const gripEnd = new THREE.Mesh(gripEndGeo, bootMat);
-    gripEnd.position.set(side * 0.31, 0.0, 0.03);
-    palonnierGroup.add(gripEnd);
+    const tip = new THREE.Mesh(wingTipGeo, hullMat);
+    tip.position.set(side * 0.34, 0.12, 0.055);
+    palonnierGroup.add(tip);
 
-    // Stainless pedal backing plate
-    const plate = new THREE.Mesh(pedalPlateGeo, alloyMat);
-    plate.position.set(side * 0.225, 0.042, 0.018);
-    plate.rotation.x = -0.24;
-    plate.castShadow = !isGhost;
-    palonnierGroup.add(plate);
-
-    // Non-slip black rubber grip pad with horizontal traction ribs
-    const pad = new THREE.Mesh(pedalPadGeo, bootMat);
-    pad.position.set(side * 0.225, 0.044, 0.027);
-    pad.rotation.x = -0.24;
+    const pad = new THREE.Mesh(heelPadGeo, bootMat);
+    pad.position.set(side * 0.21, 0.032, 0.042);
+    pad.rotation.y = side * -0.18;
     palonnierGroup.add(pad);
 
-    for (const ry of [-0.04, -0.013, 0.014, 0.041]) {
-      const rib = new THREE.Mesh(pedalRibGeo, pedalAccentMat);
-      rib.position.set(side * 0.225, 0.044 + ry, 0.034 - ry * 0.24);
-      rib.rotation.x = -0.24;
-      palonnierGroup.add(rib);
-    }
-
-    // Lower stainless heel cup keeping the pilot's boot planted on bumps
-    const heelCup = new THREE.Mesh(heelCupGeo, alloyMat);
-    heelCup.position.set(side * 0.225, -0.028, 0.042);
-    palonnierGroup.add(heelCup);
-
-    // Arching nylon foot-retention strap
-    const strap = new THREE.Mesh(pedalStrapGeo, carbonMat);
-    strap.position.set(side * 0.225, 0.056, 0.032);
-    strap.rotation.x = Math.PI * 0.35;
-    palonnierGroup.add(strap);
-
-    // Welded forward steering clevis horn on underside of palonnier bar
     const hornTab = new THREE.Mesh(hornTabGeo, alloyMat);
-    hornTab.position.set(side * 0.21, -0.012, -0.032);
+    hornTab.position.set(side * 0.19, -0.018, -0.032);
     palonnierGroup.add(hornTab);
   }
 
@@ -1723,65 +1428,83 @@ export function buildLandYachtMesh(
     tieRodJoints.push(jMesh);
   }
 
-  // Bow apparent-wind telltale ribbon mounted at the front timon nose (clear in Cockpit view!)
-  const bowPostGeo = track(new THREE.CylinderGeometry(0.0065, 0.0085, 0.34, 8));
+  // Bow Windex girouette mounted on the front nose post (clearly legible from both Cockpit and Chase views!)
+  const bowPostGeo = track(new THREE.CylinderGeometry(0.007, 0.0095, 0.44, 8));
   const bowPost = new THREE.Mesh(bowPostGeo, alloyMat);
-  bowPost.position.set(0, 0.54 + bodyLiftY, frontHubZ + 0.16);
+  bowPost.position.set(0, 0.59 + bodyLiftY, frontHubZ + 0.16);
   bodyGroup.add(bowPost);
 
   const bowTelltalePivot = new THREE.Group();
-  bowTelltalePivot.position.set(0, 0.7 + bodyLiftY, frontHubZ + 0.16);
+  bowTelltalePivot.position.set(0, 0.80 + bodyLiftY, frontHubZ + 0.16);
   bodyGroup.add(bowTelltalePivot);
 
-  const bowRibbonMat = track(
+  const bowGirouetteMat = track(
     new THREE.MeshStandardMaterial({
-      color: '#ef4444',
+      color: '#ff3b1f',
       emissive: '#ef4444',
-      emissiveIntensity: 0.32,
-      roughness: 0.45,
+      emissiveIntensity: 0.42,
+      roughness: 0.34,
       side: THREE.DoubleSide,
     }),
   );
-  const bowRibbonGeo = track(new THREE.PlaneGeometry(0.038, 0.28));
-  bowRibbonGeo.rotateX(Math.PI / 2);
-  bowRibbonGeo.translate(0, 0, 0.14);
-  const bowRibbonMesh = new THREE.Mesh(bowRibbonGeo, bowRibbonMat);
-  if (!isGhost) bowTelltalePivot.add(bowRibbonMesh);
+  const bowGirouetteTailMat = track(
+    new THREE.MeshStandardMaterial({
+      color: '#f97316',
+      emissive: '#ea580c',
+      emissiveIntensity: 0.32,
+      roughness: 0.38,
+      side: THREE.DoubleSide,
+    }),
+  );
+  if (!isGhost) {
+    const bowArmGeo = track(new THREE.CylinderGeometry(0.0045, 0.0045, 0.42, 8));
+    bowArmGeo.rotateX(Math.PI / 2);
+    const bowArm = new THREE.Mesh(bowArmGeo, alloyMat);
+    bowArm.position.set(0, 0, 0.02);
+    bowTelltalePivot.add(bowArm);
 
-  // Front Wheel Holder + Sleek Black Curved Front Mudguard (garde-boue avant anti-projections!)
+    const bowHubGeo = track(new THREE.SphereGeometry(0.018, 10, 8));
+    const bowHub = new THREE.Mesh(bowHubGeo, bowGirouetteMat);
+    bowTelltalePivot.add(bowHub);
+
+    // Arrowhead pointing INTO the apparent wind (-Z)
+    const bowTipGeo = track(new THREE.ConeGeometry(0.036, 0.11, 4));
+    bowTipGeo.rotateX(-Math.PI / 2);
+    const bowTip = new THREE.Mesh(bowTipGeo, bowGirouetteMat);
+    bowTip.position.set(0, 0, -0.19);
+    bowTelltalePivot.add(bowTip);
+
+    // High-contrast vertical tail fin trailing downwind (+Z)
+    const bowTailShape = new THREE.Shape();
+    bowTailShape.moveTo(0, -0.024);
+    bowTailShape.lineTo(0.16, -0.055);
+    bowTailShape.lineTo(0.13, 0);
+    bowTailShape.lineTo(0.16, 0.055);
+    bowTailShape.lineTo(0, 0.024);
+    bowTailShape.closePath();
+    const bowTailGeo = track(new THREE.ShapeGeometry(bowTailShape));
+    bowTailGeo.rotateY(-Math.PI / 2);
+    const bowTailMesh = new THREE.Mesh(bowTailGeo, bowGirouetteTailMat);
+    bowTailMesh.position.set(0, 0, 0.09);
+    bowTelltalePivot.add(bowTailMesh);
+  }
+
+  // Clean exposed front balloon wheel with black 5-spoke nylon rim (NO front mudguard, matching Jérôme's photo!)
   const frontWheelHolder = new THREE.Group();
   frontWheelHolder.rotation.x = Math.PI / 2 - casterRad;
   frontFork.add(frontWheelHolder);
 
-  const frontWheel = makeWheel(alloyMat);
-  frontWheel.scale.set(0.9, 0.94, 0.94);
+  const frontWheel = makeWheel(nylonRimMat);
+  frontWheel.scale.set(0.92, 0.95, 0.95);
   frontWheelHolder.add(frontWheel);
 
-  const frontFenderGeo = track(
-    new THREE.CylinderGeometry(
-      wheelRadius * 1.07,
-      wheelRadius * 1.07,
-      wheelWidth * 0.98,
-      18,
-      1,
-      true,
-      Math.PI * 0.14,
-      Math.PI * 0.68,
-    ),
-  );
-  frontFenderGeo.rotateZ(Math.PI / 2);
-  const frontFender = new THREE.Mesh(frontFenderGeo, blackFenderMat);
-  frontFender.rotation.x = 0.22;
-  frontFender.castShadow = !isGhost;
-  frontWheelHolder.add(frontFender);
-
   // =========================================================================
-  // 7. TAPERED MULTI-SECTION MAST + WELDED MAST-STEP + 6-BATTEN SWEPT-FOOT SAIL
-  //    + CLEW PULLEY BLOCK + CUNNINGHAM DOWNHAUL + BRAIDED CATENARY MAINSHEET
+  // 7. TAPERED MULTI-SECTION MAST + WELDED MAST-STEP + 4-BATTEN LUDIC SAIL
+  //    + SLIM STRAIGHT ALUMINUM BOOM + CLEW PULLEY BLOCK + BRAIDED MAINSHEET
   // =========================================================================
   const isSweptFootRig = spec.sailKind !== 'wing_f50';
   const mastPivot = new THREE.Group();
-  mastPivot.position.set(0, 0.33 + bodyLiftY, -0.44);
+  mastPivot.position.set(0, 0.31 + bodyLiftY, -0.56);
   bodyGroup.add(mastPivot);
 
   // Welded stainless mast-step socket ("pied de mât inox") with triangular reinforcement gusset & locking pin
@@ -1837,35 +1560,48 @@ export function buildLandYachtMesh(
     }
   }
 
-  // Masthead wind vane ("girouette de tête de mât" with stainless rod, counterweight & red tail fin)
+  // Masthead Windex wind vane ("girouette de tête de mât" with stainless rod, high-vis arrowhead & notched tail fin)
   const telltalePivot = new THREE.Group();
-  telltalePivot.position.set(0, mastHeightM + 0.05, 0.21);
+  telltalePivot.position.set(0, mastHeightM + 0.08, 0.21);
   mastPivot.add(telltalePivot);
 
-  const vanePinGeo = track(new THREE.CylinderGeometry(0.005, 0.006, 0.12, 8));
+  const vanePinGeo = track(new THREE.CylinderGeometry(0.007, 0.0085, 0.22, 8));
   const vanePin = new THREE.Mesh(vanePinGeo, alloyMat);
-  vanePin.position.y = -0.02;
+  vanePin.position.y = -0.05;
   telltalePivot.add(vanePin);
 
-  const vaneRodGeo = track(new THREE.CylinderGeometry(0.004, 0.004, 0.42, 8));
+  const vaneRodGeo = track(new THREE.CylinderGeometry(0.006, 0.006, 0.72, 8));
   vaneRodGeo.rotateX(Math.PI / 2);
   const vaneRod = new THREE.Mesh(vaneRodGeo, alloyMat);
-  vaneRod.position.set(0, 0.03, 0.09);
+  vaneRod.position.set(0, 0.045, 0.04);
   telltalePivot.add(vaneRod);
 
   const telltaleMat = track(
     new THREE.MeshStandardMaterial({
-      color: '#ef4444',
-      roughness: 0.38,
+      color: '#ff3b1f',
+      roughness: 0.32,
       emissive: '#ef4444',
-      emissiveIntensity: 0.26,
+      emissiveIntensity: 0.44,
       side: THREE.DoubleSide,
     }),
   );
-  const telltaleGeom = track(new THREE.PlaneGeometry(0.075, 0.24));
-  telltaleGeom.rotateY(Math.PI / 2);
+  const telltaleTipGeo = track(new THREE.ConeGeometry(0.068, 0.20, 4));
+  telltaleTipGeo.rotateX(-Math.PI / 2);
+  const telltaleTip = new THREE.Mesh(telltaleTipGeo, telltaleMat);
+  telltaleTip.position.set(0, 0.045, -0.34);
+  telltalePivot.add(telltaleTip);
+
+  const tailShape = new THREE.Shape();
+  tailShape.moveTo(0, -0.036);
+  tailShape.lineTo(0.28, -0.095);
+  tailShape.lineTo(0.22, 0);
+  tailShape.lineTo(0.28, 0.095);
+  tailShape.lineTo(0, 0.036);
+  tailShape.closePath();
+  const telltaleGeom = track(new THREE.ShapeGeometry(tailShape));
+  telltaleGeom.rotateY(-Math.PI / 2);
   const telltaleMesh = new THREE.Mesh(telltaleGeom, telltaleMat);
-  telltaleMesh.position.set(0, 0.045, 0.22);
+  telltaleMesh.position.set(0, 0.045, 0.16);
   telltalePivot.add(telltaleMesh);
 
   // Sail Pivot Group (mounts cleanly on the exposed lower mast tube, matching the real Seagull Ludic photo!)
@@ -1892,7 +1628,11 @@ export function buildLandYachtMesh(
   cunninghamRope.visible = !isGhost && isSweptFootRig;
   mastPivot.add(cunninghamRope);
 
-  // For F50 rigid wing only, retain horizontal structural wishbone; for Seagull Ludic, authentic boomless swept foot!
+  // Clew Pulley Block (Poulie violon / émerillon de point d'écoute) shackled directly to the sail's clew!
+  const restClew = computeSailPointRest(1, 0, mastHeightM, boomLengthM, isSweptFootRig);
+
+  // Authentic slim straight brushed-aluminum boom tube running along the lower foot of the Ludic sail
+  // (clearly visible in Jérôme's photo from the lower mast collar out to the clew pulley!)
   if (!isSweptFootRig) {
     const boomGeom = track(new THREE.CylinderGeometry(0.023, 0.021, boomLengthM + 0.16, 10));
     boomGeom.rotateX(Math.PI / 2);
@@ -1900,10 +1640,16 @@ export function buildLandYachtMesh(
     const boomMesh = new THREE.Mesh(boomGeom, alloyMat);
     boomMesh.castShadow = !isGhost;
     boomPivot.add(boomMesh);
+  } else {
+    const boomStart = new THREE.Vector3(0, 0.01, 0.02);
+    const boomEnd = new THREE.Vector3(0, restClew.y - 0.03, restClew.z + 0.04);
+    const boomLen3D = boomStart.distanceTo(boomEnd);
+    const ludicBoomGeo = track(new THREE.CylinderGeometry(0.016, 0.018, boomLen3D, 10));
+    const ludicBoom = new THREE.Mesh(ludicBoomGeo, aluMastMat);
+    orientCylinderBetween(ludicBoom, boomStart, boomEnd, 1.0);
+    ludicBoom.castShadow = !isGhost;
+    boomPivot.add(ludicBoom);
   }
-
-  // Clew Pulley Block (Poulie violon / émerillon de point d'écoute) shackled directly to the sail's clew!
-  const restClew = computeSailPointRest(1, 0, mastHeightM, boomLengthM, isSweptFootRig);
   const clewBuilt = buildMarinePulleyBlock(track, pulleyMats, {
     sheaveRadius: 0.044,
     hasBecket: true,
@@ -2035,28 +1781,67 @@ export function buildLandYachtMesh(
     }
   }
 
-  // Dual-Tier Animated Wool Telltales (Penons haut & bas — Red Port / Green Starboard)
-  const penonGeo = track(new THREE.PlaneGeometry(0.032, 0.28));
-  penonGeo.rotateX(Math.PI / 2);
-  penonGeo.translate(0, 0, 0.14);
+  // Dual-Tier High-Visibility 3D Crossed Wool Telltales (Penons haut & bas — Red Port / Green Starboard)
+  const penonGeoV = track(new THREE.PlaneGeometry(0.044, 0.38));
+  penonGeoV.rotateY(Math.PI / 2);
+  penonGeoV.rotateX(Math.PI / 2);
+  penonGeoV.translate(0, 0, 0.19);
+  const penonGeoH = track(new THREE.PlaneGeometry(0.044, 0.38));
+  penonGeoH.rotateX(Math.PI / 2);
+  penonGeoH.translate(0, 0, 0.19);
   const penonLeftMat = track(
     new THREE.MeshBasicMaterial({ color: '#ef4444', side: THREE.DoubleSide }),
   );
   const penonRightMat = track(
     new THREE.MeshBasicMaterial({ color: '#10b981', side: THREE.DoubleSide }),
   );
-  const sailPenonLeft = new THREE.Mesh(penonGeo, penonLeftMat);
-  sailPenonLeft.position.set(-0.075, mastHeightM * 0.34, boomLengthM * 0.3);
-  const sailPenonRight = new THREE.Mesh(penonGeo, penonRightMat);
-  sailPenonRight.position.set(0.075, mastHeightM * 0.34, boomLengthM * 0.3);
+  const makeCrossedPenon = (mat: THREE.MeshBasicMaterial): THREE.Mesh => {
+    const main = new THREE.Mesh(penonGeoV, mat);
+    const cross = new THREE.Mesh(penonGeoH, mat);
+    main.add(cross);
+    return main;
+  };
+  const sailPenonLeft = makeCrossedPenon(penonLeftMat);
+  sailPenonLeft.position.set(-0.085, mastHeightM * 0.34, boomLengthM * 0.3);
+  const sailPenonRight = makeCrossedPenon(penonRightMat);
+  sailPenonRight.position.set(0.085, mastHeightM * 0.34, boomLengthM * 0.3);
 
-  const sailPenonUpperLeft = new THREE.Mesh(penonGeo, penonLeftMat);
-  sailPenonUpperLeft.position.set(-0.065, mastHeightM * 0.6, boomLengthM * 0.24);
-  const sailPenonUpperRight = new THREE.Mesh(penonGeo, penonRightMat);
-  sailPenonUpperRight.position.set(0.065, mastHeightM * 0.6, boomLengthM * 0.24);
+  const sailPenonUpperLeft = makeCrossedPenon(penonLeftMat);
+  sailPenonUpperLeft.position.set(-0.075, mastHeightM * 0.6, boomLengthM * 0.24);
+  const sailPenonUpperRight = makeCrossedPenon(penonRightMat);
+  sailPenonUpperRight.position.set(0.075, mastHeightM * 0.6, boomLengthM * 0.24);
+
+  // Two High-Visibility Fluorescent Orange-Red Leech Ribbons ("Faveurs de chute") streaming off the trailing edge
+  const leechRibbonGeoV = track(new THREE.PlaneGeometry(0.056, 0.56));
+  leechRibbonGeoV.rotateY(Math.PI / 2);
+  leechRibbonGeoV.rotateX(Math.PI / 2);
+  leechRibbonGeoV.translate(0, 0, 0.28);
+  const leechRibbonGeoH = track(new THREE.PlaneGeometry(0.036, 0.56));
+  leechRibbonGeoH.rotateX(Math.PI / 2);
+  leechRibbonGeoH.translate(0, 0, 0.28);
+  const leechRibbonMat = track(
+    new THREE.MeshBasicMaterial({ color: '#ff4500', side: THREE.DoubleSide }),
+  );
+  const makeLeechRibbon = (): THREE.Mesh => {
+    const main = new THREE.Mesh(leechRibbonGeoV, leechRibbonMat);
+    const cross = new THREE.Mesh(leechRibbonGeoH, leechRibbonMat);
+    main.add(cross);
+    return main;
+  };
+  const leechRibbonLower = makeLeechRibbon();
+  const leechRibbonUpper = makeLeechRibbon();
+  leechRibbonLower.visible = !isGhost && spec.sailKind !== 'wing_f50';
+  leechRibbonUpper.visible = !isGhost && spec.sailKind !== 'wing_f50';
 
   if (!isGhost) {
-    boomPivot.add(sailPenonLeft, sailPenonRight, sailPenonUpperLeft, sailPenonUpperRight);
+    boomPivot.add(
+      sailPenonLeft,
+      sailPenonRight,
+      sailPenonUpperLeft,
+      sailPenonUpperRight,
+      leechRibbonLower,
+      leechRibbonUpper,
+    );
   }
 
   // Ultra-Realistic Textured Braided Volumetric 3D Mainsheet Rope (3:1 Purchase + Live Cockpit Tail!)
@@ -2112,71 +1897,7 @@ export function buildLandYachtMesh(
   sheetRopeLine.visible = false;
   bodyGroup.add(sheetRopeLine);
 
-  // 7. NELLY Auto-Largueur Safety Module:
-  // On boomless swept-foot rigs (Seagull Ludic), mount compact housing bolted cleanly onto the central chassis beam
-  // between the mast-foot block and cockpit turret so it never floats in mid-air on the side!
-  const autoBoxGroup = new THREE.Group();
-  if (isSweptFootRig) {
-    autoBoxGroup.position.set(0, 0.348 + bodyLiftY, -0.262);
-    autoBoxGroup.scale.setScalar(0.58);
-    bodyGroup.add(autoBoxGroup);
-  } else {
-    autoBoxGroup.position.set(0, -0.06, boomLengthM * 0.55);
-    boomPivot.add(autoBoxGroup);
-  }
-
-  const autoBodyGeom = track(new THREE.BoxGeometry(0.11, 0.075, 0.16));
-  const autoBodyMat = track(
-    new THREE.MeshStandardMaterial({
-      color: '#1e293b',
-      roughness: 0.35,
-      metalness: 0.6,
-    }),
-  );
-  autoBoxGroup.add(new THREE.Mesh(autoBodyGeom, autoBodyMat));
-
-  const servoArmGeom = track(new THREE.BoxGeometry(0.024, 0.09, 0.024));
-  servoArmGeom.translate(0, -0.04, 0);
-  const servoArmMat = track(
-    new THREE.MeshStandardMaterial({
-      color: '#f59e0b',
-      roughness: 0.3,
-      metalness: 0.5,
-    }),
-  );
-  const autoReleaseServoArm = new THREE.Mesh(servoArmGeom, servoArmMat);
-  autoReleaseServoArm.position.set(0, isSweptFootRig ? 0.04 : -0.02, 0.04);
-  autoBoxGroup.add(autoReleaseServoArm);
-
-  const ledGeom = track(new THREE.SphereGeometry(0.016, 10, 10));
-  const ledGreenMat = track(
-    new THREE.MeshStandardMaterial({
-      color: '#10b981',
-      emissive: '#10b981',
-      emissiveIntensity: 1.4,
-      roughness: 0.2,
-    }),
-  );
-  const ledRedMat = track(
-    new THREE.MeshStandardMaterial({
-      color: '#ef4444',
-      emissive: '#ef4444',
-      emissiveIntensity: 0,
-      roughness: 0.2,
-    }),
-  );
-
-  const ledGreen = new THREE.Mesh(ledGeom, ledGreenMat);
-  ledGreen.position.set(isSweptFootRig ? -0.025 : -0.06, isSweptFootRig ? 0.042 : 0.01, -0.03);
-  autoBoxGroup.add(ledGreen);
-
-  const ledRed = new THREE.Mesh(ledGeom, ledRedMat);
-  ledRed.position.set(isSweptFootRig ? 0.025 : -0.06, isSweptFootRig ? 0.042 : 0.01, -0.03);
-  autoBoxGroup.add(ledRed);
-
-  autoBoxGroup.visible = false;
-
-  // 8. Grounded Contact Shadow plane
+  // 7. Grounded Contact Shadow plane
   const shadowGeom = track(
     new THREE.PlaneGeometry(spec.axleWidthM * 1.48, spec.hullLengthM * 1.38),
   );
@@ -2239,65 +1960,6 @@ export function buildLandYachtMesh(
     sailArrowPins.push(pin);
   }
 
-  // High-visibility 3D Wind Triangle Vectors right near the yacht bow:
-  // Vent réel (Sky Blue) + Vent vitesse (Amber Gold) = Vent apparent (Crimson Rose)
-  const windTriangleGroup = new THREE.Group();
-  windTriangleGroup.visible = false;
-  root.add(windTriangleGroup);
-
-  const makeTriangleArrow = (hex: string): SleekVectorArrow3D => {
-    const mat = track(
-      new THREE.MeshBasicMaterial({
-        color: hex,
-        transparent: true,
-        opacity: 0.96,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    const group = new THREE.Group();
-    const shaft = new THREE.Mesh(sleekShaftGeom, mat);
-    const head = new THREE.Mesh(sleekHeadGeom, mat);
-    shaft.renderOrder = 16;
-    head.renderOrder = 16;
-    group.add(shaft, head);
-    windTriangleGroup.add(group);
-    return { group, shaft, head, mat };
-  };
-
-  const triOriginDotGeo = track(new THREE.SphereGeometry(0.085, 14, 10));
-  const triOriginDotMat = track(
-    new THREE.MeshBasicMaterial({ color: '#ffffff', depthWrite: false }),
-  );
-  const triOriginDot = new THREE.Mesh(triOriginDotGeo, triOriginDotMat);
-  triOriginDot.position.set(0, 0.56, -2.05);
-  triOriginDot.renderOrder = 17;
-  windTriangleGroup.add(triOriginDot);
-
-  const trueWindVecArrow = makeTriangleArrow('#38bdf8');
-  const speedWindVecArrow = makeTriangleArrow('#fbbf24');
-  const apparentWindVecArrow = makeTriangleArrow('#fb7185');
-
-  const trueWindLabel = createWindVectorLabelSprite(
-    'Vent réel',
-    'rgba(2, 132, 199, 0.92)',
-    '#bae6fd',
-    track,
-  );
-  const speedWindLabel = createWindVectorLabelSprite(
-    'Vent vitesse',
-    'rgba(217, 119, 6, 0.92)',
-    '#fde68a',
-    track,
-  );
-  const apparentWindLabel = createWindVectorLabelSprite(
-    'Vent apparent',
-    'rgba(225, 29, 72, 0.94)',
-    '#fecdd3',
-    track,
-  );
-  windTriangleGroup.add(trueWindLabel, speedWindLabel, apparentWindLabel);
-
   return {
     root,
     heelPivot,
@@ -2336,6 +1998,8 @@ export function buildLandYachtMesh(
     sailPenonRight,
     sailPenonUpperLeft,
     sailPenonUpperRight,
+    leechRibbonLower,
+    leechRibbonUpper,
     clewBlockGroup,
     clewSheave,
     clewBecketAnchor,
@@ -2357,19 +2021,9 @@ export function buildLandYachtMesh(
     ropeTexture,
     boomTackleAnchor,
     pilotHandAnchor,
-    autoReleaseServoArm,
-    ledGreenMat,
-    ledRedMat,
     contactShadow,
     sailWindArrows,
     sailArrowPins,
-    windTriangleGroup,
-    trueWindVecArrow,
-    speedWindVecArrow,
-    apparentWindVecArrow,
-    trueWindLabel,
-    speedWindLabel,
-    apparentWindLabel,
     sailMastHeightM: mastHeightM,
     sailBoomLengthM: boomLengthM,
     isSweptFootRig,
@@ -2410,8 +2064,6 @@ export function updateYachtRigAnimation(
     apparentWindKts: number;
     driveForceN: number;
     lateralForceN: number;
-    autoRelease: AutoReleaseState;
-    autoReleaseEnabled: boolean;
     timeSec: number;
     showVectors: boolean;
     hidePilotHead: boolean;
@@ -2442,20 +2094,20 @@ export function updateYachtRigAnimation(
   const palYaw = -params.steerRad * 0.92;
   handles.palonnierGroup.rotation.y = palYaw;
 
-  // Feet & legs visibly extend/retract with the exposed stainless palonnier bar + subtle ankle pitch
-  const pedalPushZ = Math.sin(palYaw) * 0.22;
-  handles.leftLegGroup.position.z = 0.26 + pedalPushZ;
-  handles.rightLegGroup.position.z = 0.26 - pedalPushZ;
-  handles.leftLegGroup.rotation.x = pedalPushZ * 0.24;
-  handles.rightLegGroup.rotation.x = -pedalPushZ * 0.24;
+  // Feet & legs visibly extend/retract with the royal-blue gull-wing palonnier + subtle ankle pitch
+  const pedalPushZ = Math.sin(palYaw) * 0.19;
+  handles.leftLegGroup.position.z = 0.10 + pedalPushZ;
+  handles.rightLegGroup.position.z = 0.10 - pedalPushZ;
+  handles.leftLegGroup.rotation.x = pedalPushZ * 0.22;
+  handles.rightLegGroup.rotation.x = -pedalPushZ * 0.22;
 
   // Pilot arms & hand pull aft when sheeting in (border) and reach forward when easing (choquer)
-  const pullZ = (params.effectiveSheetTrim - 0.5) * 0.24;
-  handles.rightArmGroup.position.z = 0.54 + pullZ;
-  handles.leftArmGroup.position.z = 0.54 + pullZ * 0.72;
+  const pullZ = (params.effectiveSheetTrim - 0.5) * 0.22;
+  handles.rightArmGroup.position.z = 0.38 + pullZ;
+  handles.leftArmGroup.position.z = 0.38 + pullZ * 0.72;
   handles.rightArmGroup.rotation.x = -pullZ * 0.4;
   handles.leftArmGroup.rotation.x = -pullZ * 0.26;
-  handles.pilotHandAnchor.position.set(0.015, 0.545, 0.09 + pullZ);
+  handles.pilotHandAnchor.position.set(0.015, 0.485, -0.05 + pullZ);
 
   // Bow telltale aligns with apparent wind right in front of the pilot!
   handles.bowTelltalePivot.rotation.y =
@@ -2617,6 +2269,36 @@ export function updateYachtRigAnimation(
       arr[clewIdx + 1] - 0.075,
       arr[clewIdx + 2] - 0.045,
     );
+
+    // Lock & animate the 2 high-visibility leech ribbons ("faveurs de chute") on the live trailing edge
+    const updateLeechRibbon = (ribbon: THREE.Mesh, vFrac: number, phaseOffset: number) => {
+      if (!ribbon.visible) return;
+      const iv = Math.round(vFrac * SAIL_SEGS_V);
+      const leechIdx = (iv * row + SAIL_SEGS_U) * 3;
+      ribbon.position.set(arr[leechIdx], arr[leechIdx + 1], arr[leechIdx + 2] + 0.02);
+
+      // Smooth aft stream when optimal, rapid whip when luffing, curled leeward when stalled (over-sheeted)
+      const windSpeedFactor = THREE.MathUtils.clamp(params.apparentWindKts / 14, 0.35, 1.8);
+      if (flowState === 'faseye') {
+        ribbon.rotation.y =
+          Math.sin(params.timeSec * 24 + phaseOffset) * 0.72;
+        ribbon.rotation.x = Math.cos(params.timeSec * 19 + phaseOffset) * 0.25;
+      } else if (flowState === 'decroche') {
+        // Curls sharply toward the leeward/back side of the sail to warn of stall!
+        ribbon.rotation.y =
+          sideSign * (0.95 + Math.sin(params.timeSec * 15 + phaseOffset) * 0.34);
+        ribbon.rotation.x = -0.22 + Math.sin(params.timeSec * 11 + phaseOffset) * 0.14;
+      } else {
+        // Clean laminar stream straight off the leech with crisp high-frequency breeze shimmer
+        ribbon.rotation.y =
+          Math.sin(params.timeSec * (8.5 * windSpeedFactor) + phaseOffset) * 0.085;
+        ribbon.rotation.x =
+          (1 - Math.min(1, params.apparentWindKts / 10)) * 0.18 +
+          Math.sin(params.timeSec * 6.2 + phaseOffset) * 0.035;
+      }
+    };
+    updateLeechRibbon(handles.leechRibbonLower, 0.36, 0.0);
+    updateLeechRibbon(handles.leechRibbonUpper, 0.68, 1.9);
   }
 
   // =========================================================================
@@ -2625,8 +2307,8 @@ export function updateYachtRigAnimation(
   // =========================================================================
   if (handles.sheetRopeSegments.length > 0 && handles.sheetRopeSegments[0].castShadow) {
     handles.root.updateMatrixWorld(true);
-    const liveBodyLiftY = handles.cockpitPulleyAnchor.position.y - 0.445;
-    handles.pilotHandAnchor.position.y = 0.545 + liveBodyLiftY;
+    const liveBodyLiftY = handles.cockpitPulleyAnchor.position.y - 0.505;
+    handles.pilotHandAnchor.position.y = 0.485 + liveBodyLiftY;
 
     // 1. Steering tie-rods + 4 gleaming Uniball rod-end ball joints
     const palY = handles.palonnierGroup.position.y - 0.012;
@@ -2803,190 +2485,9 @@ export function updateYachtRigAnimation(
     );
   }
 
-  // NELLY Auto-releaser servo & LEDs (only visible if enabled)
-  if (handles.autoReleaseServoArm.parent) {
-    handles.autoReleaseServoArm.parent.visible = params.autoReleaseEnabled;
-  }
-  handles.autoReleaseServoArm.rotation.x = THREE.MathUtils.degToRad(
-    params.autoRelease.servoAngleDeg,
-  );
-  handles.ledGreenMat.emissiveIntensity =
-    params.autoReleaseEnabled && params.autoRelease.ledGreenOn ? 1.8 : 0.05;
-  handles.ledRedMat.emissiveIntensity =
-    params.autoReleaseEnabled && params.autoRelease.ledRedOn ? 2.4 : 0.05;
-
-  // 3 compact pedagogical wind-flow arrows locked directly onto the sail (inside boomPivot)
-  handles.vectorsGroup.visible = params.showVectors;
-  if (params.showVectors) {
-    if (flowState === 'optimal') {
-      _sailArrowColor.set('#22c55e');
-    } else if (flowState === 'faseye') {
-      _sailArrowColor.set('#38bdf8');
-    } else {
-      _sailArrowColor.set('#f97316');
-    }
-
-    const awBlowX = -Math.sin(params.apparentWindRelRad);
-    const awBlowZ = Math.cos(params.apparentWindRelRad);
-
-    const rakeRad = THREE.MathUtils.degToRad(params.mastRakeDeg);
-    const mastLocalX = awBlowX;
-    const mastLocalY = awBlowZ * Math.sin(rakeRad);
-    const mastLocalZ = awBlowZ * Math.cos(rakeRad);
-
-    const cosB = Math.cos(params.boomAngleRad);
-    const sinB = Math.sin(params.boomAngleRad);
-    const baseDirX = mastLocalX * cosB - mastLocalZ * sinB;
-    const baseDirY = mastLocalY;
-    const baseDirZ = mastLocalX * sinB + mastLocalZ * cosB;
-
-    const mastH = handles.sailMastHeightM;
-    const boomL = handles.sailBoomLengthM;
-    const baseLen = THREE.MathUtils.clamp(0.54 + params.apparentWindKts * 0.022, 0.56, 1.02);
-    const uAnchor = 0.28;
-    const chordEnv = Math.sin(Math.pow(uAnchor, 0.84) * Math.PI) * (1 - uAnchor * 0.18);
-
-    for (let i = 0; i < SAIL_ARROW_TIERS.length; i++) {
-      const tier = SAIL_ARROW_TIERS[i];
-      const arrow = handles.sailWindArrows[i];
-      const pin = handles.sailArrowPins[i];
-      if (!arrow || !pin) continue;
-
-      arrow.mat.color.copy(_sailArrowColor);
-
-      const v = tier.v;
-      const restPt = computeSailPointRest(uAnchor, v, mastH, boomL, handles.isSweptFootRig);
-      const v2 = v * v;
-      const verticalEnv = Math.sin(v * Math.PI * 0.9 + 0.14);
-
-      const sailX = sideSign * billowAmp * chordEnv * verticalEnv + uAnchor * v2 * twistAmp;
-      const sailY = restPt.y;
-      const sailZ = restPt.z + v2 * aftBendMag * (1 - uAnchor * 0.42);
-      pin.position.set(sailX, sailY, sailZ);
-
-      let dx = baseDirX;
-      const dy = baseDirY;
-      const dz = baseDirZ;
-      if (flowState === 'faseye') {
-        dx += Math.sin(params.timeSec * 15 + tier.phase) * 0.16;
-      } else if (flowState === 'decroche') {
-        dx += Math.sin(params.timeSec * 19 + tier.phase) * 0.09;
-      }
-
-      const dMag = Math.hypot(dx, dy, dz) || 1;
-      const ndx = dx / dMag;
-      const ndy = dy / dMag;
-      const ndz = dz / dMag;
-
-      const arrowLen = baseLen * tier.lenScale;
-      const glide = Math.sin(params.timeSec * 4.2 - tier.phase) * 0.032;
-      const backOffset = arrowLen * 0.56 - glide;
-
-      updateSleekVectorArrow(
-        arrow,
-        sailX - ndx * backOffset,
-        sailY - ndy * backOffset,
-        sailZ - ndz * backOffset,
-        ndx,
-        ndy,
-        ndz,
-        arrowLen,
-        0.78,
-      );
-    }
-  }
-
-  // Live 3D Wind Triangle right ahead of the bow:
-  // True Wind (Blue) + Speed Wind (Amber, head-to-tail) = Apparent Wind (Rose)
-  const showTriangle = params.showVectors && params.trueWindKts > 0.5 && !params.hidePilotHead;
-  handles.windTriangleGroup.visible = showTriangle;
-  if (showTriangle) {
-    const ox = 0;
-    const oy = 0.56;
-    const oz = -2.05;
-    const speedKts = Math.max(0, (params.speedMs ?? 0) * 1.943844);
-    const scalePerKt = 0.088;
-
-    // Direction the true wind BLOWS in yacht-local XZ (bow is -Z, starboard is +X)
-    const twBlowX = -Math.sin(params.trueWindRelRad);
-    const twBlowZ = Math.cos(params.trueWindRelRad);
-    const twLen = THREE.MathUtils.clamp(params.trueWindKts * scalePerKt, 0.72, 2.2);
-    const twEndX = ox + twBlowX * twLen;
-    const twEndZ = oz + twBlowZ * twLen;
-
-    // 1. Vent réel arrow (origin -> twEnd)
-    updateSleekVectorArrow(
-      handles.trueWindVecArrow,
-      ox,
-      oy,
-      oz,
-      twBlowX,
-      0,
-      twBlowZ,
-      twLen,
-      1.35,
-    );
-    handles.trueWindLabel.position.set(
-      ox + twBlowX * (twLen * 0.55),
-      oy + 0.34,
-      oz + twBlowZ * (twLen * 0.55),
-    );
-
-    // 2. Vent vitesse arrow (head-to-tail from twEnd along +Z, blowing from bow to stern!)
-    const svLen = speedKts > 1.2 ? THREE.MathUtils.clamp(speedKts * scalePerKt, 0.45, 2.35) : 0;
-    const hasSpeedWind = svLen > 0.1;
-    handles.speedWindVecArrow.group.visible = hasSpeedWind;
-    handles.speedWindLabel.visible = hasSpeedWind;
-    const awEndX = twEndX;
-    const awEndZ = twEndZ + svLen;
-
-    if (hasSpeedWind) {
-      updateSleekVectorArrow(
-        handles.speedWindVecArrow,
-        twEndX,
-        oy + 0.02,
-        twEndZ,
-        0,
-        0,
-        1,
-        svLen,
-        1.35,
-      );
-      handles.speedWindLabel.position.set(
-        twEndX + (twBlowX >= 0 ? 0.36 : -0.36),
-        oy + 0.38,
-        twEndZ + svLen * 0.5,
-      );
-    }
-
-    // 3. Vent apparent resultant arrow (origin -> awEnd = Vent réel + Vent vitesse!)
-    const awDx = awEndX - ox;
-    const awDz = awEndZ - oz;
-    const awLen = Math.hypot(awDx, awDz);
-    if (awLen > 0.2) {
-      const nAwX = awDx / awLen;
-      const nAwZ = awDz / awLen;
-      updateSleekVectorArrow(
-        handles.apparentWindVecArrow,
-        ox,
-        oy + 0.05,
-        oz,
-        nAwX,
-        0,
-        nAwZ,
-        awLen,
-        1.52,
-      );
-      handles.apparentWindVecArrow.group.visible = true;
-      handles.apparentWindLabel.visible = true;
-      handles.apparentWindLabel.position.set(
-        ox + nAwX * (awLen * 0.62),
-        oy + 0.62,
-        oz + nAwZ * (awLen * 0.62),
-      );
-    } else {
-      handles.apparentWindVecArrow.group.visible = false;
-      handles.apparentWindLabel.visible = false;
-    }
-  }
+  // Keep 3D wind vector arrows hidden in favor of the crisp 3D + cockpit Windex girouette
+  handles.vectorsGroup.visible = false;
+  void updateSleekVectorArrow;
+  void _sailArrowColor;
+  void SAIL_ARROW_TIERS;
 }

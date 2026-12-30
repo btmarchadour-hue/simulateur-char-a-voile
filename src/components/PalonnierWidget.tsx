@@ -52,7 +52,7 @@ export const PalonnierWidget: React.FC<PalonnierWidgetProps> = ({
         {simplified ? (
           <>
             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
-              Palonnier (Q / D)
+              Direction (Q/D ou ←/→)
             </span>
             <span className="font-mono-tabular text-[11px] font-bold text-sky-300">
               {telemetry.steerDeg > 0.5 ? '+' : ''}
@@ -68,7 +68,7 @@ export const PalonnierWidget: React.FC<PalonnierWidgetProps> = ({
           <>
             <div className="flex items-center gap-1.5 text-[10px]">
               <span className="font-semibold uppercase tracking-wider text-slate-400">
-                Palonnier (Q/D)
+                Direction (Q/D · ←/→)
               </span>
               <span className="font-mono-tabular font-bold text-sky-300">
                 {telemetry.steerDeg > 0 ? '+' : ''}

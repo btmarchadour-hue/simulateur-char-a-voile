@@ -25,6 +25,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { describeRelativeWind, WindVaneGauge } from './WindVaneGauge';
 import {
   GYRO_SENSITIVITY_SPECS,
   type GyroSensitivityPreset,
@@ -48,7 +49,6 @@ interface MobileHudProps {
   cameraMode: CameraMode;
   soundEnabled: boolean;
   showWindField: boolean;
-  showSailVectors: boolean;
   controlMode: MobileControlMode;
   gyroStatus: GyroStatus;
   gyroSteer: number;
@@ -67,7 +67,6 @@ interface MobileHudProps {
   onRightYacht?: () => void;
   onToggleSound: () => void;
   onToggleWindField: () => void;
-  onToggleSailVectors: () => void;
   spotifyActive: boolean;
   onOpenSpotify: () => void;
   onOpenSpots: () => void;
@@ -100,7 +99,6 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   cameraMode,
   soundEnabled,
   showWindField,
-  showSailVectors,
   controlMode,
   gyroStatus,
   gyroSteer,
@@ -119,7 +117,6 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   onRightYacht,
   onToggleSound,
   onToggleWindField,
-  onToggleSailVectors,
   spotifyActive,
   onOpenSpotify,
   onOpenSpots,
@@ -160,8 +157,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   const speedVal = speedUnit === 'kmh' ? telemetry.speedKmh : telemetry.speedKts;
   const speedLabel = speedUnit === 'kmh' ? 'km/h' : 'nds';
 
-  // Signed relative true wind arrow pointing where the wind pushes the yacht
-  const windArrowDeg = telemetry.trueWindFromDeg - telemetry.headingDeg + 180;
+  const trueWindRelDeg = telemetry.trueWindFromDeg - telemetry.headingDeg;
   const usesGyroSteer = controlMode === 'gyro_full' || controlMode === 'gyro_steer';
   const usesGyroSheet = controlMode === 'gyro_full';
   const displaySteer = touchSteerVal !== null ? touchSteerVal : usesGyroSteer ? gyroSteer : telemetry.steer;
@@ -316,21 +312,23 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           <div className="w-px h-5 sm:h-6 bg-white/15" aria-hidden="true" />
 
           <div className="flex items-center gap-1.5">
-            <span
-              className={`${
-                isShortLandscape ? 'w-6 h-6' : 'w-7 h-7'
-              } rounded-full bg-sky-500/25 border border-sky-300/60 flex items-center justify-center shrink-0`}
-              title="Sens dans lequel souffle le vent"
-            >
-              <Navigation
-                className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-200 fill-sky-300/35 transition-transform duration-150"
-                style={{ transform: `rotate(${windArrowDeg}deg)` }}
-                aria-hidden="true"
-              />
-            </span>
+            <WindVaneGauge
+              trueWindRelDeg={trueWindRelDeg}
+              apparentWindRelDeg={telemetry.apparentWindRelDeg}
+              boomAngleDeg={telemetry.boomAngleDeg}
+              theme="dark"
+              size={isShortLandscape ? 42 : 50}
+              title="Flux de vent · Flèches bleues : sens du vent réel · Voile en direct · Repère orange : vent apparent"
+            />
             <div className="leading-tight">
-              <div className="font-mono-tabular text-[11px] sm:text-xs font-bold text-sky-200 whitespace-nowrap">
-                {Math.round(telemetry.trueWindKts)} nds
+              <div className="font-mono-tabular text-[11px] sm:text-xs font-bold whitespace-nowrap flex items-center gap-1">
+                <span className={describeRelativeWind(trueWindRelDeg).darkColor}>
+                  {isNarrowPortrait
+                    ? describeRelativeWind(trueWindRelDeg).shortLabel
+                    : describeRelativeWind(trueWindRelDeg).label}
+                </span>
+                <span className="text-white/30" aria-hidden="true">·</span>
+                <span className="text-sky-200">{Math.round(telemetry.trueWindKts)} nds</span>
               </div>
               <div className={`text-[10px] font-semibold whitespace-nowrap ${flowColor}`}>
                 {flowLabel}
@@ -374,7 +372,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           <button
             type="button"
             onClick={onOpenRaceLobby}
-            aria-label="Mode Course Multijoueur"
+            aria-label="Course Multijoueur"
             className={`${
               multiplayerRoomCode ? 'flex' : 'hidden sm:flex'
             } ${
@@ -387,7 +385,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
           >
             <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="hidden xs:inline">
-              {multiplayerRoomCode ? `${multiplayerCount}` : 'Course'}
+              {multiplayerRoomCode ? `${multiplayerCount}` : 'Multi'}
             </span>
           </button>
 
@@ -464,8 +462,12 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         </div>
       )}
 
-      {/* Minimal Next-Buoy Direction Indicator (only shown when riding a buoy course & not in Speed 30s; keeps HUD ultra-clean!) */}
-      {courseMarks.length > 0 && !telemetry.capsized && !speedRunActive && (() => {
+      {/* Minimal Next-Buoy Direction Indicator (hidden when hazard alert is active so they never overlap!) */}
+      {courseMarks.length > 0 &&
+        !telemetry.capsized &&
+        !speedRunActive &&
+        telemetry.hazardAlert.severity === 'none' &&
+        (() => {
         const target = courseMarks[nextMarkIndex] ?? courseMarks[0];
         if (!target) return null;
         const dx = target.x - telemetry.x;
@@ -527,13 +529,13 @@ export const MobileHud: React.FC<MobileHudProps> = ({
               <div className="font-bold truncate">{telemetry.hazardAlert.label}</div>
               <div className="text-[11px] opacity-90">{telemetry.hazardAlert.advice}</div>
             </div>
-            {telemetry.surface === 'mer' && (
+            {(telemetry.surface === 'mer' || telemetry.surface === 'sable_mou') && (
               <button
                 type="button"
                 onClick={onRightYacht ?? onResetPosition}
                 className="shrink-0 min-h-[34px] px-2.5 rounded-xl bg-sky-400 text-slate-950 font-bold text-[11px] cursor-pointer whitespace-nowrap"
               >
-                Redresser
+                Dégager
               </button>
             )}
           </div>
@@ -918,8 +920,8 @@ export const MobileHud: React.FC<MobileHudProps> = ({
                 <span className="flex items-center gap-2">
                   <Users className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
                   {multiplayerRoomCode
-                    ? `Course Multijoueur · Salon ${multiplayerRoomCode} (${multiplayerCount})`
-                    : 'Mode Course Multijoueur (Créer / Rejoindre)'}
+                    ? `Multijoueur · Salon ${multiplayerRoomCode} (${multiplayerCount})`
+                    : 'Multijoueur (Créer / Rejoindre une course)'}
                 </span>
               </button>
 
@@ -970,19 +972,6 @@ export const MobileHud: React.FC<MobileHudProps> = ({
               >
                 <Wind className="w-4 h-4 shrink-0" aria-hidden="true" />
                 Flèches de vent 3D
-              </button>
-
-              <button
-                type="button"
-                onClick={onToggleSailVectors}
-                className={`min-h-[46px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 cursor-pointer ${
-                  showSailVectors
-                    ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
-                    : 'bg-slate-900 border-white/10 text-slate-300'
-                }`}
-              >
-                <Navigation className="w-4 h-4 shrink-0" aria-hidden="true" />
-                Flèches voile
               </button>
 
               <button
@@ -1038,7 +1027,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
                 className="min-h-[46px] px-3 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-xs font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Sparkles className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
-                Découverte
+                Mode École
               </button>
               <button
                 type="button"

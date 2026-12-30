@@ -464,36 +464,89 @@ export const NOVICE_UPWIND_TACK_STAGES: Record<NoviceUpwindTackStageId, NoviceDr
 };
 
 // =========================================================================
-// NEW ATELIER 07: EMPANNAGE EN DOUCEUR (smooth_gybe)
+// NEW ATELIER 07: EMPANNAGES EN DOUCEUR — 3 EMPANNAGES GUIDÉS (smooth_gybe)
 // =========================================================================
-export type NoviceSmoothGybeStageId = 'approach_broad' | 'gybe_through' | 'completed' | 'capsized';
+export type NoviceSmoothGybeStageId =
+  | 'approach_broad'
+  | 'gybe_through'
+  | 'stabilize_exit'
+  | 'completed'
+  | 'capsized';
+
+export const NOVICE_SMOOTH_GYBE_TOTAL = 3;
+
+export interface SmoothGybeHudState {
+  completedCount: number;
+  totalCount: number;
+  turnSide: 'right' | 'left';
+  distToBuoyM: number;
+  sheetOk: boolean;
+  wrongWayTack: boolean;
+  buoyLabel: string;
+}
+
+export const NOVICE_SMOOTH_GYBE_START = {
+  x: -12,
+  z: 32,
+  headingRad: 0, // Sailing North (Travers bâbord, West wind from left) toward Buoy 1
+};
+
+// Two real buoys 84 m apart along the beach corridor:
+// Gybe 1 (North buoy, turn RIGHT toward dune -> South),
+// Gybe 2 (South buoy, turn LEFT toward dune -> North),
+// Gybe 3 (North buoy, turn RIGHT toward dune -> South).
+export const NOVICE_SMOOTH_GYBE_MARKS: CourseMark[] = [
+  {
+    id: 'gybe_north',
+    label: 'Bouée Nord (→ Droite)',
+    x: -10,
+    z: -42,
+    radiusM: 5.5,
+    kind: 'bouee',
+  },
+  {
+    id: 'gybe_south',
+    label: 'Bouée Sud (← Gauche)',
+    x: -10,
+    z: 42,
+    radiusM: 5.5,
+    kind: 'bouee',
+  },
+];
 
 export const NOVICE_SMOOTH_GYBE_STAGES: Record<NoviceSmoothGybeStageId, NoviceDrillStageSpec> = {
   approach_broad: {
-    title: 'Empannage · 1. Prends de l’élan au largue',
+    title: 'Empannage · 1. Prends de l’élan vers la bouée',
     instruction:
-      'Roule au largue (vent 3/4 arrière) vers 14 km/h puis prépare-toi à tourner doucement à gauche dos au vent.',
+      'Garde de l’élan au travers (≥ 14 km/h) vers la bouée active et prépare-toi à contourner côté dune (dos au vent).',
     voiceHint:
-      'Atelier empannage en douceur ! Prends un peu d’élan au largue, puis prépare-toi à tourner large vers la gauche en accompagnant la bôme.',
+      'Atelier trois empannages guidés ! Prends de l’élan vers la bouée nord devant toi, puis tu contourneras large à droite côté dune en accompagnant ton écoute.',
   },
   gybe_through: {
-    title: 'Empannage · 2. Choque un peu & passe dos au vent !',
+    title: 'Empannage · 2. Choque un peu & tourne dos au vent',
     instruction:
-      'Relâche légèrement l’écoute (≤ 55 %) et fais une courbe ample à gauche pour passer dos au vent et repartir sur l’autre bord.',
+      'Relâche légèrement l’écoute (≤ 58 %) et fais une courbe ample côté dune pour passer vent dans le dos sans à-coup.',
     voiceHint:
-      'Allez, choque légèrement ton écoute et tourne doucement à gauche sur une belle courbe large pour passer dos au vent sans à-coup.',
+      'À l’approche de la bouée, choque légèrement ton écoute et tourne large côté dune pour passer dos au vent tout en douceur.',
+  },
+  stabilize_exit: {
+    title: 'Empannage · 3. Reviens au travers & relance',
+    instruction:
+      'La bôme est passée ! Redresse progressivement vers le nouveau bord au travers puis reborde doucement pour relancer.',
+    voiceHint:
+      'Parfait, la bôme est passée ! Redresse tranquillement sur le nouveau bord et reborde en douceur pour valider l’empannage.',
   },
   completed: {
-    title: 'Empannage en douceur validé !',
+    title: '3 empannages en douceur validés !',
     instruction:
-      'Courbe fluide et écoute accompagnée : la bôme est passée sans claquer et tu repars stable sur l’autre bord.',
+      'Tu as enchaîné 3 empannages complets à droite et à gauche autour des bouées, écoute accompagnée et char parfaitement stable.',
     voiceHint:
-      'Superbe empannage tout en douceur ! Aucun coup de bôme brutal, trajectoire propre et char parfaitement stable.',
+      'Bravo ! Trois empannages impeccables des deux côtés, courbes larges et aucun coup de bôme brutal. Très belle maîtrise !',
   },
   capsized: {
     title: 'Empannage trop brusque !',
     instruction:
-      'Choque davantage ton écoute avant de tourner et élargis ta courbe pour éviter que le char bascule.',
+      'Choque davantage ton écoute avant de tourner et élargis ta courbe côté dune pour éviter que le char bascule.',
     voiceHint:
       'Oups, virage un peu sec ! Choque ton écoute un peu plus tôt et prends une courbe plus large. On réessaie !',
   },

@@ -131,13 +131,12 @@ service cloud.firestore {
         data.mode is string &&
         data.mode in ['chrono', 'daily', 'speed30', 'twowheel'] &&
         data.courseId is string &&
-        data.courseId in ['free', 'test_2', 'test_3', 'banane', 'triangle'] &&
+        data.courseId in ['free', 'test_2', 'test_3', 'banane', 'triangle', 'isrr_banane', 'isrr_trapeze'] &&
         data.laps is int &&
         data.laps >= 0 &&
         data.laps <= 10 &&
         data.timeSec is number &&
-        data.timeSec >= 0 &&
-        data.timeSec <= 3600 &&
+        ((data.mode in ['chrono', 'daily']) ? (data.timeSec >= 5 && data.timeSec <= 3600) : (data.timeSec >= 0 && data.timeSec <= 3600)) &&
         data.peakSpeedKmh is number &&
         data.peakSpeedKmh >= 0 &&
         data.peakSpeedKmh <= 140 &&
@@ -421,7 +420,8 @@ service cloud.firestore {
 
     match /leaderboard_entries/{entryId} {
       allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
-      allow list: if existing().isPublic == true;
+      allow list: if existing().isPublic == true &&
+        request.query.limit <= 50;
 
       allow create: if isVerifiedUser() &&
         isValidId(entryId) &&
@@ -487,6 +487,7 @@ service cloud.firestore {
         (resource == null || existing().isOpen == true || isInstructor());
 
       allow list: if isInstructor() &&
+        request.query.limit <= 50 &&
         (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
 
       allow create: if isInstructor() &&
@@ -534,6 +535,7 @@ service cloud.firestore {
 
         allow list: if isInstructor() &&
           isValidStageCode(stageCode) &&
+          request.query.limit <= 60 &&
           existing().stageCode == stageCode &&
           (existing().stageOwnerUid == request.auth.uid || isBootstrappedAdmin()) &&
           exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&

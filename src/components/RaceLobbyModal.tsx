@@ -68,6 +68,8 @@ function formatCourseLabel(mode: MultiplayerRoomSettings['courseMode']): string 
   if (mode === 'test_2') return 'Test 2 bouées';
   if (mode === 'test_3') return 'Test 3 bouées';
   if (mode === 'triangle') return 'Triangle';
+  if (mode === 'isrr_banane') return 'Banane ISRR';
+  if (mode === 'isrr_trapeze') return 'Trapèze ISRR';
   return 'Banane';
 }
 
@@ -728,6 +730,8 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                             { id: 'test_3', label: 'Test 3 bouées' },
                             { id: 'banane', label: 'Banane' },
                             { id: 'triangle', label: 'Triangle' },
+                            { id: 'isrr_banane', label: 'Banane ISRR' },
+                            { id: 'isrr_trapeze', label: 'Trapèze ISRR' },
                           ] as const
                         ).map((opt) => (
                           <button
@@ -736,8 +740,12 @@ export const RaceLobbyModal: React.FC<RaceLobbyModalProps> = ({
                             onClick={() => onUpdateSettings({ courseMode: opt.id })}
                             className={`h-9 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
                               room.settings.courseMode === opt.id
-                                ? 'bg-sky-500 text-slate-950 border-sky-400'
-                                : 'bg-slate-950 text-slate-300 border-white/15'
+                                ? opt.id.startsWith('isrr_')
+                                  ? 'bg-orange-500 text-slate-950 border-orange-400'
+                                  : 'bg-sky-500 text-slate-950 border-sky-400'
+                                : opt.id.startsWith('isrr_')
+                                  ? 'bg-orange-950/35 text-orange-200 border-orange-400/25'
+                                  : 'bg-slate-950 text-slate-300 border-white/15'
                             }`}
                           >
                             {opt.label}

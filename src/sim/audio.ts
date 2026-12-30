@@ -5,14 +5,12 @@ export class SimAudioEngine {
   private masterGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private windPanner: StereoPannerNode | null = null;
   private rollGain: GainNode | null = null;
   private rollFilter: BiquadFilterNode | null = null;
   private waterGain: GainNode | null = null;
-  private buzzerOsc: OscillatorNode | null = null;
-  private buzzerGain: GainNode | null = null;
   private muted = false;
   private initialized = false;
-  private alertTimer = 0;
 
   public unlock(): void {
     if (this.initialized) {
@@ -49,7 +47,7 @@ export class SimAudioEngine {
         data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.09) * 1.8));
       }
 
-      // 1. Wind rush layer
+      // 1. Directional Stereo Wind rush layer (pans left/right with apparent wind + drops downwind!)
       const windSource = ctx.createBufferSource();
       windSource.buffer = noiseBuffer;
       windSource.loop = true;
@@ -61,7 +59,16 @@ export class SimAudioEngine {
       windGain.gain.value = 0.02;
       windSource.connect(windFilter);
       windFilter.connect(windGain);
-      windGain.connect(master);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const windPanner = ctx.createStereoPanner();
+        windPanner.pan.value = 0;
+        windGain.connect(windPanner);
+        windPanner.connect(master);
+        this.windPanner = windPanner;
+      } else {
+        windGain.connect(master);
+        this.windPanner = null;
+      }
       windSource.start();
       this.windFilter = windFilter;
       this.windGain = windGain;
@@ -97,18 +104,6 @@ export class SimAudioEngine {
       waterSource.start();
       this.waterGain = waterGain;
 
-      // 4. Auto-release piezo buzzer
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.value = 2200;
-      const bGain = ctx.createGain();
-      bGain.gain.value = 0;
-      osc.connect(bGain);
-      bGain.connect(master);
-      osc.start();
-      this.buzzerOsc = osc;
-      this.buzzerGain = bGain;
-
       this.initialized = true;
     } catch {
       // Audio unavailable in headless environments
@@ -124,27 +119,6 @@ export class SimAudioEngine {
 
   public isMuted(): boolean {
     return this.muted;
-  }
-
-  public playArmingBeeps(): void {
-    this.unlock();
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const freqs = [1560, 2080];
-    freqs.forEach((f, idx) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = f;
-      g.gain.setValueAtTime(0.001, now + idx * 0.11);
-      g.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.085);
-      osc.connect(g);
-      g.connect(this.masterGain);
-      osc.start(now + idx * 0.11);
-      osc.stop(now + idx * 0.11 + 0.095);
-    });
   }
 
   public playGateChime(finalLap = false): void {
@@ -290,12 +264,27 @@ export class SimAudioEngine {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
-    // Wind sound scales with apparent wind
-    const awNorm = Math.min(1, telemetry.apparentWindKts / 38);
+    // Directional stereo wind sound: pans to windward ear, sharpens head-to-wind, softens downwind (empannage)!
+    const awNorm = Math.min(1, telemetry.apparentWindKts / 36);
+    const awRelRad = (telemetry.apparentWindRelDeg * Math.PI) / 180;
+    const absAwDeg = Math.abs(telemetry.apparentWindRelDeg);
+    // Upwind (0°) = bright & crisp (1.18), Beam (90°) = neutral (1.0), Downwind (180°) = noticeably quieter/warmer (0.58)
+    const downwindCalm = Math.max(0, Math.min(1, (absAwDeg - 95) / 85));
+    const upwindCrisp = Math.max(0, Math.min(1, (55 - absAwDeg) / 55));
     if (this.windGain && this.windFilter) {
-      const luffAdd = telemetry.luffing ? 0.06 * Math.abs(Math.sin(now * 28)) : 0;
-      this.windGain.gain.setTargetAtTime(0.025 + awNorm * 0.2 + luffAdd, now, 0.08);
-      this.windFilter.frequency.setTargetAtTime(220 + awNorm * 680, now, 0.08);
+      const luffFlutter = telemetry.luffing
+        ? (0.045 + awNorm * 0.065) * Math.pow(Math.abs(Math.sin(now * 24)), 1.6)
+        : 0;
+      const baseGain = (0.028 + awNorm * 0.21) * (1 - downwindCalm * 0.42 + upwindCrisp * 0.14);
+      const baseFreq = (240 + awNorm * 720) * (1 - downwindCalm * 0.36 + upwindCrisp * 0.22);
+      this.windGain.gain.setTargetAtTime(baseGain + luffFlutter, now, 0.07);
+      this.windFilter.frequency.setTargetAtTime(baseFreq, now, 0.07);
+      this.windFilter.Q.setTargetAtTime(telemetry.luffing ? 0.95 : 1.35 + upwindCrisp * 0.5, now, 0.08);
+    }
+    if (this.windPanner) {
+      // apparentWindRelDeg < 0 = wind from left (pan negative), > 0 = wind from right (pan positive)
+      const targetPan = Math.max(-0.82, Math.min(0.82, Math.sin(awRelRad) * 0.82));
+      this.windPanner.pan.setTargetAtTime(targetPan, now, 0.08);
     }
 
     // Tire rolling on sand
@@ -311,25 +300,6 @@ export class SimAudioEngine {
       const inWater = telemetry.surface === 'bache' || telemetry.surface === 'mer';
       const spray = inWater ? Math.min(0.28, spdNorm * 0.34) : 0;
       this.waterGain.gain.setTargetAtTime(spray, now, 0.06);
-    }
-
-    // Auto-releaser piezo buzzer
-    if (this.buzzerGain && this.buzzerOsc) {
-      if (telemetry.autoRelease.released) {
-        this.buzzerOsc.frequency.setTargetAtTime(2750, now, 0.02);
-        // Short double pulse while released
-        this.alertTimer = (this.alertTimer + dt) % 0.9;
-        const on = this.alertTimer < 0.14 || (this.alertTimer > 0.22 && this.alertTimer < 0.36);
-        this.buzzerGain.gain.setTargetAtTime(on ? 0.07 : 0, now, 0.01);
-      } else if (telemetry.autoRelease.alertActive) {
-        this.buzzerOsc.frequency.setTargetAtTime(2150, now, 0.02);
-        this.alertTimer = (this.alertTimer + dt) % 0.28;
-        const on = this.alertTimer < 0.12;
-        this.buzzerGain.gain.setTargetAtTime(on ? 0.09 : 0, now, 0.01);
-      } else {
-        this.alertTimer = 0;
-        this.buzzerGain.gain.setTargetAtTime(0, now, 0.02);
-      }
     }
   }
 

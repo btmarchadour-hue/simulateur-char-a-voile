@@ -1,6 +1,7 @@
 import {
   BEACH_BOUNDS,
   CHASSIS_SPECS,
+  computeOrangeZoneGeometry,
   COURSE_PRESETS,
   getSurfaceAt,
   SAIL_SIZE_PRESETS,
@@ -13,11 +14,10 @@ import {
 } from './catalog';
 import type {
   AtmosphereKind,
-  AutoReleaseConfig,
-  AutoReleaseState,
   CourseMark,
   GhostSample,
   HazardAlertInfo,
+  IsrrAlertInfo,
   PedestrianState,
   PointOfSail,
   PolarPoint,
@@ -43,6 +43,55 @@ const MS_TO_KTS = 1 / KTS_TO_MS;
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
 const AIR_DENSITY = 1.225;
+
+function pointInPolygon2D(px: number, pz: number, poly: Array<{ x: number; z: number }>): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const zi = poly[i].z;
+    const xj = poly[j].x;
+    const zj = poly[j].z;
+    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function segmentsIntersect2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number,
+): boolean {
+  const ccw = (p1x: number, p1z: number, p2x: number, p2z: number, p3x: number, p3z: number) =>
+    (p3z - p1z) * (p2x - p1x) > (p2z - p1z) * (p3x - p1x);
+  return (
+    ccw(ax, az, cx, cz, dx, dz) !== ccw(bx, bz, cx, cz, dx, dz) &&
+    ccw(ax, az, bx, bz, cx, cz) !== ccw(ax, az, bx, bz, dx, dz)
+  );
+}
+
+function pointToSegmentDist2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): { dist: number; t: number } {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq < 1e-6) return { dist: Math.hypot(px - ax, pz - az), t: 0 };
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+  const cx = ax + abx * t;
+  const cz = az + abz * t;
+  return { dist: Math.hypot(px - cx, pz - cz), t };
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -415,7 +464,6 @@ export class MarkRoundingTracker {
 
 export interface PhysicsCallbacks {
   onGatePassed?: (lapCompleted: boolean, raceFinished: boolean, record?: RaceRecord) => void;
-  onAutoReleaseTriggered?: () => void;
   onBuoyHit?: (markLabel: string) => void;
 }
 
@@ -445,13 +493,6 @@ export class LandYachtSimulation {
   };
 
   public wind: WindConfig = { ...WEATHER_SCENARIOS.sea_breeze.config, speedKts: 14, mode: 'risees' };
-
-  public autoReleaseConfig: AutoReleaseConfig = {
-    enabled: true,
-    alertDeg: 17,
-    limitDeg: 27,
-    beginnerFreeze: false,
-  };
 
   public input: SimInput = {
     steer: 0,
@@ -515,15 +556,6 @@ export class LandYachtSimulation {
   public currentWindKts = 15;
   public currentWindFromDeg = 270;
 
-  public autoRelease: AutoReleaseState = {
-    released: false,
-    alertActive: false,
-    dangerElapsedMs: 0,
-    servoAngleDeg: 0,
-    ledGreenOn: true,
-    ledRedOn: false,
-  };
-
   public race: RaceState = {
     phase: 'idle',
     courseId: COURSE_PRESETS[0].id,
@@ -538,6 +570,7 @@ export class LandYachtSimulation {
     ghostEnabled: true,
     examMode: false,
     ocsFlag: false,
+    penaltySec: 0,
     examCapsizeCount: 0,
     examWaterPenaltyCount: 0,
   };
@@ -553,6 +586,17 @@ export class LandYachtSimulation {
   private roundingTracker = new MarkRoundingTracker();
   public activeObstacleMarks: CourseMark[] = [];
   public markHits: Map<string, MarkHitState> = new Map();
+
+  // ISRR-2019 Art. 2.8 & 3.7 Orange-Zone Live Referee state
+  private prevXForIsrr = 0;
+  private prevZForIsrr = 110;
+  private inOrangeZoneMarkId: string | null = null;
+  private isrrAlert: IsrrAlertInfo | null = null;
+  private isrrImpassableCooldownUntil = 0;
+  private isrrPriorityCooldownUntil = 0;
+  private playerZoneEntryTime: Map<string, number> = new Map();
+  private rivalZoneEntryTime: Map<string, number> = new Map();
+  private orangeZoneRivals: Array<{ id: string; name: string; x: number; z: number; speedMs: number }> = [];
 
   public lastDriveForceN = 0;
   public lastLateralForceN = 0;
@@ -703,20 +747,6 @@ export class LandYachtSimulation {
     this.resetPosition(0, 100, heading, rollingStart);
   }
 
-  public rearmAutoRelease(): void {
-    this.autoRelease = {
-      ...this.autoRelease,
-      released: false,
-      alertActive: false,
-      dangerElapsedMs: 0,
-      servoAngleDeg: 0,
-      ledGreenOn: this.autoReleaseConfig.enabled,
-      ledRedOn: false,
-    };
-    this.autoReleaseConfig.beginnerFreeze = false;
-    this.input.sheetTrim = Math.min(this.input.sheetTrim, 0.45);
-  }
-
   public rightYacht(): void {
     this.capsized = false;
     this.brakingToWind = false;
@@ -742,9 +772,6 @@ export class LandYachtSimulation {
           this.headingRad = 0;
         }
       }
-    }
-    if (this.autoRelease.released) {
-      this.rearmAutoRelease();
     }
   }
 
@@ -777,11 +804,23 @@ export class LandYachtSimulation {
     this.input.steer = 0;
     this.input.sheetTrim = 0.55;
     this.inWaterPreviously = false;
-    this.rearmAutoRelease();
+    this.prevXForIsrr = x;
+    this.prevZForIsrr = z;
+    this.inOrangeZoneMarkId = null;
+    this.playerZoneEntryTime.clear();
   }
 
   public setObstacleMarks(marks: CourseMark[]): void {
     this.activeObstacleMarks = marks;
+    this.inOrangeZoneMarkId = null;
+    this.playerZoneEntryTime.clear();
+    this.rivalZoneEntryTime.clear();
+  }
+
+  public updateOrangeZoneRivals(
+    rivals: Array<{ id: string; name: string; x: number; z: number; speedMs: number }>,
+  ): void {
+    this.orangeZoneRivals = rivals;
   }
 
   public startRace(
@@ -821,11 +860,18 @@ export class LandYachtSimulation {
       lastLapSec: null,
       examMode,
       ocsFlag: false,
+      penaltySec: 0,
       examCapsizeCount: 0,
       examWaterPenaltyCount: 0,
     };
     this.lapStartSec = 0;
     this.roundingTracker.reset();
+    this.inOrangeZoneMarkId = null;
+    this.isrrAlert = null;
+    this.isrrImpassableCooldownUntil = 0;
+    this.isrrPriorityCooldownUntil = 0;
+    this.playerZoneEntryTime.clear();
+    this.rivalZoneEntryTime.clear();
     this.recordingGhost = [];
     this.ghostRecordTimer = 0;
   }
@@ -837,6 +883,7 @@ export class LandYachtSimulation {
       countdownSec: 0,
       elapsedSec: 0,
       ocsFlag: false,
+      penaltySec: 0,
     };
   }
 
@@ -984,9 +1031,7 @@ export class LandYachtSimulation {
     const rightZ = Math.sin(this.headingRad);
 
     if (this.brakingToWind && !this.capsized && !isStandingCountdown) {
-      if (!this.autoRelease.released) {
-        this.input.sheetTrim = Math.max(0, this.input.sheetTrim - dt * 2.5);
-      }
+      this.input.sheetTrim = Math.max(0, this.input.sheetTrim - dt * 2.5);
       const errToWind = normalizeAngleRad(fromRad - this.headingRad);
       if (Math.abs(errToWind) > 0.06 && this.speedMs > 0.4) {
         this.input.steer = clamp(errToWind * 1.8, -0.95, 0.95);
@@ -1026,12 +1071,7 @@ export class LandYachtSimulation {
 
     // 3. Assisted Sheet Trim & Mechanical Mast Bend
     const absAwRel = Math.abs(awRelRad);
-    if (
-      this.assistSheet &&
-      !this.brakingToWind &&
-      !this.autoRelease.released &&
-      !this.autoReleaseConfig.beginnerFreeze
-    ) {
+    if (this.assistSheet && !this.brakingToWind) {
       const idealBoomDeg = clamp(absAwRel * RAD_TO_DEG - 17, 6, 80);
       const idealSheet = clamp((82 - idealBoomDeg) / 76, 0.12, 0.96);
       const heelEase = clamp((Math.abs(this.heelRad) * RAD_TO_DEG - 16) / 16, 0, 0.45);
@@ -1039,11 +1079,7 @@ export class LandYachtSimulation {
       this.input.sheetTrim += (targetSheet - this.input.sheetTrim) * (1 - Math.exp(-5.5 * dt));
     }
 
-    if (this.autoReleaseConfig.beginnerFreeze && !this.autoRelease.released) {
-      this.input.sheetTrim = 0.96;
-    }
-
-    const effectiveSheet = this.autoRelease.released ? 0.0 : clamp(this.input.sheetTrim, 0, 1);
+    const effectiveSheet = clamp(this.input.sheetTrim, 0, 1);
     // Sheet 0% -> boom free to 82°, Sheet 100% -> boom pulled to 6° centerline
     const maxBoomAngleRad = (82 - effectiveSheet * 76) * DEG_TO_RAD;
 
@@ -1308,29 +1344,30 @@ export class LandYachtSimulation {
 
     // 6. Authentic Progressive Palonnier Steering, Yaw Inertia, Front Understeer & Sand Drift
     const feel = STEER_FEEL_SPECS[this.steerFeel];
-    // Natural progressive front-wheel lock: nimble buoy carving at 20-45 km/h, steady precision at 60+ km/h
-    const speedSteerScale = 1 / (1 + Math.max(0, this.speedMs - 3.5) * 0.115);
-    const maxSteerAngleRad = 0.58 * speedSteerScale;
-    // Non-linear steering curve: fine precision near straight-ahead, strong progressive bite when carving buoys
+    // Natural progressive front-wheel lock: nimble buoy carving at low/mid speed, calm rock-steady precision at high speed
+    const speedSteerScale = 1 / (1 + Math.max(0, this.speedMs - 2.5) * 0.175);
+    const maxSteerAngleRad = 0.48 * speedSteerScale;
+    // Non-linear steering curve: calm precision around straight-ahead, progressive bite when carving buoys
     const rawSteerIn = clamp(this.input.steer, -1, 1);
-    const curvedSteerIn = Math.sign(rawSteerIn) * Math.pow(Math.abs(rawSteerIn), 1.28);
+    const curvedSteerIn = Math.sign(rawSteerIn) * Math.pow(Math.abs(rawSteerIn), 1.45);
     const targetSteerRad = curvedSteerIn * maxSteerAngleRad;
     // Progressive footbar push vs crisp caster return-to-center proportional to rolling speed
     const casterReturnBoost = 1 + clamp(this.speedMs / 15, 0, 1.05);
     const steerSmooth =
       Math.abs(rawSteerIn) > 0.02
-        ? feel.rampRate * 1.6
+        ? feel.rampRate * 1.35
         : feel.returnRate * 1.9 * casterReturnBoost;
     this.steerRad += (targetSteerRad - this.steerRad) * (1 - Math.exp(-steerSmooth * dt));
 
     if (!this.capsized && !isStandingCountdown) {
-      const wheelbaseM = spec.hullLengthM * 0.78;
+      // Effective dynamic wheelbase keeps the compact Ludic calm & predictable instead of nervous at speed
+      const wheelbaseM = Math.max(2.38, spec.hullLengthM * 0.85);
       const casterGripBonus = 1 + Math.abs(Math.sin(this.steerRad)) * 0.08;
       const grip = surfaceInfo.gripMultiplier * casterGripBonus;
 
       // Progressive front-wheel understeer when demanding excessive lock on soft/wet sand at high speed
-      const frontDemand = Math.abs(this.steerRad) * Math.max(0, this.speedMs - 6.0) * 0.105;
-      const understeerMul = 1 / (1 + Math.max(0, frontDemand - grip * 0.52) * 0.78);
+      const frontDemand = Math.abs(this.steerRad) * Math.max(0, this.speedMs - 5.5) * 0.115;
+      const understeerMul = 1 / (1 + Math.max(0, frontDemand - grip * 0.50) * 0.82);
 
       // True rolling-wheel kinematics + foot-push pivot at rest so the pilot can ALWAYS
       // turn out of head-to-wind, soft sand, or the sea edge without ever locking up
@@ -1345,18 +1382,20 @@ export class LandYachtSimulation {
       const rawYawRate =
         (effectiveTurnSpeed / wheelbaseM) *
         Math.tan(this.steerRad) *
-        Math.min(1.14, grip) *
+        Math.min(1.12, grip) *
         understeerMul;
 
-      // Subtle authentic weather helm: a hard-heeled yacht slightly wants to luff into the wind
+      // Subtle authentic weather helm: gentle upwind tendency when heeled without snatching the front wheel
       const heelLuffBias =
-        this.speedMs > 3.5 && Math.abs(this.heelRad) > 0.08
-          ? -Math.sign(this.heelRad) * Math.min(0.095, (Math.abs(this.heelRad) - 0.08) * 0.21)
+        this.speedMs > 4.0 && Math.abs(this.heelRad) > 0.12
+          ? -Math.sign(this.heelRad) * Math.min(0.055, (Math.abs(this.heelRad) - 0.12) * 0.14)
           : 0;
 
-      const targetYawRate = clamp(rawYawRate + heelLuffBias, -1.32, 1.32);
-      // True rotational chassis yaw inertia: crisp entry and smooth exit around beach buoys
-      const yawResponseLambda = clamp(8.4 - this.speedMs * 0.13, 4.4, 8.4);
+      // Speed-tapered yaw ceiling: nimble around buoys, never snaps violently into a spin at high speed
+      const maxYawForSpeed = clamp(1.05 - Math.max(0, this.speedMs - 4.5) * 0.035, 0.68, 1.05);
+      const targetYawRate = clamp(rawYawRate + heelLuffBias, -maxYawForSpeed, maxYawForSpeed);
+      // Smooth rotational chassis yaw inertia
+      const yawResponseLambda = clamp(7.2 - this.speedMs * 0.14, 3.8, 7.2);
       this.yawRateRadS += (targetYawRate - this.yawRateRadS) * (1 - Math.exp(-yawResponseLambda * dt));
       this.headingRad = normalizeAngleRad(this.headingRad + this.yawRateRadS * dt);
 
@@ -1415,32 +1454,33 @@ export class LandYachtSimulation {
       this.speedMs *= 0.65;
     }
 
-    // 7. Authentic Newtonian Elastic Heeling (true single-pivot 2-wheel lift & controllable balance!)
+    // 7. Authentic Newtonian Elastic Heeling (progressive, controllable 2-wheel lift & balance!)
     const activeSailPreset = SAIL_SIZE_PRESETS[this.tuning.sailSizeId];
     const effectiveMastH = activeSailPreset ? activeSailPreset.mastHeightM : spec.mastHeightM;
-    const ceHeightM = effectiveMastH * 0.45;
-    const halfTrackM = spec.axleWidthM * 0.5 * chassis.stiffnessMul;
+    // Low swept-foot sail center of effort + full rear-axle track keeps normal cruising planted on 3 wheels
+    const ceHeightM = effectiveMastH * 0.41;
+    const halfTrackM = spec.axleWidthM * 0.5 * (0.98 + (chassis.stiffnessMul - 0.92) * 0.15);
     // Static righting moment about leeward wheel contact patch (N·m)
-    const rightingBaseNm = totalMassKg * 9.81 * halfTrackM * 1.02;
+    const rightingBaseNm = totalMassKg * 9.81 * halfTrackM * 1.12;
     this.lastRightingMomentNm = rightingBaseNm;
 
     let aeroTorqueNm = 0;
     if (!this.capsized && !isStandingCountdown) {
-      // True achieved centripetal acceleration (v * yawRate) with realistic seated pilot CG height (0.33 m)
-      const turnLatAccel = clamp(this.speedMs * this.yawRateRadS, -11, 11);
-      const centrifugalTorque = -turnLatAccel * totalMassKg * 0.33;
+      // Realistic low-slung seated pilot CG (~0.22 m above sand) so carving doesn't violently snap-flip the yacht
+      const turnLatAccel = clamp(this.speedMs * this.yawRateRadS, -9.5, 9.5);
+      const centrifugalTorque = -turnLatAccel * totalMassKg * 0.22;
       const absHeel = Math.abs(this.heelRad);
       // Natural sail twist & vertical projection spill as the rig heels over
-      const heelAeroSpill = Math.pow(Math.max(0.25, Math.cos(absHeel)), 1.4);
+      const heelAeroSpill = Math.pow(Math.max(0.25, Math.cos(absHeel)), 1.5);
       aeroTorqueNm = lateralForceN * ceHeightM * heelAeroSpill + centrifugalTorque;
       this.lastHeelingMomentNm = Math.abs(aeroTorqueNm);
 
-      // True single-pivot righting arm: gravity lever decreases smoothly as CG rises toward tipping angle
-      const rightingRatio = clamp(Math.cos(absHeel) - 0.24 * Math.sin(absHeel), 0.14, 1.0);
+      // Progressive single-pivot righting arm: gives the pilot a forgiving, controllable 2-wheel balance window
+      const rightingRatio = clamp(Math.cos(absHeel) - 0.14 * Math.sin(absHeel), 0.22, 1.0);
       const currentRightingNm = rightingBaseNm * rightingRatio;
 
-      const inertia = totalMassKg * 1.65;
-      const damping = -this.heelVelRadS * 5.8;
+      const inertia = totalMassKg * 2.15;
+      const damping = -this.heelVelRadS * 7.8;
 
       if (absHeel < 0.004 && Math.abs(aeroTorqueNm) <= rightingBaseNm) {
         // Planted solidly on all 3 wheels with zero chatter
@@ -1469,7 +1509,6 @@ export class LandYachtSimulation {
       }
 
       const absHeelDeg = Math.abs(this.heelRad) * RAD_TO_DEG;
-      this.updateAutoRelease(absHeelDeg, dt);
 
       if (absHeelDeg >= spec.maxHeelCapsizeDeg) {
         this.capsized = true;
@@ -1481,7 +1520,6 @@ export class LandYachtSimulation {
       }
     } else if (this.capsized) {
       this.lastHeelingMomentNm = 0;
-      this.updateAutoRelease(Math.abs(this.heelRad) * RAD_TO_DEG, dt);
     }
 
     // Live 3-Wheel Load Distribution (kg) & Fiberglass Axle Flex (°)
@@ -1561,52 +1599,154 @@ export class LandYachtSimulation {
     if (this.race.phase === 'running') {
       this.stepRaceProgress(dt);
     }
+
+    this.stepIsrrOrangeZoneReferee();
   }
 
-  private updateAutoRelease(absHeelDeg: number, dt: number): void {
-    const cfg = this.autoReleaseConfig;
-    if (!cfg.enabled) {
-      this.autoRelease.alertActive = false;
-      this.autoRelease.ledGreenOn = false;
-      this.autoRelease.ledRedOn = false;
-      this.autoRelease.dangerElapsedMs = 0;
-      this.autoRelease.servoAngleDeg +=
-        (0 - this.autoRelease.servoAngleDeg) * (1 - Math.exp(-10 * dt));
-      return;
-    }
+  private stepIsrrOrangeZoneReferee(): void {
+    const marks =
+      this.activeObstacleMarks.length > 0
+        ? this.activeObstacleMarks
+        : this.race.phase !== 'idle'
+          ? this.getActiveCourseMarks()
+          : [];
 
-    if (this.autoRelease.released) {
-      this.autoRelease.alertActive = false;
-      this.autoRelease.ledGreenOn = false;
-      this.autoRelease.ledRedOn = true;
-      this.autoRelease.servoAngleDeg +=
-        (68 - this.autoRelease.servoAngleDeg) * (1 - Math.exp(-18 * dt));
-      return;
-    }
-
-    this.autoRelease.ledGreenOn = true;
-    const inAlert = absHeelDeg >= cfg.alertDeg;
-    const inDanger = absHeelDeg >= cfg.limitDeg;
-
-    this.autoRelease.alertActive = inAlert;
-    this.autoRelease.ledRedOn = inAlert;
-
-    if (inDanger) {
-      this.autoRelease.dangerElapsedMs += dt * 1000;
-      if (this.autoRelease.dangerElapsedMs >= 160) {
-        this.autoRelease.released = true;
-        this.autoRelease.alertActive = false;
-        this.autoRelease.ledGreenOn = false;
-        this.autoRelease.ledRedOn = true;
-        this.input.sheetTrim = 0;
-        this.callbacks.onAutoReleaseTriggered?.();
+    let hasAnyOrangeZone = false;
+    for (let i = 0; i < marks.length; i++) {
+      if (marks[i].orangeZone) {
+        hasAnyOrangeZone = true;
+        break;
       }
-    } else {
-      this.autoRelease.dangerElapsedMs = Math.max(0, this.autoRelease.dangerElapsedMs - dt * 1500);
     }
 
-    this.autoRelease.servoAngleDeg +=
-      (0 - this.autoRelease.servoAngleDeg) * (1 - Math.exp(-10 * dt));
+    if (!hasAnyOrangeZone) {
+      this.inOrangeZoneMarkId = null;
+      this.isrrAlert = null;
+      this.prevXForIsrr = this.x;
+      this.prevZForIsrr = this.z;
+      return;
+    }
+
+    const nowMs = performance.now();
+    if (this.isrrAlert && nowMs - this.isrrAlert.atMs > 4200) {
+      this.isrrAlert = null;
+    }
+
+    let currentZoneId: string | null = null;
+    const isRacing = this.race.phase === 'running';
+
+    for (let i = 0; i < marks.length; i++) {
+      const m = marks[i];
+      if (!m.orangeZone) continue;
+      const oz = computeOrangeZoneGeometry(marks, i);
+      if (!oz) continue;
+
+      // 1. ISRR Art. 2.8 & 3.7: Impassable Line [IM, TM] crossing detection
+      if (this.timeSec >= this.isrrImpassableCooldownUntil && this.speedMs > 0.5) {
+        const crossedSeg = segmentsIntersect2D(
+          this.prevXForIsrr,
+          this.prevZForIsrr,
+          this.x,
+          this.z,
+          oz.im.x,
+          oz.im.z,
+          oz.tm.x,
+          oz.tm.z,
+        );
+        const segInfo = pointToSegmentDist2D(
+          this.x,
+          this.z,
+          oz.im.x,
+          oz.im.z,
+          oz.tm.x,
+          oz.tm.z,
+        );
+        const distToTm = Math.hypot(this.x - oz.tm.x, this.z - oz.tm.z);
+        // Ignore tight legal buoy rounding within 2.4 m of TM itself
+        const clippedCones = segInfo.dist < 0.95 && segInfo.t > 0.04 && segInfo.t < 0.92 && distToTm > 2.4;
+
+        if ((crossedSeg && distToTm > 2.2) || clippedCones) {
+          this.isrrImpassableCooldownUntil = this.timeSec + 4.0;
+          const penaltyAdded = isRacing ? 5 : 0;
+          if (isRacing) {
+            this.race.penaltySec += penaltyAdded;
+            this.race.elapsedSec += penaltyAdded;
+          }
+          this.isrrAlert = {
+            kind: 'impassable_line',
+            markLabel: oz.markLabel,
+            message: isRacing
+              ? 'Ligne infranchissable coupée (ISRR Art. 2.8) · +5 s'
+              : 'Ligne infranchissable coupée (ISRR Art. 2.8) · Contourne la bouée !',
+            penaltyAddedSec: penaltyAdded,
+            atMs: nowMs,
+          };
+        }
+      }
+
+      // 2. ISRR Art. 2.8: Orange Zone entry order & inside-overlap priority check
+      const playerInside = pointInPolygon2D(this.x, this.z, oz.polygon);
+      if (playerInside) {
+        currentZoneId = oz.markId;
+        if (!this.playerZoneEntryTime.has(oz.markId)) {
+          this.playerZoneEntryTime.set(oz.markId, this.timeSec);
+        }
+      } else {
+        this.playerZoneEntryTime.delete(oz.markId);
+      }
+
+      // Track rival entry order in this Orange Zone
+      for (let r = 0; r < this.orangeZoneRivals.length; r++) {
+        const rival = this.orangeZoneRivals[r];
+        const key = `${oz.markId}:${rival.id}`;
+        const rivalInside = pointInPolygon2D(rival.x, rival.z, oz.polygon);
+        if (rivalInside) {
+          if (!this.rivalZoneEntryTime.has(key)) {
+            this.rivalZoneEntryTime.set(key, this.timeSec);
+          }
+
+          // Check inside-overlap violation: pursuing yacht cannot pass between impassable line and a moving yacht that entered first
+          if (
+            playerInside &&
+            this.timeSec >= this.isrrPriorityCooldownUntil &&
+            this.speedMs > 1.2 &&
+            rival.speedMs > 1.0
+          ) {
+            const pEntry = this.playerZoneEntryTime.get(oz.markId) ?? this.timeSec;
+            const rEntry = this.rivalZoneEntryTime.get(key) ?? this.timeSec;
+            if (rEntry < pEntry - 0.15) {
+              const playerLat =
+                (this.x - oz.im.x) * oz.outwardNormal.x + (this.z - oz.im.z) * oz.outwardNormal.z;
+              const rivalLat =
+                (rival.x - oz.im.x) * oz.outwardNormal.x +
+                (rival.z - oz.im.z) * oz.outwardNormal.z;
+              const dRival = Math.hypot(this.x - rival.x, this.z - rival.z);
+              if (playerLat > 0 && playerLat < rivalLat - 0.85 && dRival < 9.5) {
+                this.isrrPriorityCooldownUntil = this.timeSec + 4.5;
+                const penaltyAdded = isRacing ? 5 : 0;
+                if (isRacing) {
+                  this.race.penaltySec += penaltyAdded;
+                  this.race.elapsedSec += penaltyAdded;
+                }
+                this.isrrAlert = {
+                  kind: 'priority_overlap',
+                  markLabel: oz.markLabel,
+                  message: `Priorité zone orange non respectée sur ${rival.name} (Art. 2.8)${isRacing ? ' · +5 s' : ''}`,
+                  penaltyAddedSec: penaltyAdded,
+                  atMs: nowMs,
+                };
+              }
+            }
+          }
+        } else {
+          this.rivalZoneEntryTime.delete(key);
+        }
+      }
+    }
+
+    this.inOrangeZoneMarkId = currentZoneId;
+    this.prevXForIsrr = this.x;
+    this.prevZForIsrr = this.z;
   }
 
   private stepBuoyCollisions(): void {
@@ -1851,7 +1991,7 @@ export class LandYachtSimulation {
   }
 
   public getTelemetry(): SimTelemetry {
-    const effectiveSheet = this.autoRelease.released ? 0 : this.input.sheetTrim;
+    const effectiveSheet = clamp(this.input.sheetTrim, 0, 1);
     return {
       x: this.x,
       z: this.z,
@@ -1900,7 +2040,6 @@ export class LandYachtSimulation {
       dragForceN: this.lastDragForceN,
       heelingMomentNm: this.lastHeelingMomentNm,
       rightingMomentNm: this.lastRightingMomentNm,
-      autoRelease: { ...this.autoRelease },
       gustBoostKts: this.manualGustKts,
       realismLevel: this.realismLevel,
       steerFeel: this.steerFeel,
@@ -1909,6 +2048,8 @@ export class LandYachtSimulation {
       terrainId: this.terrainId,
       weatherId: this.wind.scenarioId,
       race: { ...this.race },
+      inOrangeZoneMarkId: this.inOrangeZoneMarkId,
+      isrrAlert: this.isrrAlert ? { ...this.isrrAlert } : null,
       pedestrian: { ...this.pedestrian },
     };
   }
