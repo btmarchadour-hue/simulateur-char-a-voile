@@ -70,6 +70,13 @@ import {
 } from './sim/multiplayerTypes';
 import { LandYachtSimulation, MarkRoundingTracker } from './sim/physics';
 import {
+  deleteVoiceClip,
+  listVoiceClips,
+  saveVoiceClip,
+  type VoiceClipKey,
+  type VoiceClipRecord,
+} from './sim/voiceClips';
+import {
   computeNoviceDemoAutopilot,
   NOVICE_APPARENT_WIND_STAGES,
   NOVICE_APPARENT_WIND_TARGET_SEC,
@@ -283,7 +290,7 @@ function loadSavedChronoRecords(): ChronoRecordsMap {
 const DEFAULT_CUSTOMIZATION: YachtCustomization = {
   yachtClassId: 'cvbm_ecole',
   sailSizeId: '4.5',
-  hullColor: '#1162c7',
+  hullColor: '#1d63dc',
   sailThemeId: SAIL_COLOR_THEMES[0].id,
   sailPrimaryColor: SAIL_COLOR_THEMES[0].primaryHex,
   sailAccentColor: SAIL_COLOR_THEMES[0].accentHex,
@@ -565,6 +572,7 @@ export function App(): React.ReactElement {
   const [loadingInstructors, setLoadingInstructors] = useState<boolean>(false);
   const [cloudStages, setCloudStages] = useState<CloudStageSummary[]>([]);
   const [loadingCloudStages, setLoadingCloudStages] = useState<boolean>(false);
+  const [voiceClips, setVoiceClips] = useState<Record<string, VoiceClipRecord>>({});
   const [activeCloudHostCode, setActiveCloudHostCode] = useState<string | null>(null);
   const [cloudHostSnapshot, setCloudHostSnapshot] = useState<StageSessionSnapshot | null>(null);
   const [activeCloudStudentStage, setActiveCloudStudentStage] = useState<CloudStageSummary | null>(
@@ -1664,6 +1672,7 @@ export function App(): React.ReactElement {
             if (nextSpec) {
               setCameraMode(nextSpec.camera);
               noviceVoiceRef.current?.speak(nextSpec.voiceText, {
+                clipKey: `demo_${nextIdx}`,
                 fallbackMs: nextSpec.minDurationSec * 1000,
                 onEnd: () => {
                   noviceDemoVoiceDoneRef.current = true;
@@ -1690,6 +1699,7 @@ export function App(): React.ReactElement {
                 : 0;
 
         if (holdDir !== 0) {
+          s.brakingToWind = false;
           const isReversing = holdDir * keySteerRef.current < 0;
           const rampSpeed = isReversing ? 6.8 : 2.65;
           keySteerRef.current = Math.max(-1, Math.min(1, keySteerRef.current + holdDir * rampSpeed * dt));
@@ -1728,6 +1738,7 @@ export function App(): React.ReactElement {
         }
 
         if (easeOut || sheetIn) {
+          directSheetRef.current = null;
           if (s.assistSheet) {
             s.assistSheet = false;
             setAssistSheet(false);
@@ -2705,6 +2716,55 @@ export function App(): React.ReactElement {
     };
   }, []);
 
+  // Load instructor-recorded voice clips from Firestore (public read) and attach to narrator
+  useEffect(() => {
+    let active = true;
+    void listVoiceClips()
+      .then((clips) => {
+        if (!active) return;
+        setVoiceClips(clips);
+      })
+      .catch(() => {
+        // Silent fallback to built-in French voice synthesis
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map: Record<string, string> = {};
+    for (const [key, rec] of Object.entries(voiceClips)) {
+      map[key] = rec.audioDataUrl;
+    }
+    noviceVoiceRef.current?.setCustomClips(map);
+  }, [voiceClips]);
+
+  const handleSaveVoiceClip = useCallback(
+    async (params: {
+      clipKey: VoiceClipKey;
+      audioDataUrl: string;
+      durationSec: number;
+      recordedByName: string;
+    }) => {
+      const saved = await saveVoiceClip(params);
+      setVoiceClips((prev) => ({
+        ...prev,
+        [saved.clipKey]: saved,
+      }));
+    },
+    [],
+  );
+
+  const handleDeleteVoiceClip = useCallback(async (clipKey: VoiceClipKey) => {
+    await deleteVoiceClip(clipKey);
+    setVoiceClips((prev) => {
+      const next = { ...prev };
+      delete next[clipKey];
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     novicePhaseRef.current = novicePhase;
   }, [novicePhase]);
@@ -2830,6 +2890,7 @@ export function App(): React.ReactElement {
       setCameraMode(spec.camera);
 
       noviceVoiceRef.current?.speak(spec.voiceText, {
+        clipKey: `demo_${clamped}`,
         fallbackMs: spec.minDurationSec * 1000,
         onEnd: () => {
           noviceDemoVoiceDoneRef.current = true;
@@ -2869,7 +2930,9 @@ export function App(): React.ReactElement {
         novicePracticeReachedTurnRef.current = false;
         novicePracticeStageRef.current = 'start_open';
         setNovicePracticeStage('start_open');
-        noviceVoiceRef.current?.speak(NOVICE_PRACTICE_STAGES.start_open.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_PRACTICE_STAGES.start_open.voiceHint, {
+          clipKey: 'first_lap',
+        });
       } else if (activity === 'gust_reflex') {
         if (sim) {
           // Disable automatic release during this safety drill so the student performs the manual sheet release!
@@ -2885,7 +2948,9 @@ export function App(): React.ReactElement {
         setNoviceGustStage('build_speed');
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
-        noviceVoiceRef.current?.speak(NOVICE_GUST_STAGES.build_speed.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_GUST_STAGES.build_speed.voiceHint, {
+          clipKey: 'gust_reflex',
+        });
       } else if (activity === 'two_wheels') {
         setCameraMode('char');
         if (sim) {
@@ -2914,7 +2979,9 @@ export function App(): React.ReactElement {
         setNoviceTwoWheelsHeelDeg(0);
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
-        noviceVoiceRef.current?.speak(NOVICE_TWO_WHEELS_STAGES.build_lift.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_TWO_WHEELS_STAGES.build_lift.voiceHint, {
+          clipKey: 'two_wheels',
+        });
       } else if (activity === 'parking_garage') {
         if (sim) {
           sim.autoReleaseConfig.enabled = true;
@@ -2933,7 +3000,9 @@ export function App(): React.ReactElement {
           z: NOVICE_PARKING_ZONE.z,
           headingDeg: NOVICE_PARKING_ZONE.headingDeg,
         });
-        noviceVoiceRef.current?.speak(NOVICE_PARKING_STAGES.approach.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_PARKING_STAGES.approach.voiceHint, {
+          clipKey: 'parking_garage',
+        });
       } else if (activity === 'wind_lab') {
         setSimTimeScale(1);
         setShowWindRose(true);
@@ -2957,6 +3026,10 @@ export function App(): React.ReactElement {
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
         markSchoolModuleDone('wind_lab');
+        noviceVoiceRef.current?.speak(
+          'Bienvenue au Labo du Vent. Modifie la force et la direction du vent pour observer comment le vent réel, le vent vitesse et le vent apparent changent devant le char.',
+          { clipKey: 'wind_lab' },
+        );
       } else if (activity === 'final_course') {
         setCameraMode('haute');
         if (sim) {
@@ -3008,6 +3081,7 @@ export function App(): React.ReactElement {
         sceneRef.current?.syncStopZone(null);
         noviceVoiceRef.current?.speak(
           'Test final ! Enchaîne deux tours complets autour des trois bouées. Cap sur la bouée 1 côté mer en bordant ton écoute.',
+          { clipKey: 'final_course' },
         );
       } else if (activity === 'clean_start') {
         if (sim) {
@@ -3022,7 +3096,9 @@ export function App(): React.ReactElement {
         setNoviceCleanStartStallWarn(false);
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
-        noviceVoiceRef.current?.speak(NOVICE_CLEAN_START_STAGES.release_and_bear_away.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_CLEAN_START_STAGES.release_and_bear_away.voiceHint, {
+          clipKey: 'clean_start',
+        });
       } else if (activity === 'upwind_tack') {
         if (sim) {
           sim.autoReleaseConfig.enabled = true;
@@ -3053,7 +3129,9 @@ export function App(): React.ReactElement {
         );
         sceneRef.current?.syncCourseMarks([NOVICE_UPWIND_MARK], 0);
         sceneRef.current?.syncStopZone(null);
-        noviceVoiceRef.current?.speak(NOVICE_UPWIND_TACK_STAGES.first_board.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_UPWIND_TACK_STAGES.first_board.voiceHint, {
+          clipKey: 'upwind_tack',
+        });
       } else if (activity === 'smooth_gybe') {
         setCameraMode('haute');
         if (sim) {
@@ -3069,7 +3147,9 @@ export function App(): React.ReactElement {
         setNoviceSmoothGybeStage('approach_broad');
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
-        noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.approach_broad.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_SMOOTH_GYBE_STAGES.approach_broad.voiceHint, {
+          clipKey: 'smooth_gybe',
+        });
       } else if (activity === 'apparent_wind') {
         setCameraMode('char');
         setShowSailVectors(true);
@@ -3096,7 +3176,9 @@ export function App(): React.ReactElement {
         setNoviceApparentWindHoldSec(0);
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
-        noviceVoiceRef.current?.speak(NOVICE_APPARENT_WIND_STAGES.trim_green.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_APPARENT_WIND_STAGES.trim_green.voiceHint, {
+          clipKey: 'apparent_wind',
+        });
       } else if (activity === 'right_of_way') {
         setCameraMode('haute');
         if (sim) {
@@ -3129,7 +3211,9 @@ export function App(): React.ReactElement {
         );
         sceneRef.current?.syncCourseMarks([NOVICE_RIGHT_OF_WAY_GOAL], 0);
         sceneRef.current?.syncStopZone(null);
-        noviceVoiceRef.current?.speak(NOVICE_RIGHT_OF_WAY_STAGES.navigate_traffic.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_RIGHT_OF_WAY_STAGES.navigate_traffic.voiceHint, {
+          clipKey: 'right_of_way',
+        });
       } else if (activity === 'beach_hazards') {
         setCameraMode('haute');
         if (sim) {
@@ -3161,7 +3245,9 @@ export function App(): React.ReactElement {
         sceneRef.current?.syncCourseMarks([NOVICE_BEACH_HAZARDS_GOAL], 0);
         sceneRef.current?.syncStopZone(null);
         sceneRef.current?.syncHazardZones(NOVICE_BEACH_HAZARD_ZONES);
-        noviceVoiceRef.current?.speak(NOVICE_BEACH_HAZARDS_STAGES.slalom_clean.voiceHint);
+        noviceVoiceRef.current?.speak(NOVICE_BEACH_HAZARDS_STAGES.slalom_clean.voiceHint, {
+          clipKey: 'beach_hazards',
+        });
       }
     },
     [
@@ -3432,6 +3518,7 @@ export function App(): React.ReactElement {
         const spec = NOVICE_DEMO_STEPS[noviceDemoStepRef.current];
         if (spec) {
           noviceVoiceRef.current?.speak(spec.voiceText, {
+            clipKey: `demo_${noviceDemoStepRef.current}`,
             fallbackMs: spec.minDurationSec * 1000,
             onEnd: () => {
               noviceDemoVoiceDoneRef.current = true;
@@ -3533,14 +3620,25 @@ export function App(): React.ReactElement {
     sceneRef.current?.syncCourseMarks(marks, startIdx);
   }, [courseMode, uiMode]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts + global input safety release (blur / tab switch never leaves steer or sheet stuck)
   useEffect(() => {
+    const clearAllStuckControls = () => {
+      keysRef.current.clear();
+      directSteerRef.current = null;
+      dragSteerRef.current = null;
+      directSheetRef.current = null;
+      buttonSteerRef.current = 0;
+      keySteerRef.current = 0;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
         return;
       }
-      if (showWelcomeRef.current) return;
+      const inNovice = uiModeRef.current === 'novice';
+      const inNovicePractice = inNovice && novicePhaseRef.current === 'practice';
+      if (showWelcomeRef.current && !inNovicePractice) return;
 
       if (
         e.code === 'ArrowUp' ||
@@ -3552,26 +3650,51 @@ export function App(): React.ReactElement {
         e.preventDefault();
       }
 
+      // Keyboard steering or sheeting always supersedes any dangling touch/drag override
+      if (
+        e.code === 'KeyQ' ||
+        e.code === 'KeyA' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'KeyD' ||
+        e.code === 'ArrowRight'
+      ) {
+        directSteerRef.current = null;
+        dragSteerRef.current = null;
+      }
+      if (
+        e.code === 'KeyZ' ||
+        e.code === 'KeyW' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'KeyS' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'KeyX'
+      ) {
+        directSheetRef.current = null;
+      }
+
       keysRef.current.add(e.code);
 
       const sim = simRef.current;
       if (!sim) return;
 
-      const inNovice = uiModeRef.current === 'novice';
-
       if (e.code === 'KeyX') {
-        if (inNovice && novicePhaseRef.current !== 'practice') return;
+        if (inNovice && !inNovicePractice) return;
         sim.assistSheet = false;
         if (!inNovice) setAssistSheet(false);
         sim.input.sheetTrim = 0;
       } else if (e.code === 'KeyR') {
+        clearAllStuckControls();
         if (inNovice) {
-          if (novicePhaseRef.current === 'practice') {
-            startNovicePracticeRef.current(noviceActivityRef.current);
+          if (inNovicePractice) {
+            if (sim.capsized || sim.getTelemetry().surface === 'mer') {
+              sim.rightYacht();
+            } else {
+              startNovicePracticeRef.current(noviceActivityRef.current);
+            }
           }
           return;
         }
-        if (sim.capsized) {
+        if (sim.capsized || sim.getTelemetry().surface === 'mer') {
           sim.rightYacht();
         } else {
           sim.resetForCurrentWind(true);
@@ -3581,7 +3704,7 @@ export function App(): React.ReactElement {
         if (inNovice) return;
         sim.brakingToWind = !sim.brakingToWind;
       } else if (e.code === 'KeyV') {
-        if (inNovice && novicePhaseRef.current !== 'practice') return;
+        if (inNovice && !inNovicePractice) return;
         setCameraMode((prev) => {
           const idx = CAMERA_CYCLE.indexOf(prev);
           return CAMERA_CYCLE[(idx + 1) % CAMERA_CYCLE.length];
@@ -3593,19 +3716,26 @@ export function App(): React.ReactElement {
       keysRef.current.delete(e.code);
     };
 
+    const onVisibilityChange = () => {
+      if (document.hidden) clearAllStuckControls();
+    };
+
     const onWheel = (e: WheelEvent) => {
       const zoomed = sceneRef.current?.adjustCameraZoom(e.deltaY);
+      const inNovice = uiModeRef.current === 'novice';
+      const inNovicePractice = inNovice && novicePhaseRef.current === 'practice';
       if (
         !zoomed &&
         simRef.current &&
-        !showWelcomeRef.current &&
-        activePanelRef.current === 'play'
+        (!showWelcomeRef.current || inNovicePractice) &&
+        (activePanelRef.current === 'play' || inNovicePractice)
       ) {
-        if (uiModeRef.current === 'novice' && novicePhaseRef.current !== 'practice') return;
+        if (inNovice && !inNovicePractice) return;
+        directSheetRef.current = null;
         // Tactile scroll-wheel sheet control in driving views: scroll down = border, scroll up = choquer
         if (simRef.current.assistSheet) {
           simRef.current.assistSheet = false;
-          if (uiModeRef.current !== 'novice') setAssistSheet(false);
+          if (!inNovice) setAssistSheet(false);
         }
         simRef.current.brakingToWind = false;
         const delta = Math.sign(e.deltaY) * 0.045;
@@ -3619,11 +3749,45 @@ export function App(): React.ReactElement {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('blur', clearAllStuckControls);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('blur', clearAllStuckControls);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
+  }, []);
+
+  const handleRightYachtInPlace = useCallback(() => {
+    keysRef.current.clear();
+    directSteerRef.current = null;
+    dragSteerRef.current = null;
+    directSheetRef.current = null;
+    buttonSteerRef.current = 0;
+    keySteerRef.current = 0;
+    const sim = simRef.current;
+    if (sim) {
+      sim.rightYacht();
+    }
+    // If the student capsized or got a recoverable fault in an École atelier, let them continue cleanly right here
+    if (noviceGustStageRef.current === 'capsized') {
+      noviceGustStageRef.current = 'build_speed';
+      setNoviceGustStage('build_speed');
+    }
+    if (noviceTwoWheelsStageRef.current === 'capsized') {
+      noviceTwoWheelsStageRef.current = 'build_lift';
+      setNoviceTwoWheelsStage('build_lift');
+    }
+    if (noviceSmoothGybeRef.current.stage === 'capsized') {
+      noviceSmoothGybeRef.current.stage = 'approach_broad';
+      setNoviceSmoothGybeStage('approach_broad');
+    }
+    if (noviceBeachHazardsRef.current.stage === 'zone_fault') {
+      noviceBeachHazardsRef.current.stage = 'slalom_clean';
+      setNoviceBeachHazardsStage('slalom_clean');
+    }
   }, []);
 
   const handleStartChrono = useCallback(
@@ -4494,7 +4658,16 @@ export function App(): React.ReactElement {
             }
           }}
           onOpenSpotify={handleOpenSpotify}
-          onResetPractice={() => handleStartNovicePractice(noviceActivityRef.current)}
+          onResetPractice={() => {
+            keysRef.current.clear();
+            directSteerRef.current = null;
+            dragSteerRef.current = null;
+            directSheetRef.current = null;
+            buttonSteerRef.current = 0;
+            keySteerRef.current = 0;
+            handleStartNovicePractice(noviceActivityRef.current);
+          }}
+          onRightYacht={handleRightYachtInPlace}
           onTouchSteer={(val) => {
             if (val !== null) {
               dragSteerRef.current = null;
@@ -4582,6 +4755,9 @@ export function App(): React.ReactElement {
         loadingInstructors={loadingInstructors}
         cloudStages={cloudStages}
         loadingCloudStages={loadingCloudStages}
+        voiceClips={voiceClips}
+        onSaveVoiceClip={handleSaveVoiceClip}
+        onDeleteVoiceClip={handleDeleteVoiceClip}
         onGoogleSignIn={() => handleSignInGoogle(false)}
         onGoogleSignOut={handleSignOutGoogle}
         onAddInstructor={handleAddInstructor}
@@ -4806,6 +4982,7 @@ export function App(): React.ReactElement {
                 );
               }}
               onResetPosition={handleResetPosition}
+              onRightYacht={handleRightYachtInPlace}
               onToggleSound={handleToggleSound}
               onToggleWindField={() => setShowWindField((v) => !v)}
               onToggleSailVectors={() => setShowSailVectors((v) => !v)}
@@ -4888,7 +5065,7 @@ export function App(): React.ReactElement {
                   );
                 }}
                 onJumpToWindiestSpot={handleJumpToWindiestSpot}
-                onRightYacht={() => simRef.current?.rightYacht()}
+                onRightYacht={handleRightYachtInPlace}
               />
 
               {/* Global Tactical Beach & Wind-Gust Minimap (Top-Right) */}

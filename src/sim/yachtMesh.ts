@@ -75,6 +75,13 @@ export interface YachtRigHandles {
   contactShadow: THREE.Mesh;
   sailWindArrows: SleekVectorArrow3D[];
   sailArrowPins: THREE.Mesh[];
+  windTriangleGroup: THREE.Group;
+  trueWindVecArrow: SleekVectorArrow3D;
+  speedWindVecArrow: SleekVectorArrow3D;
+  apparentWindVecArrow: SleekVectorArrow3D;
+  trueWindLabel: THREE.Sprite;
+  speedWindLabel: THREE.Sprite;
+  apparentWindLabel: THREE.Sprite;
   sailMastHeightM: number;
   sailBoomLengthM: number;
   isSweptFootRig: boolean;
@@ -98,6 +105,62 @@ const SAIL_ARROW_TIERS = [
   { v: 0.51, lenScale: 1.08, phase: 2.1 },
   { v: 0.74, lenScale: 0.90, phase: 4.2 },
 ] as const;
+
+function createWindVectorLabelSprite(
+  text: string,
+  bgColor: string,
+  borderColor: string,
+  track: <T extends { dispose: () => void }>(item: T) => T,
+): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 72;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const r = 18;
+    const x = 10;
+    const y = 10;
+    const w = canvas.width - 20;
+    const h = canvas.height - 20;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fillStyle = bgColor;
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = borderColor;
+    ctx.stroke();
+
+    ctx.font = '800 28px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
+  }
+  const tex = track(new THREE.CanvasTexture(canvas));
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = track(
+    new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.12, 0.315, 1);
+  sprite.renderOrder = 22;
+  return sprite;
+}
 
 function buildSleekShaftGeometry(): THREE.BufferGeometry {
   // Ultra-sleek tapered crossed-fin blade matching the beach wind arrows (unit length 0..1 along +Y)
@@ -1525,6 +1588,31 @@ export function buildLandYachtMesh(
   palonnierGroup.position.set(0, 0.44 + bodyLiftY, -0.6);
   bodyGroup.add(palonnierGroup);
 
+  // Signature Seagull Ludic curved rotomolded front foot-guard / palonnier shield wings
+  // matching the royal-blue curved front guard in Jérôme's real beach photo!
+  if (isLudicAluRig) {
+    const guardCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.34, 0.33 + bodyLiftY, -0.58),
+      new THREE.Vector3(-0.22, 0.34 + bodyLiftY, -0.78),
+      new THREE.Vector3(0, 0.34 + bodyLiftY, -0.84),
+      new THREE.Vector3(0.22, 0.34 + bodyLiftY, -0.78),
+      new THREE.Vector3(0.34, 0.33 + bodyLiftY, -0.58),
+    ]);
+    const guardArchGeo = track(new THREE.TubeGeometry(guardCurve, 24, 0.036, 10, false));
+    guardArchGeo.scale(1, 1.38, 1);
+    const guardArch = new THREE.Mesh(guardArchGeo, hullMat);
+    guardArch.castShadow = !isGhost;
+    guardArch.receiveShadow = !isGhost;
+    bodyGroup.add(guardArch);
+
+    // Lower molded apron connecting the curved front guard cleanly to the stainless spine
+    const apronGeo = track(new THREE.BoxGeometry(0.18, 0.06, 0.14));
+    const apron = new THREE.Mesh(apronGeo, hullMat);
+    apron.position.set(0, 0.31 + bodyLiftY, -0.8);
+    apron.castShadow = !isGhost;
+    bodyGroup.add(apron);
+  }
+
   // Machined pivot housing + bronze/Delrin collar + top locking bolt on central square beam
   const palonnierPivotGeo = track(new THREE.CylinderGeometry(0.028, 0.034, 0.16, 14));
   const palonnierPivot = new THREE.Mesh(palonnierPivotGeo, alloyMat);
@@ -2151,6 +2239,65 @@ export function buildLandYachtMesh(
     sailArrowPins.push(pin);
   }
 
+  // High-visibility 3D Wind Triangle Vectors right near the yacht bow:
+  // Vent réel (Sky Blue) + Vent vitesse (Amber Gold) = Vent apparent (Crimson Rose)
+  const windTriangleGroup = new THREE.Group();
+  windTriangleGroup.visible = false;
+  root.add(windTriangleGroup);
+
+  const makeTriangleArrow = (hex: string): SleekVectorArrow3D => {
+    const mat = track(
+      new THREE.MeshBasicMaterial({
+        color: hex,
+        transparent: true,
+        opacity: 0.96,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    const group = new THREE.Group();
+    const shaft = new THREE.Mesh(sleekShaftGeom, mat);
+    const head = new THREE.Mesh(sleekHeadGeom, mat);
+    shaft.renderOrder = 16;
+    head.renderOrder = 16;
+    group.add(shaft, head);
+    windTriangleGroup.add(group);
+    return { group, shaft, head, mat };
+  };
+
+  const triOriginDotGeo = track(new THREE.SphereGeometry(0.085, 14, 10));
+  const triOriginDotMat = track(
+    new THREE.MeshBasicMaterial({ color: '#ffffff', depthWrite: false }),
+  );
+  const triOriginDot = new THREE.Mesh(triOriginDotGeo, triOriginDotMat);
+  triOriginDot.position.set(0, 0.56, -2.05);
+  triOriginDot.renderOrder = 17;
+  windTriangleGroup.add(triOriginDot);
+
+  const trueWindVecArrow = makeTriangleArrow('#38bdf8');
+  const speedWindVecArrow = makeTriangleArrow('#fbbf24');
+  const apparentWindVecArrow = makeTriangleArrow('#fb7185');
+
+  const trueWindLabel = createWindVectorLabelSprite(
+    'Vent réel',
+    'rgba(2, 132, 199, 0.92)',
+    '#bae6fd',
+    track,
+  );
+  const speedWindLabel = createWindVectorLabelSprite(
+    'Vent vitesse',
+    'rgba(217, 119, 6, 0.92)',
+    '#fde68a',
+    track,
+  );
+  const apparentWindLabel = createWindVectorLabelSprite(
+    'Vent apparent',
+    'rgba(225, 29, 72, 0.94)',
+    '#fecdd3',
+    track,
+  );
+  windTriangleGroup.add(trueWindLabel, speedWindLabel, apparentWindLabel);
+
   return {
     root,
     heelPivot,
@@ -2216,6 +2363,13 @@ export function buildLandYachtMesh(
     contactShadow,
     sailWindArrows,
     sailArrowPins,
+    windTriangleGroup,
+    trueWindVecArrow,
+    speedWindVecArrow,
+    apparentWindVecArrow,
+    trueWindLabel,
+    speedWindLabel,
+    apparentWindLabel,
     sailMastHeightM: mastHeightM,
     sailBoomLengthM: boomLengthM,
     isSweptFootRig,
@@ -2739,6 +2893,100 @@ export function updateYachtRigAnimation(
         arrowLen,
         0.78,
       );
+    }
+  }
+
+  // Live 3D Wind Triangle right ahead of the bow:
+  // True Wind (Blue) + Speed Wind (Amber, head-to-tail) = Apparent Wind (Rose)
+  const showTriangle = params.showVectors && params.trueWindKts > 0.5 && !params.hidePilotHead;
+  handles.windTriangleGroup.visible = showTriangle;
+  if (showTriangle) {
+    const ox = 0;
+    const oy = 0.56;
+    const oz = -2.05;
+    const speedKts = Math.max(0, (params.speedMs ?? 0) * 1.943844);
+    const scalePerKt = 0.088;
+
+    // Direction the true wind BLOWS in yacht-local XZ (bow is -Z, starboard is +X)
+    const twBlowX = -Math.sin(params.trueWindRelRad);
+    const twBlowZ = Math.cos(params.trueWindRelRad);
+    const twLen = THREE.MathUtils.clamp(params.trueWindKts * scalePerKt, 0.72, 2.2);
+    const twEndX = ox + twBlowX * twLen;
+    const twEndZ = oz + twBlowZ * twLen;
+
+    // 1. Vent réel arrow (origin -> twEnd)
+    updateSleekVectorArrow(
+      handles.trueWindVecArrow,
+      ox,
+      oy,
+      oz,
+      twBlowX,
+      0,
+      twBlowZ,
+      twLen,
+      1.35,
+    );
+    handles.trueWindLabel.position.set(
+      ox + twBlowX * (twLen * 0.55),
+      oy + 0.34,
+      oz + twBlowZ * (twLen * 0.55),
+    );
+
+    // 2. Vent vitesse arrow (head-to-tail from twEnd along +Z, blowing from bow to stern!)
+    const svLen = speedKts > 1.2 ? THREE.MathUtils.clamp(speedKts * scalePerKt, 0.45, 2.35) : 0;
+    const hasSpeedWind = svLen > 0.1;
+    handles.speedWindVecArrow.group.visible = hasSpeedWind;
+    handles.speedWindLabel.visible = hasSpeedWind;
+    const awEndX = twEndX;
+    const awEndZ = twEndZ + svLen;
+
+    if (hasSpeedWind) {
+      updateSleekVectorArrow(
+        handles.speedWindVecArrow,
+        twEndX,
+        oy + 0.02,
+        twEndZ,
+        0,
+        0,
+        1,
+        svLen,
+        1.35,
+      );
+      handles.speedWindLabel.position.set(
+        twEndX + (twBlowX >= 0 ? 0.36 : -0.36),
+        oy + 0.38,
+        twEndZ + svLen * 0.5,
+      );
+    }
+
+    // 3. Vent apparent resultant arrow (origin -> awEnd = Vent réel + Vent vitesse!)
+    const awDx = awEndX - ox;
+    const awDz = awEndZ - oz;
+    const awLen = Math.hypot(awDx, awDz);
+    if (awLen > 0.2) {
+      const nAwX = awDx / awLen;
+      const nAwZ = awDz / awLen;
+      updateSleekVectorArrow(
+        handles.apparentWindVecArrow,
+        ox,
+        oy + 0.05,
+        oz,
+        nAwX,
+        0,
+        nAwZ,
+        awLen,
+        1.52,
+      );
+      handles.apparentWindVecArrow.group.visible = true;
+      handles.apparentWindLabel.visible = true;
+      handles.apparentWindLabel.position.set(
+        ox + nAwX * (awLen * 0.62),
+        oy + 0.62,
+        oz + nAwZ * (awLen * 0.62),
+      );
+    } else {
+      handles.apparentWindVecArrow.group.visible = false;
+      handles.apparentWindLabel.visible = false;
     }
   }
 }

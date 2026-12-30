@@ -7,6 +7,7 @@ import {
   SCHOOL_SAIL_PRESETS,
   STEER_FEEL_SPECS,
   TERRAIN_PRESETS,
+  WATER_POOLS_BY_TERRAIN,
   WEATHER_SCENARIOS,
   YACHT_SPECS,
 } from './catalog';
@@ -16,6 +17,7 @@ import type {
   AutoReleaseState,
   CourseMark,
   GhostSample,
+  HazardAlertInfo,
   PedestrianState,
   PointOfSail,
   PolarPoint,
@@ -720,8 +722,27 @@ export class LandYachtSimulation {
     this.brakingToWind = false;
     this.heelRad = 0;
     this.heelVelRadS = 0;
-    this.speedMs = Math.max(0, Math.min(this.speedMs, 2.5));
-    this.input.sheetTrim = 0.35;
+    this.pitchRad = 0;
+    this.pitchVelRadS = 0;
+    this.yawRateRadS = 0;
+    this.steerRad = 0;
+    this.slipAngleDeg = 0;
+    this.speedMs = Math.max(0, Math.min(this.speedMs, 1.8));
+    this.input.steer = 0;
+    this.input.sheetTrim = 0.25;
+    if (this.terrainId !== 'karting') {
+      if (this.x < BEACH_BOUNDS.seaEdgeX + 6) {
+        this.x = BEACH_BOUNDS.seaEdgeX + 18;
+        if (Math.sin(this.headingRad) < 0) {
+          this.headingRad = 0;
+        }
+      } else if (this.x > BEACH_BOUNDS.duneEdgeX - 4) {
+        this.x = BEACH_BOUNDS.duneEdgeX - 18;
+        if (Math.sin(this.headingRad) > 0) {
+          this.headingRad = 0;
+        }
+      }
+    }
     if (this.autoRelease.released) {
       this.rearmAutoRelease();
     }
@@ -1207,6 +1228,12 @@ export class LandYachtSimulation {
     // Detect pilot foot-push departure from a stop (or head-to-wind dead zone) when steering off the wind.
     // Inside the dead zone (<= 24°), turning either direction bears away; otherwise steer must move away from wind.
     const steeringAwayFromWind = twRelDeg <= 24 || this.input.steer * twRight < -0.02;
+    const isEscapingSeaEdge =
+      surfaceInfo.surface === 'mer' &&
+      !this.capsized &&
+      !isStandingCountdown &&
+      this.speedMs < 2.1 &&
+      fwdX > 0.14;
     const wantsStartLaunch =
       !this.brakingToWind &&
       !this.capsized &&
@@ -1215,9 +1242,9 @@ export class LandYachtSimulation {
       this.speedMs < 2.25 &&
       Math.abs(this.input.steer) > 0.15 &&
       steeringAwayFromWind;
-    // Authentic land-yacht feedback: if the sail is pulled tight (> 46%) while stopped in the dead zone,
-    // the stalled sail acts as an air brake and refuses to launch cleanly until you ease the sheet!
-    const sailBlockedAtStop = twRelDeg <= 44 && effectiveSheet > 0.46;
+    // Authentic land-yacht feedback: if the sail is pulled tight (> 56%) while stopped in the dead zone,
+    // the stalled sail resists forward launch until you ease the sheet (turning remains possible).
+    const sailBlockedAtStop = twRelDeg <= 40 && effectiveSheet > 0.56;
     const isLaunchFootPush = wantsStartLaunch && !sailBlockedAtStop;
 
     // Brisk upwind stop assist ("arrêt face au vent") ONLY in Version Découverte;
@@ -1245,6 +1272,9 @@ export class LandYachtSimulation {
       if (isLaunchFootPush) {
         const pushTaper = clamp(1 - this.speedMs / 2.35, 0.28, 1.0);
         netForceN += 210 * pushTaper;
+      } else if (isEscapingSeaEdge) {
+        // Gentle foot-push back toward dry sand so rolling into the sea edge never traps a beginner
+        netForceN += 280;
       }
 
       if (this.speedMs > 0.04) {
@@ -1302,12 +1332,16 @@ export class LandYachtSimulation {
       const frontDemand = Math.abs(this.steerRad) * Math.max(0, this.speedMs - 6.0) * 0.105;
       const understeerMul = 1 / (1 + Math.max(0, frontDemand - grip * 0.52) * 0.78);
 
-      // True rolling-wheel kinematics (with foot-push swing only during an active open-sail launch from stop)
+      // True rolling-wheel kinematics + foot-push pivot at rest so the pilot can ALWAYS
+      // turn out of head-to-wind, soft sand, or the sea edge without ever locking up
+      const isFootPivotAtRest = Math.abs(this.input.steer) > 0.12 && this.speedMs < 1.35;
       const effectiveTurnSpeed = isLaunchFootPush
-        ? Math.max(this.speedMs, 1.35)
-        : this.speedMs < 0.25
-          ? 0
-          : this.speedMs;
+        ? Math.max(this.speedMs, 1.45)
+        : isFootPivotAtRest
+          ? Math.max(this.speedMs, 1.15)
+          : this.speedMs < 0.2
+            ? 0
+            : this.speedMs;
       const rawYawRate =
         (effectiveTurnSpeed / wheelbaseM) *
         Math.tan(this.steerRad) *
@@ -1703,6 +1737,119 @@ export class LandYachtSimulation {
     }
   }
 
+  private computeHazardAlert(): HazardAlertInfo {
+    if (this.terrainId === 'karting') {
+      return { kind: 'none', severity: 'none', distanceM: 999, label: '', advice: '' };
+    }
+
+    const surface = this.lastSurface.surface;
+    if (surface === 'mer') {
+      return {
+        kind: 'water',
+        severity: 'inside',
+        distanceM: 0,
+        label: "Dans l'eau · Bord de mer",
+        advice: 'Braque vers la plage (droite) ou clique Redresser',
+      };
+    }
+    if (surface === 'bache') {
+      return {
+        kind: 'bache',
+        severity: 'inside',
+        distanceM: 0,
+        label: "Passage dans une bâche d'eau",
+        advice: 'Garde ton cap souple et choque un peu si ça tire',
+      };
+    }
+    if (surface === 'sable_mou') {
+      return {
+        kind: 'soft_sand',
+        severity: 'inside',
+        distanceM: 0,
+        label: 'Zone de sable mou',
+        advice: 'Le sable mou freine fort · Reviens vers la plage ferme',
+      };
+    }
+
+    const fwdX = Math.sin(this.headingRad);
+    const fwdZ = -Math.cos(this.headingRad);
+    const lookaheadM = clamp(this.speedMs * 2.6, 18, 42);
+
+    // 1. Approaching the ocean shoreline (x <= seaEdgeX)
+    const distToSeaX = Math.max(0, this.x - BEACH_BOUNDS.seaEdgeX);
+    if ((fwdX < -0.14 && distToSeaX <= lookaheadM) || distToSeaX <= 12) {
+      const distAlongPath = fwdX < -0.14 ? Math.round(distToSeaX / Math.abs(fwdX)) : Math.round(distToSeaX);
+      if (distAlongPath <= 42 || distToSeaX <= 12) {
+        return {
+          kind: 'water',
+          severity: 'approaching',
+          distanceM: Math.max(1, Math.min(40, distAlongPath)),
+          label: `Bord de mer proche (${Math.max(1, Math.min(40, distAlongPath))} m)`,
+          advice: 'Anticipe : vire vers la plage pour éviter les vagues',
+        };
+      }
+    }
+
+    // 2. Approaching a shallow beach water pool ('bache') ahead along heading
+    const pools = WATER_POOLS_BY_TERRAIN[this.terrainId] ?? [];
+    if (pools.length > 0 && this.speedMs > 1.2) {
+      let nearestBacheM = 999;
+      for (const stepDist of [9, 17, 26]) {
+        if (stepDist > lookaheadM) break;
+        const sx = this.x + fwdX * stepDist;
+        const sz = this.z + fwdZ * stepDist;
+        for (let i = 0; i < pools.length; i++) {
+          const p = pools[i];
+          const nx = (sx - p.x) / (p.rx + 2.5);
+          const nz = (sz - p.z) / (p.rz + 2.5);
+          if (nx * nx + nz * nz <= 1) {
+            nearestBacheM = Math.min(nearestBacheM, stepDist);
+            break;
+          }
+        }
+        if (nearestBacheM < 999) break;
+      }
+      if (nearestBacheM < 999) {
+        return {
+          kind: 'bache',
+          severity: 'approaching',
+          distanceM: nearestBacheM,
+          label: `Bâche d'eau devant (${nearestBacheM} m)`,
+          advice: 'Contourne la flaque ou lève un peu le pied',
+        };
+      }
+    }
+
+    // 3. Approaching the soft sand band (x >= softSandStartX)
+    const distToSoftX = Math.max(0, BEACH_BOUNDS.softSandStartX - this.x);
+    if (fwdX > 0.16 && distToSoftX <= lookaheadM) {
+      const distAlongPath = Math.round(distToSoftX / fwdX);
+      if (distAlongPath <= 36) {
+        return {
+          kind: 'soft_sand',
+          severity: 'approaching',
+          distanceM: Math.max(1, distAlongPath),
+          label: `Zone de sable mou (${Math.max(1, distAlongPath)} m)`,
+          advice: 'Anticipe : vire vers la mer pour rester sur sable dur',
+        };
+      }
+    }
+
+    // 4. Approaching the dune boundary
+    const distToDuneX = Math.max(0, BEACH_BOUNDS.duneEdgeX - this.x);
+    if (distToDuneX <= 16) {
+      return {
+        kind: 'dune',
+        severity: 'approaching',
+        distanceM: Math.max(1, Math.round(distToDuneX)),
+        label: `Pied de dune proche (${Math.max(1, Math.round(distToDuneX))} m)`,
+        advice: 'Vire vers la gauche pour revenir sur la plage',
+      };
+    }
+
+    return { kind: 'none', severity: 'none', distanceM: 999, label: '', advice: '' };
+  }
+
   public getTelemetry(): SimTelemetry {
     const effectiveSheet = this.autoRelease.released ? 0 : this.input.sheetTrim;
     return {
@@ -1746,6 +1893,7 @@ export class LandYachtSimulation {
       sandType: this.sandType,
       sailSizeId: this.tuning.sailSizeId,
       waterDepthM: this.lastSurface.waterDepthM,
+      hazardAlert: this.computeHazardAlert(),
       driveForceN: this.lastDriveForceN,
       lateralForceN: this.lastLateralForceN,
       liftForceN: this.lastLiftForceN,

@@ -178,11 +178,34 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         )}
       </aside>
 
-      {/* Shoreline water warning */}
-      {telemetry.surface === 'mer' && !telemetry.capsized && (
-        <div className="fixed top-[106px] left-1/2 -translate-x-1/2 z-20 px-3.5 py-2 rounded-xl bg-sky-950/95 border border-sky-400/50 text-sky-100 text-xs font-semibold flex items-center gap-2 pointer-events-none">
-          <Waves className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
-          Bord de mer : vire à droite pour revenir sur le sable
+      {/* Proactive Terrain & Water Proximity Warning (soft sand, bâche, sea edge, dune) */}
+      {!telemetry.capsized && telemetry.hazardAlert.severity !== 'none' && (
+        <div
+          role="status"
+          className={`fixed top-[68px] left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2.5 shadow-lg pointer-events-auto ${
+            telemetry.hazardAlert.kind === 'water' || telemetry.hazardAlert.kind === 'bache'
+              ? 'bg-sky-950/95 border-sky-400/60 text-sky-100'
+              : 'bg-amber-950/95 border-amber-400/60 text-amber-100'
+          }`}
+        >
+          {telemetry.hazardAlert.kind === 'water' || telemetry.hazardAlert.kind === 'bache' ? (
+            <Waves className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+          )}
+          <div className="leading-tight">
+            <div className="font-bold">{telemetry.hazardAlert.label}</div>
+            <div className="text-[11px] opacity-90 font-normal">{telemetry.hazardAlert.advice}</div>
+          </div>
+          {telemetry.surface === 'mer' && (
+            <button
+              type="button"
+              onClick={onRightYacht}
+              className="ml-1 px-2.5 py-1 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-[11px] cursor-pointer whitespace-nowrap"
+            >
+              Redresser
+            </button>
+          )}
         </div>
       )}
 

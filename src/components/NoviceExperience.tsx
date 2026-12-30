@@ -23,6 +23,7 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
+  Waves,
   Wind,
   X,
 } from 'lucide-react';
@@ -139,6 +140,7 @@ interface NoviceExperienceProps {
   onOpenStageModal: (mode?: SchoolModalAccessMode) => void;
   onOpenSpotify: () => void;
   onResetPractice: () => void;
+  onRightYacht: () => void;
   onTouchSteer: (steer: number | null) => void;
   onSheetChange: (trim: number | null) => void;
   onSwitchUiMode: (mode: AppUiMode) => void;
@@ -204,6 +206,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   onOpenStageModal,
   onOpenSpotify,
   onResetPractice,
+  onRightYacht,
   onTouchSteer,
   onSheetChange,
   onSwitchUiMode,
@@ -442,6 +445,30 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
       setTouchSheetVal(null);
     }, 180);
   };
+
+  // Global safety net so interrupted touches / off-screen drags NEVER leave steering or sheeting stuck
+  useEffect(() => {
+    const onWinPointerEnd = (e: PointerEvent) => {
+      if (steerPointerIdRef.current === e.pointerId) {
+        releaseSteer(e.pointerId);
+      }
+      if (sheetPointerIdRef.current === e.pointerId) {
+        releaseSheet(e.pointerId);
+      }
+    };
+    const onWinBlur = () => {
+      if (steerPointerIdRef.current !== null) releaseSteer();
+      if (sheetPointerIdRef.current !== null) releaseSheet();
+    };
+    window.addEventListener('pointerup', onWinPointerEnd);
+    window.addEventListener('pointercancel', onWinPointerEnd);
+    window.addEventListener('blur', onWinBlur);
+    return () => {
+      window.removeEventListener('pointerup', onWinPointerEnd);
+      window.removeEventListener('pointercancel', onWinPointerEnd);
+      window.removeEventListener('blur', onWinBlur);
+    };
+  }, []);
 
   // =========================================================================
   // PHASE 1: FLAGSHIP ÉCOLE & PÉDAGOGIE LANDING (Clean Coastal Layout, Zero Overlap)
@@ -1806,15 +1833,38 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             <button
               type="button"
               onClick={onToggleSailVectors}
-              title="Afficher ou masquer les 3 flèches sur la voile"
-              className={`hidden md:flex min-h-[42px] px-3 rounded-xl border text-xs font-bold items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm ${
+              title="Afficher ou masquer les vecteurs Vent réel, Vitesse et Apparent autour du char"
+              className={`hidden sm:flex min-h-[42px] px-3 rounded-xl border text-xs font-bold items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm ${
                 showSailVectors
                   ? 'bg-sky-700 border-sky-700 text-white'
                   : 'bg-[#f8fafc]/95 border-slate-900/12 text-slate-700'
               }`}
             >
               <Wind className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              Flèches voile
+              Vecteurs vent
+            </button>
+          )}
+
+          {/* Always-accessible Upright button when heeled/capsized/in water or on desktop */}
+          {!isWindLab && (
+            <button
+              type="button"
+              onClick={() => {
+                setDismissedVictory(false);
+                onRightYacht();
+              }}
+              aria-label="Remettre le char droit ici"
+              title="Remettre le char droit ici (sans revenir au départ)"
+              className={`${
+                telemetry?.capsized || telemetry?.surface === 'mer'
+                  ? 'flex bg-amber-500 border-amber-600 text-slate-950'
+                  : 'hidden md:flex bg-[#f8fafc]/95 border-slate-900/12 text-slate-800 hover:bg-white'
+              } ${
+                isShortLandscape ? 'min-h-[38px] px-2.5' : 'min-h-[42px] px-3'
+              } rounded-xl border text-xs font-bold items-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Redresser</span>
             </button>
           )}
 
@@ -1824,11 +1874,18 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
               setDismissedVictory(false);
               onResetPractice();
             }}
-            aria-label="Recommencer au départ"
-            title="Recommencer au départ"
-            className={`${headerBtnSize} rounded-xl bg-[#f8fafc]/95 border border-slate-900/12 text-slate-800 flex items-center justify-center cursor-pointer shadow-sm`}
+            aria-label="Retour au départ"
+            title="Retour au départ de l’atelier"
+            className={`${
+              isShortLandscape
+                ? 'min-h-[38px] px-2.5'
+                : isNarrowPortrait
+                  ? 'min-h-[42px] min-w-[42px] px-2'
+                  : 'min-h-[42px] px-3'
+            } rounded-xl bg-[#f8fafc]/95 border border-slate-900/12 text-slate-800 hover:bg-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap`}
           >
-            <RotateCcw className="w-4 h-4" aria-hidden="true" />
+            <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Départ</span>
           </button>
 
           {isNarrowPortrait ? (
@@ -1936,10 +1993,23 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             >
               <span className="flex items-center gap-2">
                 <Wind className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
-                Flèches voile
+                Vecteurs vent 3D
               </span>
               <span className={showSailVectors ? 'text-sky-700 font-bold' : 'text-slate-400'}>
                 {showSailVectors ? 'On' : 'Off'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onRightYacht();
+                setMoreMenuOpen(false);
+              }}
+              className="w-full min-h-[44px] px-3 rounded-xl hover:bg-amber-50 text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer text-amber-900"
+            >
+              <span className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
+                Remettre le char droit
               </span>
             </button>
             <button
@@ -2532,35 +2602,126 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                         {faultInstruction}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDismissedVictory(false);
-                        onResetPractice();
-                      }}
-                      className="w-full min-h-[46px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                      Réessayer l’atelier
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDismissedVictory(false);
+                          onRightYacht();
+                        }}
+                        className="w-full min-h-[46px] rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <ShieldCheck className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                        Redresser ici
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDismissedVictory(false);
+                          onResetPractice();
+                        }}
+                        className="w-full min-h-[46px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                        Retour au départ
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Capsize Recovery Button */}
+              {/* Proactive Terrain & Water Proximity Warning Banner (soft sand, bâche, sea edge, dune) */}
+              {!isDrillFault &&
+                !isVictory &&
+                !telemetry?.capsized &&
+                telemetry &&
+                telemetry.hazardAlert.severity !== 'none' && (
+                  <div
+                    role="status"
+                    className="fixed inset-x-0 z-20 flex justify-center px-3 pointer-events-none"
+                    style={{
+                      top: isShortLandscape
+                        ? 'max(6.2rem, calc(env(safe-area-inset-top) + 5.7rem))'
+                        : 'max(8.75rem, calc(env(safe-area-inset-top) + 8.1rem))',
+                    }}
+                  >
+                    <div
+                      className={`pointer-events-auto max-w-md rounded-2xl border px-3.5 py-2 text-xs shadow-lg flex items-center gap-2.5 ${
+                        telemetry.hazardAlert.kind === 'water' ||
+                        telemetry.hazardAlert.kind === 'bache'
+                          ? 'bg-sky-950/95 border-sky-400/65 text-sky-50'
+                          : 'bg-amber-950/95 border-amber-400/65 text-amber-50'
+                      }`}
+                    >
+                      {telemetry.hazardAlert.kind === 'water' ||
+                      telemetry.hazardAlert.kind === 'bache' ? (
+                        <Waves className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <AlertTriangle
+                          className="w-4 h-4 text-amber-300 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="min-w-0 leading-tight">
+                        <div className="font-bold">{telemetry.hazardAlert.label}</div>
+                        <div className="text-[11px] opacity-90">{telemetry.hazardAlert.advice}</div>
+                      </div>
+                      {telemetry.surface === 'mer' && (
+                        <button
+                          type="button"
+                          onClick={onRightYacht}
+                          className="shrink-0 min-h-[34px] px-2.5 rounded-xl bg-sky-400 text-slate-950 font-bold text-[11px] cursor-pointer whitespace-nowrap"
+                        >
+                          Redresser
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+              {/* Capsize Recovery Bar (Upright in place OR Return to Start) */}
               {telemetry?.capsized && !isDrillFault && (
                 <div
-                  className="fixed inset-x-0 z-20 flex justify-center px-4 pointer-events-none"
+                  className="fixed inset-x-0 z-20 flex flex-wrap items-center justify-center gap-2 px-4 pointer-events-none"
                   style={{ top: isShortLandscape ? '5.75rem' : '9rem' }}
                 >
                   <button
                     type="button"
+                    onClick={onRightYacht}
+                    className="pointer-events-auto min-h-[46px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    Redresser ici
+                  </button>
+                  <button
+                    type="button"
                     onClick={onResetPractice}
-                    className="pointer-events-auto min-h-[46px] px-5 rounded-xl bg-amber-600 text-white font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer"
+                    className="pointer-events-auto min-h-[46px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer"
                   >
                     <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                    Redresser le char
+                    Retour au départ
                   </button>
+                </div>
+              )}
+
+              {/* Compact 3D Wind Triangle Legend (bottom-center when 3D vectors are active) */}
+              {showSailVectors && !isDrillFault && !isVictory && !isShortLandscape && (
+                <div
+                  className="fixed left-1/2 -translate-x-1/2 z-15 pointer-events-none hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-[#0b121e]/85 border border-white/15 text-[11px] font-semibold text-white shadow-md whitespace-nowrap"
+                  style={{ bottom: 'max(0.9rem, env(safe-area-inset-bottom))' }}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0" />
+                    Vent réel
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0" />
+                    Vent vitesse
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
+                    Vent apparent
+                  </span>
                 </div>
               )}
             </>

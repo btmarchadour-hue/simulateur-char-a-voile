@@ -1,5 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   ChevronLeft,
   ChevronRight,
@@ -19,6 +20,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  Waves,
   Wind,
   X,
   Zap,
@@ -62,6 +64,7 @@ interface MobileHudProps {
   onToggleAssistSheet: () => void;
   onCycleCamera: () => void;
   onResetPosition: () => void;
+  onRightYacht?: () => void;
   onToggleSound: () => void;
   onToggleWindField: () => void;
   onToggleSailVectors: () => void;
@@ -113,6 +116,7 @@ export const MobileHud: React.FC<MobileHudProps> = ({
   onToggleAssistSheet,
   onCycleCamera,
   onResetPosition,
+  onRightYacht,
   onToggleSound,
   onToggleWindField,
   onToggleSailVectors,
@@ -205,6 +209,30 @@ export const MobileHud: React.FC<MobileHudProps> = ({
       setTouchSheetVal(null);
     }, 180);
   };
+
+  // Global pointer/blur safety guard so touch steer/sheet sliders can NEVER get stuck
+  useEffect(() => {
+    const onWinPointerEnd = (e: PointerEvent) => {
+      if (steerPointerIdRef.current === e.pointerId) {
+        releaseSteer(e.pointerId);
+      }
+      if (sheetPointerIdRef.current === e.pointerId) {
+        releaseSheet(e.pointerId);
+      }
+    };
+    const onWinBlur = () => {
+      if (steerPointerIdRef.current !== null) releaseSteer();
+      if (sheetPointerIdRef.current !== null) releaseSheet();
+    };
+    window.addEventListener('pointerup', onWinPointerEnd);
+    window.addEventListener('pointercancel', onWinPointerEnd);
+    window.addEventListener('blur', onWinBlur);
+    return () => {
+      window.removeEventListener('pointerup', onWinPointerEnd);
+      window.removeEventListener('pointercancel', onWinPointerEnd);
+      window.removeEventListener('blur', onWinBlur);
+    };
+  }, []);
 
   const computeSheetFromClientY = (clientY: number, grabOffsetPx: number): number | null => {
     const el = sheetTrackRef.current;
@@ -472,19 +500,66 @@ export const MobileHud: React.FC<MobileHudProps> = ({
         );
       })()}
 
-      {/* Instant Capsize Recovery CTA */}
+      {/* Proactive Soft-Sand / Water-Edge / Dune Proximity Warning */}
+      {!telemetry.capsized && telemetry.hazardAlert.severity !== 'none' && (
+        <div
+          role="status"
+          className="fixed inset-x-0 z-20 flex justify-center px-3 pointer-events-none"
+          style={{
+            top: isShortLandscape
+              ? 'max(3.35rem, calc(env(safe-area-inset-top) + 2.95rem))'
+              : 'max(4.45rem, calc(env(safe-area-inset-top) + 3.9rem))',
+          }}
+        >
+          <div
+            className={`pointer-events-auto max-w-sm rounded-2xl border px-3 py-2 text-xs shadow-xl flex items-center gap-2 ${
+              telemetry.hazardAlert.kind === 'water' || telemetry.hazardAlert.kind === 'bache'
+                ? 'bg-sky-950/95 border-sky-400/60 text-sky-100'
+                : 'bg-amber-950/95 border-amber-400/60 text-amber-100'
+            }`}
+          >
+            {telemetry.hazardAlert.kind === 'water' || telemetry.hazardAlert.kind === 'bache' ? (
+              <Waves className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+            )}
+            <div className="min-w-0 leading-tight">
+              <div className="font-bold truncate">{telemetry.hazardAlert.label}</div>
+              <div className="text-[11px] opacity-90">{telemetry.hazardAlert.advice}</div>
+            </div>
+            {telemetry.surface === 'mer' && (
+              <button
+                type="button"
+                onClick={onRightYacht ?? onResetPosition}
+                className="shrink-0 min-h-[34px] px-2.5 rounded-xl bg-sky-400 text-slate-950 font-bold text-[11px] cursor-pointer whitespace-nowrap"
+              >
+                Redresser
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Instant Capsize Recovery CTA (Upright in place OR Return to Start) */}
       {telemetry.capsized && (
         <div
-          className="fixed inset-x-0 z-20 flex justify-center px-4 pointer-events-none"
+          className="fixed inset-x-0 z-20 flex flex-wrap items-center justify-center gap-2 px-4 pointer-events-none"
           style={{ top: isShortLandscape ? '3.75rem' : '5rem' }}
         >
           <button
             type="button"
-            onClick={onResetPosition}
-            className="pointer-events-auto min-h-[46px] px-5 rounded-2xl bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
+            onClick={onRightYacht ?? onResetPosition}
+            className="pointer-events-auto min-h-[46px] px-4 rounded-2xl bg-amber-400 text-slate-950 font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
           >
             <RotateCcw className="w-4 h-4" aria-hidden="true" />
-            Redresser le char
+            Redresser ici
+          </button>
+          <button
+            type="button"
+            onClick={onResetPosition}
+            className="pointer-events-auto min-h-[46px] px-4 rounded-2xl bg-[#0b121e]/92 border border-white/25 text-white font-display font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
+          >
+            Retour départ
           </button>
         </div>
       )}

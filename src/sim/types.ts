@@ -412,6 +412,16 @@ export type ScenarioPresetId =
   | 'moniteur_pieton'
   | 'rd_atelier';
 
+export type HazardKind = 'none' | 'water' | 'bache' | 'soft_sand' | 'dune';
+
+export interface HazardAlertInfo {
+  kind: HazardKind;
+  severity: 'none' | 'approaching' | 'inside';
+  distanceM: number;
+  label: string;
+  advice: string;
+}
+
 export interface SimTelemetry {
   x: number;
   z: number;
@@ -453,6 +463,7 @@ export interface SimTelemetry {
   sandType: SandType;
   sailSizeId: SailSizeId;
   waterDepthM: number;
+  hazardAlert: HazardAlertInfo;
   driveForceN: number;
   lateralForceN: number;
   liftForceN: number;

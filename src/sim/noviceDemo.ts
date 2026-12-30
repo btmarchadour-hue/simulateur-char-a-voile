@@ -801,6 +801,8 @@ export class NoviceVoiceOver {
   private preferredVoice: SpeechSynthesisVoice | null = null;
   private activeToken = 0;
   private fallbackTimer = 0;
+  private customClips: Record<string, string> = {};
+  private activeAudio: HTMLAudioElement | null = null;
 
   constructor() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -812,6 +814,10 @@ export class NoviceVoiceOver {
         window.speechSynthesis.onvoiceschanged = this.handleVoicesChanged;
       }
     }
+  }
+
+  public setCustomClips(clips: Record<string, string>): void {
+    this.customClips = { ...clips };
   }
 
   private handleVoicesChanged = (): void => {
@@ -918,6 +924,17 @@ export class NoviceVoiceOver {
   public stop(): void {
     this.activeToken++;
     window.clearTimeout(this.fallbackTimer);
+    if (this.activeAudio) {
+      try {
+        this.activeAudio.onended = null;
+        this.activeAudio.onerror = null;
+        this.activeAudio.pause();
+        this.activeAudio.src = '';
+      } catch {
+        // ignore
+      }
+      this.activeAudio = null;
+    }
     if (!this.isSupported()) return;
     try {
       window.speechSynthesis.cancel();
@@ -926,15 +943,72 @@ export class NoviceVoiceOver {
     }
   }
 
-  public speak(text: string, opts?: { onEnd?: () => void; fallbackMs?: number }): void {
+  public speak(
+    text: string,
+    opts?: { onEnd?: () => void; fallbackMs?: number; clipKey?: string },
+  ): void {
     this.stop();
     const token = this.activeToken;
     const estimatedMs = opts?.fallbackMs ?? Math.max(4500, Math.min(18000, text.length * 64));
 
-    if (this.muted || !this.isSupported()) {
+    if (this.muted) {
       if (opts?.onEnd) {
         this.fallbackTimer = window.setTimeout(() => {
           if (this.activeToken === token) opts.onEnd?.();
+        }, estimatedMs);
+      }
+      return;
+    }
+
+    const customUrl = opts?.clipKey ? this.customClips[opts.clipKey] : undefined;
+    if (customUrl && typeof Audio !== 'undefined') {
+      try {
+        const audio = new Audio(customUrl);
+        this.activeAudio = audio;
+        let finished = false;
+        const finishOnce = () => {
+          if (finished || this.activeToken !== token) return;
+          finished = true;
+          window.clearTimeout(this.fallbackTimer);
+          if (this.activeAudio === audio) this.activeAudio = null;
+          opts?.onEnd?.();
+        };
+        audio.onended = finishOnce;
+        audio.onerror = () => {
+          if (finished || this.activeToken !== token) return;
+          // Seamlessly fall back to Web Speech TTS if custom audio fails on a device
+          if (this.activeAudio === audio) this.activeAudio = null;
+          this.speakWithTts(text, token, estimatedMs, opts?.onEnd);
+        };
+        this.fallbackTimer = window.setTimeout(finishOnce, Math.max(estimatedMs, 26000));
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            if (finished || this.activeToken !== token) return;
+            if (this.activeAudio === audio) this.activeAudio = null;
+            this.speakWithTts(text, token, estimatedMs, opts?.onEnd);
+          });
+        }
+        return;
+      } catch {
+        // Fall through cleanly to TTS
+      }
+    }
+
+    this.speakWithTts(text, token, estimatedMs, opts?.onEnd);
+  }
+
+  private speakWithTts(
+    text: string,
+    token: number,
+    estimatedMs: number,
+    onEnd?: () => void,
+  ): void {
+    if (this.activeToken !== token) return;
+    if (!this.isSupported()) {
+      if (onEnd) {
+        this.fallbackTimer = window.setTimeout(() => {
+          if (this.activeToken === token) onEnd();
         }, estimatedMs);
       }
       return;
@@ -956,7 +1030,7 @@ export class NoviceVoiceOver {
         if (finished || this.activeToken !== token) return;
         finished = true;
         window.clearTimeout(this.fallbackTimer);
-        opts?.onEnd?.();
+        onEnd?.();
       };
 
       utter.onend = finishOnce;
@@ -966,9 +1040,9 @@ export class NoviceVoiceOver {
       this.fallbackTimer = window.setTimeout(finishOnce, estimatedMs + 3200);
       window.speechSynthesis.speak(utter);
     } catch {
-      if (opts?.onEnd) {
+      if (onEnd) {
         this.fallbackTimer = window.setTimeout(() => {
-          if (this.activeToken === token) opts.onEnd?.();
+          if (this.activeToken === token) onEnd();
         }, estimatedMs);
       }
     }

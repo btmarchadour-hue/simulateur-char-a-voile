@@ -241,7 +241,7 @@ export const SPOT_BY_ID: Record<SpotId, SpotSpec> = FRENCH_SPOTS.reduce(
 );
 
 export const HULL_COLOR_PALETTE: Array<{ hex: string; label: string }> = [
-  { hex: '#1162c7', label: 'Bleu Ludic' },
+  { hex: '#1d63dc', label: 'Bleu Ludic' },
   { hex: '#ea580c', label: 'Orange Racing' },
   { hex: '#dc2626', label: 'Rouge Club' },
   { hex: '#eab308', label: 'Jaune Soleil' },
@@ -251,6 +251,7 @@ export const HULL_COLOR_PALETTE: Array<{ hex: string; label: string }> = [
 ];
 
 export const SAIL_COLOR_THEMES: SailColorTheme[] = [
+  { id: 'ludic_white', label: 'Ludic Blanc / Noir', primaryHex: '#f6f8fa', accentHex: '#111827' },
   { id: 'white_lagoon', label: 'Blanc / Lagon Ludic', primaryHex: '#f8fafc', accentHex: '#0c8aa6' },
   { id: 'white_blue', label: 'Blanc / Bleu CVBM', primaryHex: '#f8fafc', accentHex: '#1152b8' },
   { id: 'white_red', label: 'Blanc / Rouge', primaryHex: '#f8fafc', accentHex: '#dc2626' },
@@ -343,9 +344,9 @@ export const YACHT_SPECS: Record<YachtClassId, YachtSpec> = {
     rollingResistance: 0.0195,
     maxHeelCapsizeDeg: 47,
     narrowTires: false,
-    hullColor: '#1162c7',
-    sailPrimaryColor: '#f8fafc',
-    sailAccentColor: '#1152b8',
+    hullColor: '#1d63dc',
+    sailPrimaryColor: '#f6f8fa',
+    sailAccentColor: '#111827',
   },
   cvbm_perf: {
     id: 'cvbm_perf',

@@ -16,6 +16,7 @@ import {
   LogIn,
   LogOut,
   Maximize2,
+  Mic,
   Minimize2,
   Play,
   Plus,
@@ -54,6 +55,8 @@ import {
   type ClubInstructorRecord,
 } from '../sim/stageFirestore';
 import type { StageStudentActivity } from '../sim/stageTypes';
+import type { VoiceClipKey, VoiceClipRecord } from '../sim/voiceClips';
+import { InstructorVoiceStudio } from './InstructorVoiceStudio';
 
 export type SchoolModalAccessMode = 'student' | 'admin';
 
@@ -113,6 +116,14 @@ interface SchoolStageModalProps {
   }) => Promise<void>;
   onJoinLiveStageAsStudent: (params: { code: string; name: string }) => void;
   onLeaveStage: () => void;
+  voiceClips: Record<string, VoiceClipRecord>;
+  onSaveVoiceClip: (params: {
+    clipKey: VoiceClipKey;
+    audioDataUrl: string;
+    durationSec: number;
+    recordedByName: string;
+  }) => Promise<void>;
+  onDeleteVoiceClip: (clipKey: VoiceClipKey) => Promise<void>;
   onLaunchModule: (moduleId: SchoolModuleId) => void;
   onClearError: () => void;
   onClose: () => void;
@@ -173,6 +184,9 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
   onJoinCloudStageAsStudent,
   onJoinLiveStageAsStudent,
   onLeaveStage,
+  voiceClips,
+  onSaveVoiceClip,
+  onDeleteVoiceClip,
   onLaunchModule,
   onClearError,
   onClose,
@@ -180,7 +194,9 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
   const [accessTab, setAccessTab] = useState<SchoolModalAccessMode>(
     initialJoinCode ? 'student' : defaultMode,
   );
-  const [adminSubTab, setAdminSubTab] = useState<'sessions' | 'builder' | 'instructors'>('sessions');
+  const [adminSubTab, setAdminSubTab] = useState<'sessions' | 'builder' | 'voices' | 'instructors'>(
+    'sessions',
+  );
   const [joinCode, setJoinCode] = useState(initialJoinCode ?? '');
   const [studentName, setStudentName] = useState(
     schoolProgress.studentName || firebaseUser?.displayName?.split(' ')[0] || '',
@@ -1303,8 +1319,8 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
           </div>
         </div>
 
-        {/* 3 Admin Sub-Tabs */}
-        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-200/80 rounded-xl">
+        {/* 4 Admin Sub-Tabs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-slate-200/80 rounded-xl">
           <button
             type="button"
             onClick={() => setAdminSubTab('sessions')}
@@ -1327,6 +1343,18 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
           >
             <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             Programmer
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminSubTab('voices')}
+            className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-1 ${
+              adminSubTab === 'voices'
+                ? 'bg-white text-slate-950 shadow-sm'
+                : 'text-slate-700 hover:text-slate-950'
+            }`}
+          >
+            <Mic className="w-3.5 h-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+            Voix ({Object.keys(voiceClips).length})
           </button>
           <button
             type="button"
@@ -1531,7 +1559,19 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
           </form>
         )}
 
-        {/* SUB-TAB C: AUTHORIZED INSTRUCTORS MANAGEMENT */}
+        {/* SUB-TAB C: INSTRUCTOR VOICE RECORDINGS STUDIO */}
+        {adminSubTab === 'voices' && (
+          <InstructorVoiceStudio
+            voiceClips={voiceClips}
+            instructorName={
+              instructorName.trim() || firebaseUser?.displayName?.split(' ')[0] || 'Jérôme'
+            }
+            onSaveVoiceClip={onSaveVoiceClip}
+            onDeleteVoiceClip={onDeleteVoiceClip}
+          />
+        )}
+
+        {/* SUB-TAB D: AUTHORIZED INSTRUCTORS MANAGEMENT */}
         {adminSubTab === 'instructors' && (
           <div className="space-y-4">
             <p className="text-xs text-slate-600 leading-relaxed">

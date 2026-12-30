@@ -358,6 +358,67 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidVoiceClipKey(clipKey) {
+      return clipKey is string &&
+        clipKey in [
+          'demo_0',
+          'demo_1',
+          'demo_2',
+          'demo_3',
+          'demo_4',
+          'demo_5',
+          'demo_6',
+          'clean_start',
+          'first_lap',
+          'gust_reflex',
+          'parking_garage',
+          'upwind_tack',
+          'smooth_gybe',
+          'apparent_wind',
+          'two_wheels',
+          'wind_lab',
+          'right_of_way',
+          'beach_hazards',
+          'final_course'
+        ];
+    }
+
+    function isValidVoiceClip(data) {
+      return data.keys().hasAll([
+          'clipKey',
+          'audioDataUrl',
+          'durationSec',
+          'recordedByName',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'clipKey',
+          'audioDataUrl',
+          'durationSec',
+          'recordedByName',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        isValidVoiceClipKey(data.clipKey) &&
+        data.audioDataUrl is string &&
+        data.audioDataUrl.size() >= 30 &&
+        data.audioDataUrl.size() <= 260000 &&
+        data.audioDataUrl.matches('^data:audio/(webm|mp4|mpeg|ogg|wav|x-m4a)(;[a-zA-Z0-9.=_-]+)?;base64,[A-Za-z0-9+/=]+$') &&
+        data.durationSec is number &&
+        data.durationSec >= 0.3 &&
+        data.durationSec <= 35 &&
+        data.recordedByName is string &&
+        data.recordedByName.size() >= 1 &&
+        data.recordedByName.size() <= 36 &&
+        data.updatedByUid is string &&
+        data.updatedByUid.size() >= 1 &&
+        data.updatedByUid.size() <= 128 &&
+        data.updatedByUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
     match /leaderboard_entries/{entryId} {
       allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
       allow list: if existing().isPublic == true;
@@ -534,6 +595,28 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
               get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid == request.auth.uid));
       }
+    }
+
+    match /voice_clips/{clipKey} {
+      allow get: if isValidVoiceClipKey(clipKey);
+      allow list: if request.query.limit <= 30;
+
+      allow create: if isInstructor() &&
+        isValidVoiceClipKey(clipKey) &&
+        isValidVoiceClip(incoming()) &&
+        incoming().clipKey == clipKey &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isInstructor() &&
+        isValidVoiceClipKey(clipKey) &&
+        isValidVoiceClip(incoming()) &&
+        incoming().clipKey == clipKey &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isInstructor() &&
+        isValidVoiceClipKey(clipKey);
     }
   }
 }

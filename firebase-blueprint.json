@@ -373,6 +373,74 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "VoiceClip": {
+      "title": "VoiceClip",
+      "description": "Compressed instructor-recorded voice-over clip for a specific demo step or school workshop, publicly readable by students and writable only by verified instructors.",
+      "type": "object",
+      "properties": {
+        "clipKey": {
+          "type": "string",
+          "description": "Allowlisted voice clip key matching the document ID",
+          "enum": [
+            "demo_0",
+            "demo_1",
+            "demo_2",
+            "demo_3",
+            "demo_4",
+            "demo_5",
+            "demo_6",
+            "clean_start",
+            "first_lap",
+            "gust_reflex",
+            "parking_garage",
+            "upwind_tack",
+            "smooth_gybe",
+            "apparent_wind",
+            "two_wheels",
+            "wind_lab",
+            "right_of_way",
+            "beach_hazards",
+            "final_course"
+          ]
+        },
+        "audioDataUrl": {
+          "type": "string",
+          "description": "Compressed audio base64 data URL (WebM/Opus, MP4/AAC, MP3, OGG, or WAV), strictly bounded under 260 KB",
+          "minLength": 30,
+          "maxLength": 260000
+        },
+        "durationSec": {
+          "type": "number",
+          "description": "Clip duration in seconds (0.3 to 35s)"
+        },
+        "recordedByName": {
+          "type": "string",
+          "description": "Instructor display name who recorded the voice clip",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the instructor who saved this clip",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the voice clip was uploaded"
+        }
+      },
+      "required": [
+        "clipKey",
+        "audioDataUrl",
+        "durationSec",
+        "recordedByName",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -399,6 +467,12 @@
         "$ref": "#/entities/SchoolStageSubmission"
       },
       "description": "Student preparation submissions for a stage, keyed by the student's Firebase Auth UID."
+    },
+    "/voice_clips/{clipKey}": {
+      "schema": {
+        "$ref": "#/entities/VoiceClip"
+      },
+      "description": "Instructor-recorded human voice-over clips for demo steps and school ateliers."
     }
   }
 }
