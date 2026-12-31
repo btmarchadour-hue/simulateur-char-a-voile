@@ -110,10 +110,37 @@ export class SimAudioEngine {
     }
   }
 
+  private modalPaused = false;
+
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.45, this.ctx.currentTime, 0.04);
+      const effectiveMuted = this.muted || this.modalPaused;
+      this.masterGain.gain.setTargetAtTime(effectiveMuted ? 0 : 0.45, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  public setPausedForModal(paused: boolean): void {
+    this.modalPaused = paused;
+    if (!this.ctx) return;
+    if (paused) {
+      if (this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+      }
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {
+          // ignore
+        });
+      }
+    } else {
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {
+          // ignore
+        });
+      }
+      if (this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.45, this.ctx.currentTime, 0.04);
+      }
     }
   }
 

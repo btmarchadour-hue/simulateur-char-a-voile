@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Compass,
@@ -24,6 +26,11 @@ interface SchoolWindLabPanelProps {
   showWindRose: boolean;
   showSailVectors: boolean;
   showWindField: boolean;
+  isCompleted?: boolean;
+  sessionCompleted?: boolean;
+  resetKey?: number;
+  onCompleteWindLab?: () => void;
+  onRequestFinishLab?: () => void;
   compact: boolean;
   dockOpen?: boolean;
   onToggleDock?: () => void;
@@ -44,18 +51,29 @@ function degToCardinal(deg: number): string {
   return COMPASS_POINTS[Math.round(norm / 45) % 8] ?? 'O';
 }
 
-const ALLURE_PRESETS = [
-  { id: 'bout_au_vent', label: 'Debout', offsetDeg: 0, color: '#e11d48' },
-  { id: 'pres', label: 'Près', offsetDeg: 52, color: '#0284c7' },
-  { id: 'travers', label: 'Travers', offsetDeg: 90, color: '#059669' },
-  { id: 'largue', label: 'Largue', offsetDeg: 132, color: '#d97706' },
-] as const;
+type LabTargetAllureId = 'travers' | 'pres' | 'largue' | 'bout_au_vent';
+
+const ALLURE_PRESETS: ReadonlyArray<{
+  id: LabTargetAllureId;
+  label: string;
+  hint: string;
+  offsetDeg: number;
+  color: string;
+}> = [
+  { id: 'travers', label: 'Travers', hint: '≈ 90° (allure école)', offsetDeg: 90, color: '#059669' },
+  { id: 'pres', label: 'Près', hint: '≈ 50° (remonte au vent)', offsetDeg: 52, color: '#0284c7' },
+  { id: 'largue', label: 'Largue', hint: '≈ 130° (vent 3/4 arrière)', offsetDeg: 132, color: '#d97706' },
+  { id: 'bout_au_vent', label: 'Arrêt', hint: '< 38° (nez face au vent)', offsetDeg: 0, color: '#e11d48' },
+];
+
+const ALLURE_DWELL_MS = 1000;
 
 /**
  * Interactive Monitor Briefing & Wind-Rose Lab:
- * - Mobile (`compact`): sleek top live Allure + Mini Wind-Rose strip (tap to expand full diagram & advice),
- *   keeping the 3D viewport AND thumb Direction/Écoute controls 100% usable, with an on-demand bottom Labo sheet.
- * - Desktop (`!compact`): top-left live Wind-Rose schematic card + collapsible bottom Briefing Dock.
+ * - Guided 4-allure objective (Travers, Près, Largue, Zone d'arrêt) with ~1s dwell validation
+ *   so students genuinely observe true vs apparent wind at each angle (by steering OR tapping presets).
+ * - Triggers the standard workshop completion modal once 4/4 allures are observed, while keeping
+ *   a quick "Clôturer" button available if the user chooses to keep exploring the Labo.
  */
 export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
   telemetry,
@@ -66,6 +84,11 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
   showWindRose,
   showSailVectors,
   showWindField,
+  isCompleted = false,
+  sessionCompleted = false,
+  resetKey = 0,
+  onCompleteWindLab,
+  onRequestFinishLab,
   compact,
   dockOpen,
   onToggleDock,
@@ -80,7 +103,15 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
 }) => {
   const [internalDockOpen, setInternalDockOpen] = useState(!compact);
   const [mobileDiagramExpanded, setMobileDiagramExpanded] = useState(false);
-  const [visitedAllures, setVisitedAllures] = useState<Record<string, boolean>>({});
+  const [validatedAllures, setValidatedAllures] = useState<Record<LabTargetAllureId, boolean>>({
+    travers: false,
+    pres: false,
+    largue: false,
+    bout_au_vent: false,
+  });
+  const [activeDwellPct, setActiveDwellPct] = useState<number>(0);
+  const dwellRef = useRef<{ id: LabTargetAllureId | null; ms: number }>({ id: null, ms: 0 });
+  const completionNotifiedRef = useRef(false);
 
   const isDockOpen = dockOpen !== undefined ? dockOpen : internalDockOpen;
   const handleToggleDock = () => {
@@ -91,18 +122,76 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
     }
   };
 
+  // Reset mission progress when the user explicitly restarts the Labo atelier
+  useEffect(() => {
+    setValidatedAllures({
+      travers: false,
+      pres: false,
+      largue: false,
+      bout_au_vent: false,
+    });
+    dwellRef.current = { id: null, ms: 0 };
+    setActiveDwellPct(0);
+    completionNotifiedRef.current = false;
+  }, [resetKey]);
+
   const headingDeg = telemetry ? telemetry.headingDeg : 0;
   const trueWindFrom = telemetry ? telemetry.trueWindFromDeg : windFromDeg;
   // Signed true wind angle relative to bow (-180..+180)
   const rawTwa = (((trueWindFrom - headingDeg) % 360) + 540) % 360 - 180;
   const absTwa = Math.abs(rawTwa);
   const pointOfSail = classifyPointOfSail(absTwa);
+  const currentTargetId: LabTargetAllureId | null =
+    pointOfSail.id === 'travers' ||
+    pointOfSail.id === 'pres' ||
+    pointOfSail.id === 'largue' ||
+    pointOfSail.id === 'bout_au_vent'
+      ? pointOfSail.id
+      : null;
+
+  const validatedCount = ALLURE_PRESETS.filter((p) => validatedAllures[p.id]).length;
+  const labTargetCount = ALLURE_PRESETS.length;
+  const missionDone = validatedCount >= labTargetCount;
+  const nextPendingPreset = ALLURE_PRESETS.find((p) => !validatedAllures[p.id]) ?? null;
+
+  // Validate each target allure after ~1s of real-time observation (works while sailing, slow-mo, or paused)
+  const currentTargetRef = useRef<LabTargetAllureId | null>(currentTargetId);
+  currentTargetRef.current = currentTargetId;
+  const validatedRef = useRef(validatedAllures);
+  validatedRef.current = validatedAllures;
 
   useEffect(() => {
-    setVisitedAllures((prev) =>
-      prev[pointOfSail.id] ? prev : { ...prev, [pointOfSail.id]: true },
-    );
-  }, [pointOfSail.id]);
+    const interval = window.setInterval(() => {
+      const target = currentTargetRef.current;
+      if (!target || validatedRef.current[target]) {
+        if (dwellRef.current.ms !== 0) {
+          dwellRef.current = { id: target, ms: 0 };
+          setActiveDwellPct(0);
+        }
+        return;
+      }
+      if (dwellRef.current.id !== target) {
+        dwellRef.current = { id: target, ms: 100 };
+      } else {
+        dwellRef.current.ms += 100;
+      }
+      const pct = Math.min(100, Math.round((dwellRef.current.ms / ALLURE_DWELL_MS) * 100));
+      setActiveDwellPct(pct);
+      if (dwellRef.current.ms >= ALLURE_DWELL_MS) {
+        dwellRef.current = { id: target, ms: 0 };
+        setActiveDwellPct(0);
+        setValidatedAllures((prev) => (prev[target] ? prev : { ...prev, [target]: true }));
+      }
+    }, 100);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    if (missionDone && !completionNotifiedRef.current) {
+      completionNotifiedRef.current = true;
+      onCompleteWindLab?.();
+    }
+  }, [missionDone, onCompleteWindLab]);
 
   const appRelDeg = telemetry ? telemetry.apparentWindRelDeg : rawTwa;
   const appKts = telemetry ? telemetry.apparentWindKts : windKts;
@@ -227,30 +316,52 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
     <div className="space-y-3">
       {/* Row 0: 1-Tap Allure Tester — lets students & instructors instantly experience any point of sail */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
-        <span className="text-[11px] font-bold text-slate-600 whitespace-nowrap">
-          Tester une allure :
-        </span>
+        <div className="flex items-center gap-2 text-[11px]">
+          <span className="font-bold text-slate-600 whitespace-nowrap">
+            Tester une allure :
+          </span>
+          <span
+            className={`font-mono-tabular font-bold whitespace-nowrap ${
+              missionDone || isCompleted ? 'text-emerald-700' : 'text-sky-700'
+            }`}
+          >
+            {missionDone
+              ? `Objectif atteint (${labTargetCount}/${labTargetCount}) ✓`
+              : `Objectif : ${validatedCount}/${labTargetCount} allures`}
+          </span>
+        </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {ALLURE_PRESETS.map((preset) => {
             const active = pointOfSail.id === preset.id;
-            const visited = Boolean(visitedAllures[preset.id]);
+            const done = validatedAllures[preset.id];
             return (
               <button
                 key={preset.id}
                 type="button"
                 onClick={() => applyAllurePreset(preset.offsetDeg)}
-                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap border ${
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap border inline-flex items-center gap-1 ${
                   active
                     ? 'bg-slate-900 border-slate-900 text-white shadow-sm'
-                    : visited
+                    : done
                       ? 'bg-emerald-50 border-emerald-300 text-emerald-900 hover:bg-emerald-100'
                       : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
                 }`}
               >
+                {done && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
                 {preset.label}
               </button>
             );
           })}
+          {(missionDone || sessionCompleted || isCompleted) && onRequestFinishLab && (
+            <button
+              type="button"
+              onClick={onRequestFinishLab}
+              className="min-h-[34px] px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              Clôturer
+            </button>
+          )}
         </div>
       </div>
 
@@ -324,6 +435,18 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
           >
             <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             Rose 3D
+          </button>
+          <button
+            type="button"
+            onClick={onToggleSailVectors}
+            className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              showSailVectors
+                ? 'bg-sky-700 border-sky-700 text-white'
+                : 'bg-white border-slate-300 text-slate-700'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            Vecteurs
           </button>
           <button
             type="button"
@@ -511,6 +634,55 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
             </div>
           </div>
 
+          {/* Compact Live Mission Progress Strip (always visible on mobile so the goal is clear) */}
+          <div className="px-2.5 py-1.5 border-t border-slate-200/90 bg-slate-50/90 flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-bold">
+                <span className={missionDone ? 'text-emerald-700' : 'text-sky-800'}>
+                  {missionDone
+                    ? 'Objectif Labo atteint (4/4) ✓'
+                    : `Objectif ${validatedCount}/${labTargetCount}`}
+                </span>
+                {!missionDone && nextPendingPreset && (
+                  <span className="text-slate-600 font-medium truncate">
+                    · Essaie : {nextPendingPreset.label}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 grid grid-cols-4 gap-1">
+                {ALLURE_PRESETS.map((preset) => {
+                  const done = validatedAllures[preset.id];
+                  const isTracking = !done && currentTargetId === preset.id && activeDwellPct > 0;
+                  return (
+                    <div
+                      key={preset.id}
+                      className="h-1.5 rounded-full bg-slate-200 overflow-hidden"
+                      title={preset.label}
+                    >
+                      <div
+                        className={`h-full rounded-full transition-[width] duration-100 ${
+                          done ? 'bg-emerald-600' : 'bg-sky-600'
+                        }`}
+                        style={{ width: done ? '100%' : isTracking ? `${activeDwellPct}%` : '0%' }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {(missionDone || sessionCompleted || isCompleted) && onRequestFinishLab && (
+              <button
+                type="button"
+                onClick={onRequestFinishLab}
+                className="shrink-0 min-h-[30px] px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                Clôturer
+              </button>
+            )}
+          </div>
+
           {/* Expandable Mobile Wind-Rose Schematic & Quick Allure Selector */}
           {mobileDiagramExpanded && (
             <div className="px-3 pb-3 pt-2 border-t border-slate-200 bg-white/95 space-y-2.5">
@@ -540,20 +712,21 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
               <div className="grid grid-cols-4 gap-1.5 pt-1">
                 {ALLURE_PRESETS.map((preset) => {
                   const active = pointOfSail.id === preset.id;
-                  const visited = Boolean(visitedAllures[preset.id]);
+                  const done = validatedAllures[preset.id];
                   return (
                     <button
                       key={preset.id}
                       type="button"
                       onClick={() => applyAllurePreset(preset.offsetDeg)}
-                      className={`min-h-[38px] rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`min-h-[38px] rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1 ${
                         active
                           ? 'bg-slate-900 border-slate-900 text-white'
-                          : visited
+                          : done
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                             : 'bg-slate-50 border-slate-300 text-slate-700'
                       }`}
                     >
+                      {done && <Check className="w-3 h-3 shrink-0" aria-hidden="true" />}
                       {preset.label}
                     </button>
                   );
@@ -619,7 +792,74 @@ export const SchoolWindLabPanel: React.FC<SchoolWindLabPanelProps> = ({
         </div>
 
         <div className="px-3 py-2.5 flex flex-col items-center">
-          {renderWindDiagramSvg('w-[168px] h-[168px]')}
+          {/* Guided 4-Allure Mission Checklist (always visible on Desktop even when bottom dock is hidden) */}
+          <div className="w-full pb-2.5 mb-2 border-b border-slate-200 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-slate-800">Objectif Labo</span>
+              <span
+                className={`font-mono-tabular font-bold ${
+                  missionDone ? 'text-emerald-700' : 'text-sky-700'
+                }`}
+              >
+                {missionDone ? '4/4 validé ✓' : `${validatedCount}/${labTargetCount} allures`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1">
+              {ALLURE_PRESETS.map((preset) => {
+                const active = pointOfSail.id === preset.id;
+                const done = validatedAllures[preset.id];
+                const isTracking = !done && currentTargetId === preset.id && activeDwellPct > 0;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applyAllurePreset(preset.offsetDeg)}
+                    title={`${preset.label} : ${preset.hint}`}
+                    className={`relative overflow-hidden min-h-[28px] px-1 rounded-lg border text-[10.5px] font-bold transition-colors cursor-pointer inline-flex items-center justify-center gap-0.5 ${
+                      done
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : active
+                          ? 'bg-slate-900 border-slate-900 text-white'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {isTracking && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-0 left-0 bg-sky-500/35 pointer-events-none transition-[width] duration-100"
+                        style={{ width: `${activeDwellPct}%` }}
+                      />
+                    )}
+                    <span className="relative z-10 inline-flex items-center gap-0.5">
+                      {done && <Check className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
+                      {preset.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {!missionDone && nextPendingPreset ? (
+              <p className="text-[10.5px] text-slate-600 leading-snug">
+                Observe <strong className="text-slate-900">{nextPendingPreset.label}</strong> (
+                {nextPendingPreset.hint}) en pilotant ou en cliquant.
+              </p>
+            ) : (
+              onRequestFinishLab && (
+                <button
+                  type="button"
+                  onClick={onRequestFinishLab}
+                  className="w-full min-h-[32px] px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Clôturer l’atelier
+                </button>
+              )
+            )}
+          </div>
+
+          {renderWindDiagramSvg('w-[144px] h-[144px]')}
 
           {/* Clean tabular readout — Zero pill boxes */}
           <div className="w-full grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2 border-t border-slate-200 text-xs">

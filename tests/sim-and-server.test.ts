@@ -19,6 +19,7 @@ import {
   type RacePlayerState,
 } from '../src/sim/multiplayerTypes.ts';
 import { LandYachtSimulation } from '../src/sim/physics.ts';
+import { buildReferenceGhostForCourse } from '../src/sim/ghostReference.ts';
 
 function makePlayer(overrides: Partial<RacePlayerState>): RacePlayerState {
   return {
@@ -154,6 +155,54 @@ describe('Courses, Spots & Firestore Schema Synchronicity', () => {
     assert.ok(COURSE_PRESETS.length >= 4, 'expected at least 4 course presets');
     assert.ok(FRENCH_SPOTS.length >= 7, 'expected 7 French beach spots');
   });
+
+  it('keeps /pilot_profiles/{uid} and school guest tracking guards synced between blueprint and firestore.rules', () => {
+    const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+    const blueprint = JSON.parse(fs.readFileSync(path.resolve('firebase-blueprint.json'), 'utf8')) as {
+      entities: {
+        PilotProfile?: { properties?: { sailSizeId?: { enum?: string[] } } };
+        SchoolStage?: { properties?: { allowGuestTracking?: { type?: string } } };
+      };
+    };
+
+    assert.ok(blueprint.entities.PilotProfile, 'firebase-blueprint.json missing PilotProfile entity');
+    assert.deepEqual(blueprint.entities.PilotProfile?.properties?.sailSizeId?.enum, ['2.5', '3.5', '4.5', '6.0']);
+    assert.equal(blueprint.entities.SchoolStage?.properties?.allowGuestTracking?.type, 'boolean');
+
+    assert.ok(rulesText.includes('match /pilot_profiles/{uid}'), 'firestore.rules missing /pilot_profiles/{uid}');
+    assert.ok(rulesText.includes('isValidPilotProfile'), 'firestore.rules missing isValidPilotProfile');
+    assert.ok(rulesText.includes('isValidGuestStudentId'), 'firestore.rules missing isValidGuestStudentId');
+    assert.ok(rulesText.includes('stageAllowsGuestTracking'), 'firestore.rules missing stageAllowsGuestTracking');
+  });
+
+  it('generates a smooth, monotonic instructor reference ghost across course marks', () => {
+    const banane = COURSE_PRESETS.find((c) => c.id === 'banane') ?? COURSE_PRESETS[0];
+    const result = buildReferenceGhostForCourse({
+      marks: banane.marks,
+      laps: 2,
+      spawn: { x: banane.marks[0].x, z: banane.marks[0].z, headingRad: 0 },
+      windFromDeg: 270,
+      targetSpeedMs: 10.5,
+    });
+
+    assert.ok(result.samples.length > 30, 'expected dense ghost trajectory samples');
+    assert.ok(result.totalTimeSec > 10, `expected realistic multi-lap duration, got ${result.totalTimeSec}s`);
+    for (let i = 0; i < result.samples.length; i++) {
+      const s = result.samples[i];
+      assert.ok(
+        Number.isFinite(s.t) &&
+          Number.isFinite(s.x) &&
+          Number.isFinite(s.z) &&
+          Number.isFinite(s.headingRad) &&
+          Number.isFinite(s.heelRad) &&
+          Number.isFinite(s.boomAngleRad),
+        `ghost sample ${i} has non-finite values`,
+      );
+      if (i > 0) {
+        assert.ok(s.t >= result.samples[i - 1].t, 'ghost sample timestamps must be monotonically non-decreasing');
+      }
+    }
+  });
 });
 
 describe('Server Security Utilities & Multiplayer Helpers', () => {
@@ -217,5 +266,14 @@ describe('Server Security Utilities & Multiplayer Helpers', () => {
       series.map((p) => p.id),
       ['a', 'b'],
     );
+  });
+
+  it('validates allowed request origins strictly and rejects foreign or spoofed hosts', async () => {
+    const { isAllowedRequestOrigin } = await import('../server/spotifyOAuth.ts');
+    assert.equal(isAllowedRequestOrigin('https://app.example.com', 'app.example.com', 'https'), true);
+    assert.equal(isAllowedRequestOrigin('http://localhost:3000', 'localhost:3000', 'http'), true);
+    assert.equal(isAllowedRequestOrigin('https://evil.example.com', 'app.example.com', 'https'), false);
+    assert.equal(isAllowedRequestOrigin('https://app.example.com.evil.com', 'app.example.com', 'https'), false);
+    assert.equal(isAllowedRequestOrigin(undefined, 'app.example.com', 'https'), false);
   });
 });

@@ -56,9 +56,9 @@ export const NOVICE_DEMO_STEPS: NoviceDemoStepSpec[] = [
     title: '1. Lire le vent sur la plage',
     shortLabel: 'Le vent',
     caption:
-      'Le char à voile fonctionne avec le vent. Les flèches sur la plage montrent sa direction et sa force, et les 3 flèches sur la voile indiquent si elle est bien réglée.',
+      'Le char à voile fonctionne avec le vent. Les flux bleus sur la plage et la girouette en haut montrent d’où il vient, et les 3 repères sur la voile indiquent si elle est bien réglée.',
     voiceText:
-      'Bienvenue au Char à Voile du Bout du Monde ! Le char à voile fonctionne uniquement avec le vent. Sur la plage, les flèches te montrent sa force et sa direction, et sur la voile, trois petites flèches changent de couleur pour t’aider à bien la régler : bleu ciel si elle faseye, vert quand c’est parfait, et orange si elle est trop bordée.',
+      'Bienvenue au Char à Voile du Bout du Monde ! Le char à voile fonctionne uniquement avec le vent. Sur la plage, les flux bleus et la girouette en haut te montrent d’où vient le vent, et sur la voile, trois petits repères changent de couleur pour t’aider à la régler : bleu ciel si elle faseye, vert quand c’est parfait, et orange si elle est trop bordée.',
     tip: 'Sur la voile : Bleu ciel = faseye (border) · Vert = optimal · Orange = trop bordée (choquer)',
     camera: 'dessus',
     minDurationSec: 8.5,

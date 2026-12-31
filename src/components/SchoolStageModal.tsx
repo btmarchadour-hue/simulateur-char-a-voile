@@ -17,9 +17,10 @@ import {
   LogOut,
   Maximize2,
   Mic,
-  Minimize2,
   Play,
   Plus,
+  Printer,
+  Projector,
   QrCode,
   Radio,
   ShieldCheck,
@@ -57,6 +58,8 @@ import {
 import type { StageStudentActivity } from '../sim/stageTypes';
 import type { VoiceClipKey, VoiceClipRecord } from '../sim/voiceClips';
 import { InstructorVoiceStudio } from './InstructorVoiceStudio';
+import { StageProjectorOverlay } from './StageProjectorOverlay';
+import { StagePrintableReport } from './StagePrintableReport';
 
 export type SchoolModalAccessMode = 'student' | 'admin';
 
@@ -85,14 +88,18 @@ interface SchoolStageModalProps {
     selectedModules: SchoolModuleId[];
     includeQuiz: boolean;
     instructorNote: string;
+    allowGuestTracking: boolean;
   }) => Promise<void>;
   onUpdateCloudStageProgram: (
     code: string,
     patch: {
+      groupName?: string;
+      scheduledDate?: string;
       selectedModules?: SchoolModuleId[];
       includeQuiz?: boolean;
       instructorNote?: string;
       isOpen?: boolean;
+      allowGuestTracking?: boolean;
     },
   ) => Promise<void>;
   onOpenCloudStageAsHost: (code: string) => void;
@@ -114,6 +121,10 @@ interface SchoolStageModalProps {
     stage: CloudStageSummary;
     name: string;
   }) => Promise<void>;
+  onJoinCloudStageAsGuest: (params: {
+    stage: CloudStageSummary;
+    name: string;
+  }) => void;
   onJoinLiveStageAsStudent: (params: { code: string; name: string }) => void;
   onLeaveStage: () => void;
   voiceClips: Record<string, VoiceClipRecord>;
@@ -182,6 +193,7 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
   onRemoveStudent,
   onCloseStage,
   onJoinCloudStageAsStudent,
+  onJoinCloudStageAsGuest,
   onJoinLiveStageAsStudent,
   onLeaveStage,
   voiceClips,
@@ -214,13 +226,23 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
   ]);
   const [includeQuiz, setIncludeQuiz] = useState<boolean>(true);
   const [instructorNote, setInstructorNote] = useState<string>('');
+  const [allowGuestTracking, setAllowGuestTracking] = useState<boolean>(true);
 
   // Edit program modal inside host dashboard
   const [editingProgram, setEditingProgram] = useState(false);
+  const [editGroupName, setEditGroupName] = useState('');
+  const [editScheduledDate, setEditScheduledDate] = useState('');
   const [editModules, setEditModules] = useState<SchoolModuleId[]>([]);
   const [editIncludeQuiz, setEditIncludeQuiz] = useState(true);
   const [editNote, setEditNote] = useState('');
+  const [editAllowGuestTracking, setEditAllowGuestTracking] = useState(true);
   const [savingProgram, setSavingProgram] = useState(false);
+
+  // 2-step inline safety confirmations for destructive instructor actions
+  const [confirmDeleteStageCode, setConfirmDeleteStageCode] = useState<string | null>(null);
+  const [confirmDeleteActiveHost, setConfirmDeleteActiveHost] = useState(false);
+  const [confirmRemoveStudentId, setConfirmRemoveStudentId] = useState<string | null>(null);
+  const [confirmRemoveInstrEmail, setConfirmRemoveInstrEmail] = useState<string | null>(null);
 
   // Instructors management form
   const [newInstrEmail, setNewInstrEmail] = useState('');
@@ -230,6 +252,7 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrFullscreen, setQrFullscreen] = useState(false);
+  const [showPrintableReport, setShowPrintableReport] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedAdminUrl, setCopiedAdminUrl] = useState(false);
   const [lookedUpStage, setLookedUpStage] = useState<CloudStageSummary | null>(null);
@@ -240,6 +263,10 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
     if (open) {
       setAccessTab(initialJoinCode ? 'student' : defaultMode);
       setEditingProgram(false);
+      setConfirmDeleteStageCode(null);
+      setConfirmDeleteActiveHost(false);
+      setConfirmRemoveStudentId(null);
+      setConfirmRemoveInstrEmail(null);
     }
   }, [open, defaultMode, initialJoinCode]);
 
@@ -372,10 +399,14 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
       const stage =
         lookedUpStage?.code === cleanCode ? lookedUpStage : await lookupCloudStage(cleanCode);
       if (stage) {
-        if (!firebaseUser) {
-          await onGoogleSignIn();
+        if (!firebaseUser && stage.allowGuestTracking) {
+          onJoinCloudStageAsGuest({ stage, name: safeName });
+        } else {
+          if (!firebaseUser) {
+            await onGoogleSignIn();
+          }
+          await onJoinCloudStageAsStudent({ stage, name: safeName });
         }
-        await onJoinCloudStageAsStudent({ stage, name: safeName });
       } else {
         onJoinLiveStageAsStudent({ code: cleanCode, name: safeName });
       }
@@ -398,6 +429,7 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
         selectedModules,
         includeQuiz,
         instructorNote: instructorNote.trim(),
+        allowGuestTracking,
       });
       setAdminSubTab('sessions');
     } finally {
@@ -410,14 +442,44 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
     setSavingProgram(true);
     try {
       await onUpdateCloudStageProgram(activeSession.code, {
+        groupName: editGroupName.trim() || activeSession.groupName,
+        scheduledDate: editScheduledDate.trim(),
         selectedModules: editModules,
         includeQuiz: editIncludeQuiz,
         instructorNote: editNote.trim(),
+        allowGuestTracking: editAllowGuestTracking,
       });
       setEditingProgram(false);
     } finally {
       setSavingProgram(false);
     }
+  };
+
+  const handleDuplicateStageToBuilder = (source: {
+    clubName: string;
+    groupName: string;
+    instructorName: string;
+    selectedModules: SchoolModuleId[];
+    includeQuiz: boolean;
+    instructorNote?: string;
+    allowGuestTracking?: boolean;
+  }) => {
+    setClubName(source.clubName || DEFAULT_SCHOOL_CLUB_NAME);
+    const baseName = source.groupName.replace(/\s*\(copie\)$/i, '').trim();
+    setGroupName(`${baseName} (copie)`.slice(0, 42));
+    setInstructorName(source.instructorName || 'Jérôme');
+    setScheduledDate('');
+    setSelectedModules(
+      source.selectedModules.length > 0
+        ? [...source.selectedModules]
+        : [...DEFAULT_STANDARD_STAGE_MODULES],
+    );
+    setIncludeQuiz(source.includeQuiz !== false);
+    setInstructorNote(source.instructorNote || '');
+    setAllowGuestTracking(source.allowGuestTracking !== false);
+    onBackToCloudStageList();
+    setAccessTab('admin');
+    setAdminSubTab('builder');
   };
 
   const handleAddInstructorSubmit = async (e: React.FormEvent) => {
@@ -620,22 +682,61 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    setEditGroupName(activeSession.groupName);
+                    setEditScheduledDate(activeSession.scheduledDate || '');
                     setEditModules(sessionModules.map((m) => m.id));
                     setEditIncludeQuiz(sessionIncludeQuiz);
                     setEditNote(activeSession.instructorNote || '');
+                    setEditAllowGuestTracking(Boolean(activeSession.allowGuestTracking));
                     setEditingProgram((v) => !v);
                   }}
-                  className="min-h-[36px] px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[38px] px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Edit3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  {editingProgram ? 'Fermer l’éditeur' : 'Modifier le programme'}
+                  {editingProgram ? 'Fermer l’éditeur' : 'Modifier'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleDuplicateStageToBuilder({
+                      clubName: activeSession.clubName,
+                      groupName: activeSession.groupName,
+                      instructorName: activeSession.instructorName,
+                      selectedModules: sessionModules.map((m) => m.id),
+                      includeQuiz: sessionIncludeQuiz,
+                      instructorNote: activeSession.instructorNote,
+                      allowGuestTracking: activeSession.allowGuestTracking,
+                    })
+                  }
+                  className="min-h-[38px] px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Dupliquer
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onUpdateCloudStageProgram(activeSession.code, {
+                      allowGuestTracking: !activeSession.allowGuestTracking,
+                    })
+                  }
+                  title="Autoriser les groupes scolaires à remonter leurs résultats avec leur seul prénom, sans compte Google"
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    activeSession.allowGuestTracking
+                      ? 'bg-sky-50 border-sky-300 text-sky-900 hover:bg-sky-100'
+                      : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {activeSession.allowGuestTracking
+                    ? 'Accès scolaires sans Google : Activé'
+                    : 'Accès scolaires : Google requis'}
                 </button>
                 <button
                   type="button"
                   onClick={() =>
                     void onUpdateCloudStageProgram(activeSession.code, { isOpen: !isOpen })
                   }
-                  className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
                     isOpen
                       ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
                       : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
@@ -652,7 +753,32 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
         {editingProgram && isCloud && (
           <div className="p-4 rounded-2xl bg-white border border-sky-300 space-y-4 shadow-sm">
             <div className="font-display text-sm font-bold text-slate-950">
-              Modifier les exercices de « {activeSession.groupName} »
+              Modifier la séance « {activeSession.groupName} »
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-700">Nom du groupe / classe</span>
+                <input
+                  type="text"
+                  maxLength={42}
+                  value={editGroupName}
+                  onChange={(e) => setEditGroupName(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 border border-slate-300 focus:border-sky-700 focus:outline-none text-sm font-semibold text-slate-950"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-700">
+                  Date / heure sur plage (optionnel)
+                </span>
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={editScheduledDate}
+                  onChange={(e) => setEditScheduledDate(e.target.value)}
+                  placeholder="Ex. Samedi 16 mai · 10h"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 border border-slate-300 focus:border-sky-700 focus:outline-none text-sm font-medium text-slate-950"
+                />
+              </label>
             </div>
             {renderModulePickerGrid(editModules, setEditModules, editIncludeQuiz, setEditIncludeQuiz)}
             <label className="block space-y-1">
@@ -668,6 +794,33 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
                 className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 border border-slate-300 focus:border-sky-700 focus:outline-none text-xs font-medium text-slate-950"
               />
             </label>
+            <button
+              type="button"
+              onClick={() => setEditAllowGuestTracking((v) => !v)}
+              className={`w-full text-left px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 cursor-pointer ${
+                editAllowGuestTracking
+                  ? 'bg-sky-50 border-sky-300 text-sky-950'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <span
+                  className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                    editAllowGuestTracking
+                      ? 'bg-sky-700 border-sky-700 text-white'
+                      : 'bg-white border-slate-300'
+                  }`}
+                >
+                  {editAllowGuestTracking && <Check className="w-3 h-3" aria-hidden="true" />}
+                </span>
+                <span className="text-xs font-bold">
+                  Suivi élèves sans compte Google (groupes scolaires / tablettes)
+                </span>
+              </span>
+              <span className="text-[11px] font-semibold">
+                {editAllowGuestTracking ? 'Activé' : 'Google requis'}
+              </span>
+            </button>
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
@@ -678,11 +831,11 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={savingProgram || editModules.length === 0}
+                disabled={savingProgram || editModules.length === 0 || !editGroupName.trim()}
                 onClick={() => void handleSaveEditedProgram()}
                 className="min-h-[38px] px-4 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
               >
-                {savingProgram ? 'Enregistrement…' : 'Enregistrer le programme'}
+                {savingProgram ? 'Enregistrement…' : 'Enregistrer les modifications'}
               </button>
             </div>
           </div>
@@ -745,21 +898,68 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
 
               <button
                 type="button"
+                onClick={() => setQrFullscreen(true)}
+                className="min-h-[40px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Projector className="w-4 h-4 shrink-0" aria-hidden="true" />
+                Mode Projecteur Club-House
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowPrintableReport(true)}
+                className="min-h-[40px] px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Printer className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
+                Bilan imprimable / PDF
+              </button>
+
+              <button
+                type="button"
                 onClick={() => downloadStageSessionCsv(activeSession)}
                 disabled={totalStudents === 0}
                 className="min-h-[40px] px-3.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-45 text-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
-                Export bilan CSV
+                Export CSV
               </button>
 
-              <button
-                type="button"
-                onClick={onCloseStage}
-                className="min-h-[40px] px-3 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
-              >
-                {isCloud ? 'Supprimer la séance' : 'Fermer la séance'}
-              </button>
+              {!confirmDeleteActiveHost ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteActiveHost(true)}
+                  className="min-h-[40px] px-3 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  {isCloud ? 'Supprimer la séance' : 'Fermer la séance'}
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 rounded-xl px-2.5 py-1 text-xs">
+                  <span className="font-bold text-rose-900">
+                    {isCloud ? 'Supprimer définitivement ?' : 'Fermer cette séance ?'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteActiveHost(false)}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Non
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDeleteActiveHost(false);
+                      if (isCloud) {
+                        void onDeleteCloudStage(activeSession.code);
+                      } else {
+                        onCloseStage();
+                      }
+                    }}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+                  >
+                    Oui
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -843,154 +1043,298 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold text-slate-500">
-                    <th className="py-2.5 px-3">Élève</th>
-                    <th className="py-2.5 px-3">Activité</th>
-                    <th className="py-2.5 px-3">Ateliers ({sessionModules.length})</th>
-                    {sessionIncludeQuiz && <th className="py-2.5 px-3 text-right">Quiz</th>}
-                    {hasFinalCourse && <th className="py-2.5 px-3 text-right">3 bouées</th>}
-                    <th className="py-2.5 px-3">Préparation</th>
-                    <th className="py-2.5 px-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {activeSession.students.map((st) => {
-                    const prep = computeSchoolPrepStatus(
-                      st.completedModules,
-                      st.bestQuizScore,
-                      sessionModules.map((m) => m.id),
-                      sessionIncludeQuiz,
-                    );
-                    return (
-                      <tr key={st.id} className="hover:bg-slate-50/60">
-                        <td className="py-2.5 px-3">
-                          <div className="font-display font-bold text-slate-950">{st.name}</div>
+            <>
+              {/* Mobile-First Daylight Student Cards (zero horizontal scrolling on the beach) */}
+              <div className="md:hidden space-y-2.5">
+                {activeSession.students.map((st) => {
+                  const prep = computeSchoolPrepStatus(
+                    st.completedModules,
+                    st.bestQuizScore,
+                    sessionModules.map((m) => m.id),
+                    sessionIncludeQuiz,
+                  );
+                  const confirmingThis = confirmRemoveStudentId === st.id;
+                  return (
+                    <div
+                      key={st.id}
+                      className="p-3.5 rounded-2xl bg-white border border-slate-200 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-display text-sm font-bold text-slate-950 truncate">
+                            {st.name}
+                          </div>
                           <div className="text-[11px] text-slate-500">
-                            {st.connected ? 'En ligne' : `Vu ${formatLastSeen(st.lastSeenMs)}`}
+                            {st.connected ? 'En ligne' : `Vu ${formatLastSeen(st.lastSeenMs)}`} ·{' '}
+                            {formatActivityLabel(st.currentActivity)}
                           </div>
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
-                          {formatActivityLabel(st.currentActivity)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="flex flex-wrap items-center gap-1 max-w-[260px]">
-                            {sessionModules.map((mod) => {
-                              const ok = st.completedModules[mod.id];
-                              return (
-                                <span
-                                  key={mod.id}
-                                  title={`${mod.number}. ${mod.title} : ${ok ? 'Validé' : 'À faire'}`}
-                                  className={`w-6 h-6 rounded-md font-mono-tabular text-[10px] font-bold flex items-center justify-center ${
-                                    ok
-                                      ? 'bg-emerald-600 text-white'
-                                      : 'bg-slate-100 text-slate-400'
-                                  }`}
-                                >
-                                  {mod.number}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        </td>
-                        {sessionIncludeQuiz && (
-                          <td className="py-2.5 px-3 text-right font-mono-tabular font-bold text-slate-900 whitespace-nowrap">
-                            {st.bestQuizScore !== null
-                              ? `${st.bestQuizScore}/${SCHOOL_QUIZ_QUESTIONS.length}`
-                              : '—'}
-                          </td>
-                        )}
-                        {hasFinalCourse && (
-                          <td className="py-2.5 px-3 text-right font-mono-tabular font-semibold text-slate-800 whitespace-nowrap">
-                            {formatSchoolDurationSec(st.bestFinalCourseSec)}
-                          </td>
-                        )}
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          <span className="font-bold" style={{ color: prep.sealHex }}>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-xs font-bold" style={{ color: prep.sealHex }}>
                             {prep.shortStatus}
-                          </span>
-                          <span className="text-slate-400 font-mono-tabular ml-1.5">
+                          </div>
+                          <div className="font-mono-tabular text-xs font-bold text-slate-800">
                             {prep.overallPercent}%
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        {sessionModules.map((mod) => {
+                          const ok = st.completedModules[mod.id];
+                          return (
+                            <span
+                              key={mod.id}
+                              title={`${mod.number}. ${mod.title} : ${ok ? 'Validé' : 'À faire'}`}
+                              className={`w-6 h-6 rounded-md font-mono-tabular text-[10px] font-bold flex items-center justify-center ${
+                                ok ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-400'
+                              }`}
+                            >
+                              {mod.number}
+                            </span>
+                          );
+                        })}
+                      </div>
+
+                      {(sessionIncludeQuiz || hasFinalCourse) && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 pt-1 border-t border-slate-100">
+                          {sessionIncludeQuiz && (
+                            <span>
+                              Quiz :{' '}
+                              <strong className="font-mono-tabular text-slate-950">
+                                {st.bestQuizScore !== null
+                                  ? `${st.bestQuizScore}/${SCHOOL_QUIZ_QUESTIONS.length}`
+                                  : '—'}
+                              </strong>
+                            </span>
+                          )}
+                          {hasFinalCourse && (
+                            <span>
+                              3 bouées :{' '}
+                              <strong className="font-mono-tabular text-slate-950">
+                                {formatSchoolDurationSec(st.bestFinalCourseSec)}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {confirmingThis ? (
+                        <div className="pt-2 border-t border-rose-100 flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-rose-800">
+                            Retirer {st.name} ?
                           </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              title={`Télécharger l’attestation PNG de ${st.name}`}
-                              onClick={() =>
-                                downloadClubDiplomaPng({
-                                  studentName: st.name,
-                                  clubName: activeSession.clubName,
-                                  groupName: activeSession.groupName,
-                                  instructorName: activeSession.instructorName,
-                                  completedModules: st.completedModules,
-                                  selectedModules: sessionModules.map((m) => m.id),
-                                  includeQuiz: sessionIncludeQuiz,
-                                  bestQuizScore: st.bestQuizScore,
-                                  bestFinalCourseSec: st.bestFinalCourseSec,
-                                })
-                              }
-                              className="min-h-[34px] px-2.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              onClick={() => setConfirmRemoveStudentId(null)}
+                              className="min-h-[36px] px-3 rounded-lg bg-slate-100 text-slate-700 font-semibold cursor-pointer"
                             >
-                              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              Attestation
+                              Annuler
                             </button>
                             <button
                               type="button"
-                              title={`Retirer ${st.name} de la liste`}
-                              onClick={() => onRemoveStudent(st.id)}
-                              className="min-h-[34px] w-8 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-700 inline-flex items-center justify-center cursor-pointer"
+                              onClick={() => {
+                                setConfirmRemoveStudentId(null);
+                                onRemoveStudent(st.id);
+                              }}
+                              className="min-h-[36px] px-3 rounded-lg bg-rose-600 text-white font-bold cursor-pointer"
                             >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              Retirer
                             </button>
                           </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadClubDiplomaPng({
+                                studentName: st.name,
+                                clubName: activeSession.clubName,
+                                groupName: activeSession.groupName,
+                                instructorName: activeSession.instructorName,
+                                completedModules: st.completedModules,
+                                selectedModules: sessionModules.map((m) => m.id),
+                                includeQuiz: sessionIncludeQuiz,
+                                bestQuizScore: st.bestQuizScore,
+                                bestFinalCourseSec: st.bestFinalCourseSec,
+                              })
+                            }
+                            className="flex-1 min-h-[40px] px-3 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            Attestation PNG
+                          </button>
+                          <button
+                            type="button"
+                            title={`Retirer ${st.name} de la liste`}
+                            onClick={() => setConfirmRemoveStudentId(st.id)}
+                            className="min-h-[40px] w-10 rounded-xl border border-slate-200 hover:bg-rose-50 text-slate-400 hover:text-rose-700 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop / Tablet Full Tracking Table */}
+              <div className="hidden md:block overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold text-slate-500">
+                      <th className="py-2.5 px-3">Élève</th>
+                      <th className="py-2.5 px-3">Activité</th>
+                      <th className="py-2.5 px-3">Ateliers ({sessionModules.length})</th>
+                      {sessionIncludeQuiz && <th className="py-2.5 px-3 text-right">Quiz</th>}
+                      {hasFinalCourse && <th className="py-2.5 px-3 text-right">3 bouées</th>}
+                      <th className="py-2.5 px-3">Préparation</th>
+                      <th className="py-2.5 px-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {activeSession.students.map((st) => {
+                      const prep = computeSchoolPrepStatus(
+                        st.completedModules,
+                        st.bestQuizScore,
+                        sessionModules.map((m) => m.id),
+                        sessionIncludeQuiz,
+                      );
+                      const confirmingThis = confirmRemoveStudentId === st.id;
+                      return (
+                        <tr key={st.id} className="hover:bg-slate-50/60">
+                          <td className="py-2.5 px-3">
+                            <div className="font-display font-bold text-slate-950">{st.name}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {st.connected ? 'En ligne' : `Vu ${formatLastSeen(st.lastSeenMs)}`}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                            {formatActivityLabel(st.currentActivity)}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex flex-wrap items-center gap-1 max-w-[260px]">
+                              {sessionModules.map((mod) => {
+                                const ok = st.completedModules[mod.id];
+                                return (
+                                  <span
+                                    key={mod.id}
+                                    title={`${mod.number}. ${mod.title} : ${ok ? 'Validé' : 'À faire'}`}
+                                    className={`w-6 h-6 rounded-md font-mono-tabular text-[10px] font-bold flex items-center justify-center ${
+                                      ok
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-slate-100 text-slate-400'
+                                    }`}
+                                  >
+                                    {mod.number}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          {sessionIncludeQuiz && (
+                            <td className="py-2.5 px-3 text-right font-mono-tabular font-bold text-slate-900 whitespace-nowrap">
+                              {st.bestQuizScore !== null
+                                ? `${st.bestQuizScore}/${SCHOOL_QUIZ_QUESTIONS.length}`
+                                : '—'}
+                            </td>
+                          )}
+                          {hasFinalCourse && (
+                            <td className="py-2.5 px-3 text-right font-mono-tabular font-semibold text-slate-800 whitespace-nowrap">
+                              {formatSchoolDurationSec(st.bestFinalCourseSec)}
+                            </td>
+                          )}
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span className="font-bold" style={{ color: prep.sealHex }}>
+                              {prep.shortStatus}
+                            </span>
+                            <span className="text-slate-400 font-mono-tabular ml-1.5">
+                              {prep.overallPercent}%
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            {confirmingThis ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveStudentId(null)}
+                                  className="min-h-[32px] px-2.5 rounded-lg bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                                >
+                                  Non
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmRemoveStudentId(null);
+                                    onRemoveStudent(st.id);
+                                  }}
+                                  className="min-h-[32px] px-2.5 rounded-lg bg-rose-600 text-white font-bold cursor-pointer"
+                                >
+                                  Retirer
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  title={`Télécharger l’attestation PNG de ${st.name}`}
+                                  onClick={() =>
+                                    downloadClubDiplomaPng({
+                                      studentName: st.name,
+                                      clubName: activeSession.clubName,
+                                      groupName: activeSession.groupName,
+                                      instructorName: activeSession.instructorName,
+                                      completedModules: st.completedModules,
+                                      selectedModules: sessionModules.map((m) => m.id),
+                                      includeQuiz: sessionIncludeQuiz,
+                                      bestQuizScore: st.bestQuizScore,
+                                      bestFinalCourseSec: st.bestFinalCourseSec,
+                                    })
+                                  }
+                                  className="min-h-[34px] px-2.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  Attestation
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`Retirer ${st.name} de la liste`}
+                                  onClick={() => setConfirmRemoveStudentId(st.id)}
+                                  className="min-h-[34px] w-8 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-700 inline-flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
 
-        {/* Fullscreen QR Overlay */}
-        {qrFullscreen && qrDataUrl && (
-          <div
-            className="fixed inset-0 z-[70] bg-slate-950/88 flex items-center justify-center p-6"
-            onClick={() => setQrFullscreen(false)}
-          >
-            <div
-              className="bg-white text-slate-950 rounded-3xl p-8 max-w-md w-full text-center space-y-4 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="text-xs font-semibold text-sky-700">{activeSession.clubName}</div>
-              <h4 className="font-display text-2xl font-bold">{activeSession.groupName}</h4>
-              <img
-                src={qrDataUrl}
-                alt={`QR Code séance ${activeSession.code}`}
-                className="w-64 h-64 mx-auto rounded-xl border border-slate-200 p-2"
-              />
-              <div className="font-mono-tabular text-4xl font-extrabold tracking-[0.2em] text-sky-800">
-                {activeSession.code}
-              </div>
-              <p className="text-xs text-slate-500">
-                Scanne le QR Code pour accéder au programme personnalisé ({sessionModules.length}{' '}
-                ateliers).
-              </p>
-              <button
-                type="button"
-                onClick={() => setQrFullscreen(false)}
-                className="min-h-[44px] px-5 rounded-xl bg-slate-900 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Minimize2 className="w-4 h-4" aria-hidden="true" />
-                Revenir au tableau moniteur
-              </button>
-            </div>
-          </div>
+        {/* Fullscreen Club-House Projector Overlay */}
+        {qrFullscreen && (
+          <StageProjectorOverlay
+            snapshot={activeSession}
+            shareUrl={shareUrl}
+            onClose={() => setQrFullscreen(false)}
+          />
+        )}
+
+        {/* Printable A4 / PDF Session Report */}
+        {showPrintableReport && (
+          <StagePrintableReport
+            snapshot={activeSession}
+            onClose={() => setShowPrintableReport(false)}
+          />
         )}
       </div>
     );
@@ -1060,6 +1404,32 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
               {myPrep.statusLabel}
             </span>
           </div>
+          {isCloud && (
+            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span
+                className={
+                  firebaseUser || activeSession.allowGuestTracking
+                    ? 'text-emerald-700 font-semibold'
+                    : 'text-slate-600'
+                }
+              >
+                {firebaseUser
+                  ? 'Résultats synchronisés automatiquement avec le moniteur (multi-appareils).'
+                  : activeSession.allowGuestTracking
+                    ? `Suivi automatique activé · Tes résultats remontent directement chez ${activeSession.instructorName} sans compte Google.`
+                    : 'Mode sans compte (tablette / classe) · Montre ton Carnet PNG au moniteur ou connecte Google pour synchroniser.'}
+              </span>
+              {!firebaseUser && (
+                <button
+                  type="button"
+                  onClick={() => void onGoogleSignIn()}
+                  className="text-sky-700 hover:underline font-bold cursor-pointer whitespace-nowrap"
+                >
+                  Synchroniser (Google)
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {directiveMod && (
@@ -1171,7 +1541,12 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
         disabled={submitting || lookingUpStage}
         className="w-full min-h-[48px] rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
       >
-        {lookedUpStage && !firebaseUser ? (
+        {lookedUpStage && !firebaseUser && lookedUpStage.allowGuestTracking ? (
+          <>
+            <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+            Rejoindre la séance (sans compte · suivi activé)
+          </>
+        ) : lookedUpStage && !firebaseUser ? (
           <>
             <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
             Continuer avec Google &amp; enregistrer ma préparation
@@ -1184,24 +1559,59 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
         )}
       </button>
 
-      {lookedUpStage && !firebaseUser && (
-        <div className="text-center space-y-2">
-          <p className="text-[11px] text-slate-500">
-            La connexion Google permet de sauvegarder tes résultats avant le jour J même quand le
-            moniteur est hors ligne.
-          </p>
+      {lookedUpStage && !firebaseUser && lookedUpStage.allowGuestTracking && (
+        <div className="space-y-2 pt-1">
           <button
             type="button"
-            onClick={() =>
-              onJoinLiveStageAsStudent({
-                code: lookedUpStage.code,
-                name: studentName.trim() || 'Élève',
-              })
-            }
-            className="text-xs font-semibold text-slate-600 hover:text-slate-950 underline underline-offset-2 cursor-pointer"
+            disabled={submitting}
+            onClick={async () => {
+              onClearError();
+              setSubmitting(true);
+              try {
+                await onGoogleSignIn();
+                await onJoinCloudStageAsStudent({
+                  stage: lookedUpStage,
+                  name: studentName.trim() || 'Élève',
+                });
+              } finally {
+                setSubmitting(false);
+              }
+            }}
+            className="w-full min-h-[42px] px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer"
           >
-            En salle avec le moniteur ? Rejoindre en direct sans compte
+            <LogIn className="w-3.5 h-3.5 text-sky-700 shrink-0" aria-hidden="true" />
+            Ou connecter Google (retrouver sa progression sur un autre appareil)
           </button>
+          <p className="text-[11px] text-center text-slate-500 leading-relaxed">
+            <strong>Accès scolaire activé</strong> : ton prénom suffit, ta progression apparaît
+            immédiatement dans le tableau de {lookedUpStage.instructorName}.
+          </p>
+        </div>
+      )}
+
+      {lookedUpStage && !firebaseUser && !lookedUpStage.allowGuestTracking && (
+        <div className="space-y-2.5 pt-1">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => {
+              onClearError();
+              onJoinCloudStageAsGuest({
+                stage: lookedUpStage,
+                name: studentName.trim() || 'Élève',
+              });
+            }}
+            className="w-full min-h-[46px] px-4 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Users className="w-4 h-4 text-sky-700 shrink-0" aria-hidden="true" />
+            Rejoindre ce programme sans compte (élève / tablette)
+          </button>
+          <p className="text-[11px] text-center text-slate-500 leading-relaxed">
+            <strong>Avec Google</strong> : ta progression remonte automatiquement dans le tableau de{' '}
+            {lookedUpStage.instructorName}. <strong>Sans compte</strong> : tu accèdes aussitôt au
+            programme complet et aux consignes en direct, puis tu présentes ton attestation PNG sur
+            la plage.
+          </p>
         </div>
       )}
     </form>
@@ -1381,52 +1791,101 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
               </div>
             ) : cloudStages.length > 0 ? (
               <div className="divide-y divide-slate-200 border border-slate-200 rounded-2xl bg-white overflow-hidden">
-                {cloudStages.map((st) => (
-                  <div
-                    key={st.code}
-                    className="px-4 py-3 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="font-display text-sm font-bold text-slate-950 truncate">
-                        {st.groupName}
+                {cloudStages.map((st) => {
+                  const confirmingDelete = confirmDeleteStageCode === st.code;
+                  return (
+                    <div
+                      key={st.code}
+                      className="px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-display text-sm font-bold text-slate-950 truncate">
+                          {st.groupName}
+                        </div>
+                        <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-mono-tabular font-bold text-sky-800">{st.code}</span>
+                          {st.scheduledDate && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{st.scheduledDate}</span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {st.selectedModules.length} ateliers{st.includeQuiz ? ' + Quiz' : ''}
+                          </span>
+                          {typeof st.studentCount === 'number' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-tabular font-semibold text-slate-700">
+                                {st.studentCount} élève{st.studentCount > 1 ? 's' : ''}
+                              </span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={
+                              st.isOpen
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-amber-700 font-semibold'
+                            }
+                          >
+                            {st.isOpen ? 'Ouverte' : 'Fermée'}
+                          </span>
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="font-mono-tabular font-bold text-sky-800">{st.code}</span>
-                        {st.scheduledDate && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{st.scheduledDate}</span>
-                          </>
-                        )}
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {st.selectedModules.length} ateliers{st.includeQuiz ? ' + Quiz' : ''}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className={st.isOpen ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
-                          {st.isOpen ? 'Ouverte' : 'Fermée'}
-                        </span>
-                      </div>
+                      {confirmingDelete ? (
+                        <div className="inline-flex items-center gap-1.5 shrink-0 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1 text-xs">
+                          <span className="font-bold text-rose-900">Supprimer ?</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteStageCode(null)}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+                          >
+                            Non
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteStageCode(null);
+                              void onDeleteCloudStage(st.code);
+                            }}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+                          >
+                            Oui
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenCloudStageAsHost(st.code)}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Ouvrir &amp; suivre
+                          </button>
+                          <button
+                            type="button"
+                            title={`Dupliquer « ${st.groupName} » pour un autre groupe`}
+                            onClick={() => handleDuplicateStageToBuilder(st)}
+                            className="min-h-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span className="hidden sm:inline">Dupliquer</span>
+                          </button>
+                          <button
+                            type="button"
+                            title={`Supprimer ${st.groupName}`}
+                            onClick={() => setConfirmDeleteStageCode(st.code)}
+                            className="min-h-[38px] w-9 rounded-xl hover:bg-rose-50 text-slate-400 hover:text-rose-700 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div className="inline-flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onOpenCloudStageAsHost(st.code)}
-                        className="min-h-[36px] px-3.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Ouvrir &amp; suivre
-                      </button>
-                      <button
-                        type="button"
-                        title={`Supprimer ${st.groupName}`}
-                        onClick={() => void onDeleteCloudStage(st.code)}
-                        className="min-h-[36px] w-9 rounded-xl hover:bg-rose-50 text-slate-400 hover:text-rose-700 inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="py-10 px-4 text-center rounded-2xl border border-dashed border-slate-300 bg-white space-y-3">
@@ -1523,6 +1982,40 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
             </label>
 
             {renderModulePickerGrid(selectedModules, setSelectedModules, includeQuiz, setIncludeQuiz)}
+
+            {/* School-group zero-friction tracking option */}
+            <button
+              type="button"
+              onClick={() => setAllowGuestTracking((v) => !v)}
+              className={`w-full text-left px-3.5 py-3 rounded-xl border flex items-center justify-between gap-3 cursor-pointer ${
+                allowGuestTracking
+                  ? 'bg-sky-50 border-sky-300 text-sky-950'
+                  : 'bg-white border-slate-200 text-slate-600'
+              }`}
+            >
+              <span className="flex items-start gap-2.5">
+                <span
+                  className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                    allowGuestTracking
+                      ? 'bg-sky-700 border-sky-700 text-white'
+                      : 'border-slate-300'
+                  }`}
+                >
+                  {allowGuestTracking && <Check className="w-3 h-3" aria-hidden="true" />}
+                </span>
+                <span>
+                  <span className="block text-xs font-bold">
+                    Suivi élèves sans compte Google (groupes scolaires &amp; tablettes)
+                  </span>
+                  <span className="block text-[11px] text-slate-600 mt-0.5">
+                    Les élèves saisissent uniquement leur prénom + le code et apparaissent aussitôt dans ton tableau.
+                  </span>
+                </span>
+              </span>
+              <span className="text-[11px] font-semibold shrink-0">
+                {allowGuestTracking ? 'Activé' : 'Google requis'}
+              </span>
+            </button>
 
             <div className="space-y-2.5 pt-2 border-t border-slate-200">
               <button
@@ -1639,30 +2132,55 @@ export const SchoolStageModal: React.FC<SchoolStageModalProps> = ({
               ) : (
                 instructorsList
                   .filter((inst) => !isBootstrappedAdminEmail(inst.email))
-                  .map((inst) => (
-                    <div
-                      key={inst.email}
-                      className="px-4 py-3 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-950 truncate">
-                          {inst.displayName}
-                        </div>
-                        <div className="text-[11px] font-mono-tabular text-slate-500 truncate">
-                          {inst.email}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void onRemoveInstructor(inst.email)}
-                        title={`Retirer l’accès de ${inst.email}`}
-                        className="min-h-[34px] px-2.5 rounded-lg hover:bg-rose-50 text-slate-500 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  .map((inst) => {
+                    const confirmingInstr = confirmRemoveInstrEmail === inst.email;
+                    return (
+                      <div
+                        key={inst.email}
+                        className="px-4 py-3 flex flex-wrap items-center justify-between gap-3"
                       >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        Retirer
-                      </button>
-                    </div>
-                  ))
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-950 truncate">
+                            {inst.displayName}
+                          </div>
+                          <div className="text-[11px] font-mono-tabular text-slate-500 truncate">
+                            {inst.email}
+                          </div>
+                        </div>
+                        {confirmingInstr ? (
+                          <div className="inline-flex items-center gap-1.5 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveInstrEmail(null)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmRemoveInstrEmail(null);
+                                void onRemoveInstructor(inst.email);
+                              }}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-rose-600 text-white font-bold cursor-pointer"
+                            >
+                              Confirmer
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveInstrEmail(inst.email)}
+                            title={`Retirer l’accès de ${inst.email}`}
+                            className="min-h-[34px] px-2.5 rounded-lg hover:bg-rose-50 text-slate-500 hover:text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Retirer
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
               )}
             </div>
           </div>

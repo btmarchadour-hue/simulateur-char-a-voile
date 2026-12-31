@@ -68,8 +68,42 @@ export interface CloudStageSummary {
   instructorNote: string;
   activeDirective: SchoolModuleId | null;
   isOpen: boolean;
+  allowGuestTracking: boolean;
+  studentCount?: number;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+const GUEST_ID_STORAGE_KEY = 'cvbm_school_guest_uid_v1';
+const GUEST_UID_RE = /^guest_[a-f0-9]{16,40}$/;
+
+/**
+ * Returns a persistent, cryptographically random device-scoped guest student ID
+ * (`guest_<24 hex chars>`) for school-group tablets without Google accounts.
+ */
+export function getOrCreateGuestStudentId(): string {
+  try {
+    const existing = localStorage.getItem(GUEST_ID_STORAGE_KEY);
+    if (existing && GUEST_UID_RE.test(existing)) return existing;
+  } catch {
+    // Ignore restricted storage
+  }
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const id = `guest_${hex}`;
+  try {
+    localStorage.setItem(GUEST_ID_STORAGE_KEY, id);
+  } catch {
+    // Ignore restricted storage
+  }
+  return id;
 }
 
 const VALID_DIRECTIVES = new Set<string>(STAGE_MODULE_IDS);
@@ -115,6 +149,7 @@ function parseStageSummary(code: string, data: Record<string, unknown>): CloudSt
     instructorNote: typeof data.instructorNote === 'string' ? data.instructorNote : '',
     activeDirective: parseDirective(data.activeDirective),
     isOpen: data.isOpen !== false,
+    allowGuestTracking: data.allowGuestTracking === true,
     createdAtMs: toMillis(data.createdAt),
     updatedAtMs: toMillis(data.updatedAt),
   };
@@ -145,6 +180,7 @@ function parseSubmissionRecord(id: string, data: Record<string, unknown>): Stage
     bestQuizScore: bestQuizRaw >= 0 && bestQuizRaw <= 6 ? bestQuizRaw : null,
     bestFinalCourseSec: bestCourseRaw >= 1 ? Math.round(bestCourseRaw * 10) / 10 : null,
     source: 'cloud',
+    isGuest: GUEST_UID_RE.test(id),
   };
 }
 
@@ -268,6 +304,29 @@ export async function listInstructorCloudStages(): Promise<CloudStageSummary[]> 
       items.push(parseStageSummary(docSnap.id, docSnap.data() as Record<string, unknown>));
     });
     items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    // Fetch student counts for the most recent 12 stages in parallel so Jérôme sees headcounts at a glance
+    await Promise.all(
+      items.slice(0, 12).map(async (stage) => {
+        try {
+          const subQuery = isRoot
+            ? query(
+                collection(db, 'school_stages', stage.code, 'submissions'),
+                where('stageCode', '==', stage.code),
+                limit(60),
+              )
+            : query(
+                collection(db, 'school_stages', stage.code, 'submissions'),
+                where('stageCode', '==', stage.code),
+                where('stageOwnerUid', '==', user.uid),
+                limit(60),
+              );
+          const subSnap = await getDocs(subQuery);
+          stage.studentCount = subSnap.size;
+        } catch {
+          // Leave studentCount undefined if count read is unavailable
+        }
+      }),
+    );
     return items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
@@ -285,6 +344,7 @@ export async function createInstructorCloudStage(params: {
   selectedModules: SchoolModuleId[];
   includeQuiz: boolean;
   instructorNote?: string;
+  allowGuestTracking?: boolean;
 }): Promise<CloudStageSummary> {
   const user = auth.currentUser;
   if (!user) {
@@ -305,6 +365,7 @@ export async function createInstructorCloudStage(params: {
   const selectedModules = sanitizeSelectedModules(params.selectedModules);
   const includeQuiz = Boolean(params.includeQuiz);
   const instructorNote = (params.instructorNote ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const allowGuestTracking = Boolean(params.allowGuestTracking);
 
   const path = `school_stages/${code}`;
   try {
@@ -320,6 +381,7 @@ export async function createInstructorCloudStage(params: {
       instructorNote,
       activeDirective: '',
       isOpen: true,
+      allowGuestTracking,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -336,6 +398,7 @@ export async function createInstructorCloudStage(params: {
       instructorNote,
       activeDirective: null,
       isOpen: true,
+      allowGuestTracking,
       createdAtMs: now,
       updatedAtMs: now,
     };
@@ -357,7 +420,7 @@ export async function lookupCloudStage(rawCode: string): Promise<CloudStageSumma
     const curEmail = auth.currentUser?.email ? normalizeEmailKey(auth.currentUser.email) : '';
     return summary.isOpen ||
       summary.ownerUid === auth.currentUser?.uid ||
-      curEmail === BOOTSTRAPPED_ADMIN_EMAIL
+      isBootstrappedAdminEmail(curEmail)
       ? summary
       : null;
   } catch {
@@ -378,6 +441,7 @@ export async function updateCloudStageFields(
     instructorNote?: string;
     activeDirective?: SchoolModuleId | null;
     isOpen?: boolean;
+    allowGuestTracking?: boolean;
   },
 ): Promise<void> {
   const code = sanitizeStageCode(rawCode);
@@ -405,6 +469,9 @@ export async function updateCloudStageFields(
   }
   if (patch.isOpen !== undefined) {
     payload.isOpen = patch.isOpen;
+  }
+  if (patch.allowGuestTracking !== undefined) {
+    payload.allowGuestTracking = Boolean(patch.allowGuestTracking);
   }
   try {
     await updateDoc(doc(db, 'school_stages', code), payload);
@@ -476,7 +543,7 @@ export function subscribeInstructorCloudStage(
   const code = sanitizeStageCode(rawCode);
   const ownerUid = auth.currentUser?.uid ?? '';
   const curEmail = auth.currentUser?.email ? normalizeEmailKey(auth.currentUser.email) : '';
-  const isRoot = curEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+  const isRoot = isBootstrappedAdminEmail(curEmail);
   let latestMeta: CloudStageSummary | null = null;
   let latestStudents: StageStudentRecord[] = [];
   let directiveSeq = 0;
@@ -496,6 +563,7 @@ export function subscribeInstructorCloudStage(
       includeQuiz: latestMeta.includeQuiz,
       instructorNote: latestMeta.instructorNote,
       isOpen: latestMeta.isOpen,
+      allowGuestTracking: latestMeta.allowGuestTracking,
       activeDirective: latestMeta.activeDirective,
       directiveSeq,
       createdAtMs: latestMeta.createdAtMs,
@@ -584,8 +652,50 @@ export function subscribeStudentCloudStage(
   );
 }
 
+export interface StudentCloudSubmissionSummary {
+  studentName: string;
+  completedModules: Record<SchoolModuleId, boolean>;
+  bestQuizScore: number | null;
+  bestFinalCourseSec: number | null;
+}
+
 /**
- * Creates or updates the student's permanent preparation record in Firestore for a given cloud stage.
+ * Fetches the student's existing Firestore submission for a stage (using Google UID if signed in,
+ * or the device-scoped guest ID when `allowGuest` is true).
+ */
+export async function fetchStudentCloudSubmission(
+  rawCode: string,
+  options?: { allowGuest?: boolean },
+): Promise<StudentCloudSubmissionSummary | null> {
+  const user = auth.currentUser;
+  const studentUid =
+    user && user.emailVerified
+      ? user.uid
+      : options?.allowGuest
+        ? getOrCreateGuestStudentId()
+        : null;
+  if (!studentUid) return null;
+  const code = sanitizeStageCode(rawCode);
+  if (code.length < 4) return null;
+  try {
+    const snap = await getDoc(doc(db, 'school_stages', code, 'submissions', studentUid));
+    if (!snap.exists()) return null;
+    const rec = parseSubmissionRecord(snap.id, snap.data() as Record<string, unknown>);
+    return {
+      studentName: rec.name,
+      completedModules: rec.completedModules,
+      bestQuizScore: rec.bestQuizScore,
+      bestFinalCourseSec: rec.bestFinalCourseSec,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Creates or updates the student's permanent preparation record in Firestore for a given cloud stage,
+ * returning the merged server state so multi-device progress stays synchronized both ways.
+ * Supports both verified Google users and school-group guests when `stage.allowGuestTracking` is enabled.
  */
 export async function upsertStudentCloudSubmission(params: {
   stage: CloudStageSummary;
@@ -594,14 +704,20 @@ export async function upsertStudentCloudSubmission(params: {
   completedModules: Record<SchoolModuleId, boolean>;
   bestQuizScore: number | null;
   bestFinalCourseSec: number | null;
-}): Promise<void> {
+}): Promise<StudentCloudSubmissionSummary> {
   const user = auth.currentUser;
-  if (!user) {
+  const studentUid =
+    user && user.emailVerified
+      ? user.uid
+      : params.stage.allowGuestTracking
+        ? getOrCreateGuestStudentId()
+        : null;
+  if (!studentUid) {
     throw new Error('Connexion Google requise pour enregistrer ta progression.');
   }
   const code = sanitizeStageCode(params.stage.code);
-  const ref = doc(db, 'school_stages', code, 'submissions', user.uid);
-  const path = `school_stages/${code}/submissions/${user.uid}`;
+  const ref = doc(db, 'school_stages', code, 'submissions', studentUid);
+  const path = `school_stages/${code}/submissions/${studentUid}`;
 
   const safeName = sanitizeStageLabel(params.studentName, 'Élève', 28);
   const safeActivity: StageStudentActivity = isValidStageActivity(params.currentActivity)
@@ -622,11 +738,14 @@ export async function upsertStudentCloudSubmission(params: {
     const existingSnap = await getDoc(ref);
     if (!existingSnap.exists()) {
       const modFields: Record<string, boolean> = {};
+      const mergedMods = createEmptyCompletedModules();
       for (const modId of ALL_SCHOOL_MODULE_IDS) {
-        modFields[`mod_${modId}`] = Boolean(params.completedModules[modId]);
+        const done = Boolean(params.completedModules[modId]);
+        modFields[`mod_${modId}`] = done;
+        mergedMods[modId] = done;
       }
       await setDoc(ref, {
-        uid: user.uid,
+        uid: studentUid,
         stageCode: code,
         stageOwnerUid: params.stage.ownerUid,
         studentName: safeName,
@@ -637,6 +756,12 @@ export async function upsertStudentCloudSubmission(params: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      return {
+        studentName: safeName,
+        completedModules: mergedMods,
+        bestQuizScore: incomingQuiz >= 0 ? incomingQuiz : null,
+        bestFinalCourseSec: incomingCourse >= 1 ? incomingCourse : null,
+      };
     } else {
       const prev = existingSnap.data() as Record<string, unknown>;
       const prevQuiz = typeof prev.bestQuizScore === 'number' ? Math.round(prev.bestQuizScore) : -1;
@@ -652,8 +777,11 @@ export async function upsertStudentCloudSubmission(params: {
           : Math.max(prevCourse, incomingCourse);
 
       const modFields: Record<string, boolean> = {};
+      const mergedMods = createEmptyCompletedModules();
       for (const modId of ALL_SCHOOL_MODULE_IDS) {
-        modFields[`mod_${modId}`] = Boolean(prev[`mod_${modId}`] || params.completedModules[modId]);
+        const done = Boolean(prev[`mod_${modId}`] || params.completedModules[modId]);
+        modFields[`mod_${modId}`] = done;
+        mergedMods[modId] = done;
       }
 
       await updateDoc(ref, {
@@ -664,6 +792,12 @@ export async function upsertStudentCloudSubmission(params: {
         bestFinalCourseSec: mergedCourse,
         updatedAt: serverTimestamp(),
       });
+      return {
+        studentName: safeName,
+        completedModules: mergedMods,
+        bestQuizScore: mergedQuiz >= 0 ? mergedQuiz : null,
+        bestFinalCourseSec: mergedCourse >= 1 ? mergedCourse : null,
+      };
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);

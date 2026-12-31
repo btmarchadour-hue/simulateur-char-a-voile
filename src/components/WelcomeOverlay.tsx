@@ -56,6 +56,8 @@ import type {
 } from '../sim/types';
 import { useViewportLayout } from '../sim/useViewportLayout';
 import { ClubLogo } from './ClubLogo';
+import { ClubBookingCard } from './ClubBookingCard';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type QuickCourseMode =
   | 'free'
@@ -634,6 +636,10 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
         </div>
         <ChevronRight className="w-4 h-4 text-emerald-300 shrink-0" aria-hidden="true" />
       </button>
+
+      {/* Real-world CVBM Lestrevet Club Showcase + Offline App Install */}
+      <ClubBookingCard windKts={weatherMap.lestrevet?.windKts ?? effectiveWindKts} compact />
+      <PWAInstallButton className="w-full" />
     </div>
   );
 

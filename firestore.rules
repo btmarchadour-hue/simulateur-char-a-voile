@@ -189,6 +189,7 @@ service cloud.firestore {
           'instructorNote',
           'activeDirective',
           'isOpen',
+          'allowGuestTracking',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -249,8 +250,23 @@ service cloud.firestore {
           'final_course'
         ] &&
         data.isOpen is bool &&
+        (!('allowGuestTracking' in data) || data.allowGuestTracking is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidGuestStudentId(id) {
+      return id is string &&
+        id.size() >= 22 &&
+        id.size() <= 48 &&
+        id.matches('^guest_[a-f0-9]{16,40}$');
+    }
+
+    function stageAllowsGuestTracking(stageCode) {
+      return exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
+        get(/databases/$(database)/documents/school_stages/$(stageCode)).data.isOpen == true &&
+        ('allowGuestTracking' in get(/databases/$(database)/documents/school_stages/$(stageCode)).data) &&
+        get(/databases/$(database)/documents/school_stages/$(stageCode)).data.allowGuestTracking == true;
     }
 
     function isValidStageSubmission(data) {
@@ -306,7 +322,6 @@ service cloud.firestore {
         data.uid.size() >= 1 &&
         data.uid.size() <= 128 &&
         data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.uid == request.auth.uid &&
         isValidStageCode(data.stageCode) &&
         data.stageOwnerUid is string &&
         data.stageOwnerUid.size() >= 1 &&
@@ -418,6 +433,62 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPilotProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'pilotName',
+          'yachtClassId',
+          'hullColor',
+          'sailPrimaryColor',
+          'sailAccentColor',
+          'sailThemeId',
+          'sailNumber',
+          'sailSizeId',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'pilotName',
+          'yachtClassId',
+          'hullColor',
+          'sailPrimaryColor',
+          'sailAccentColor',
+          'sailThemeId',
+          'sailNumber',
+          'sailSizeId',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == request.auth.uid &&
+        data.pilotName is string &&
+        data.pilotName.size() >= 1 &&
+        data.pilotName.size() <= 20 &&
+        data.yachtClassId is string &&
+        data.yachtClassId in ['cvbm_ecole', 'cvbm_perf', 'cvbm_proto', 'cvbm_f50'] &&
+        data.hullColor is string &&
+        data.hullColor.size() == 7 &&
+        data.hullColor.matches('^#[0-9a-fA-F]{6}$') &&
+        data.sailPrimaryColor is string &&
+        data.sailPrimaryColor.size() == 7 &&
+        data.sailPrimaryColor.matches('^#[0-9a-fA-F]{6}$') &&
+        data.sailAccentColor is string &&
+        data.sailAccentColor.size() == 7 &&
+        data.sailAccentColor.matches('^#[0-9a-fA-F]{6}$') &&
+        data.sailThemeId is string &&
+        data.sailThemeId.size() >= 1 &&
+        data.sailThemeId.size() <= 32 &&
+        data.sailThemeId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.sailNumber is string &&
+        data.sailNumber.size() >= 1 &&
+        data.sailNumber.size() <= 10 &&
+        data.sailSizeId is string &&
+        data.sailSizeId in ['2.5', '3.5', '4.5', '6.0'] &&
+        data.updatedAt is timestamp;
+    }
+
     match /leaderboard_entries/{entryId} {
       allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
       allow list: if existing().isPublic == true &&
@@ -516,6 +587,7 @@ service cloud.firestore {
           'instructorNote',
           'activeDirective',
           'isOpen',
+          'allowGuestTracking',
           'updatedAt'
         ]);
 
@@ -524,14 +596,17 @@ service cloud.firestore {
         (existing().ownerUid == request.auth.uid || isBootstrappedAdmin());
 
       match /submissions/{studentUid} {
-        allow get: if isVerifiedUser() &&
-          isValidStageCode(stageCode) &&
+        allow get: if isValidStageCode(stageCode) &&
           isValidId(studentUid) &&
-          (studentUid == request.auth.uid ||
-            isBootstrappedAdmin() ||
-            (isInstructor() &&
-              exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
-              get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid == request.auth.uid));
+          (
+            (isVerifiedUser() &&
+              (studentUid == request.auth.uid ||
+                isBootstrappedAdmin() ||
+                (isInstructor() &&
+                  exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
+                  get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid == request.auth.uid))) ||
+            (isValidGuestStudentId(studentUid) && stageAllowsGuestTracking(stageCode))
+          );
 
         allow list: if isInstructor() &&
           isValidStageCode(stageCode) &&
@@ -541,25 +616,25 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
           (get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid == request.auth.uid || isBootstrappedAdmin());
 
-        allow create: if isVerifiedUser() &&
-          isValidStageCode(stageCode) &&
+        allow create: if isValidStageCode(stageCode) &&
           isValidId(studentUid) &&
-          studentUid == request.auth.uid &&
           isValidStageSubmission(incoming()) &&
-          incoming().uid == request.auth.uid &&
+          incoming().uid == studentUid &&
           incoming().stageCode == stageCode &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
           get(/databases/$(database)/documents/school_stages/$(stageCode)).data.isOpen == true &&
-          incoming().stageOwnerUid == get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid;
+          incoming().stageOwnerUid == get(/databases/$(database)/documents/school_stages/$(stageCode)).data.ownerUid &&
+          (
+            (isVerifiedUser() && studentUid == request.auth.uid) ||
+            (isValidGuestStudentId(studentUid) && stageAllowsGuestTracking(stageCode))
+          );
 
-        allow update: if isVerifiedUser() &&
-          isValidStageCode(stageCode) &&
+        allow update: if isValidStageCode(stageCode) &&
           isValidId(studentUid) &&
-          studentUid == request.auth.uid &&
           isValidStageSubmission(incoming()) &&
-          existing().uid == request.auth.uid &&
+          existing().uid == studentUid &&
           incoming().uid == existing().uid &&
           incoming().stageCode == existing().stageCode &&
           incoming().stageOwnerUid == existing().stageOwnerUid &&
@@ -586,7 +661,11 @@ service cloud.firestore {
             'updatedAt'
           ]) &&
           exists(/databases/$(database)/documents/school_stages/$(stageCode)) &&
-          get(/databases/$(database)/documents/school_stages/$(stageCode)).data.isOpen == true;
+          get(/databases/$(database)/documents/school_stages/$(stageCode)).data.isOpen == true &&
+          (
+            (isVerifiedUser() && studentUid == request.auth.uid) ||
+            (isValidGuestStudentId(studentUid) && stageAllowsGuestTracking(stageCode))
+          );
 
         allow delete: if isVerifiedUser() &&
           isValidStageCode(stageCode) &&
@@ -619,6 +698,33 @@ service cloud.firestore {
 
       allow delete: if isInstructor() &&
         isValidVoiceClipKey(clipKey);
+    }
+
+    match /pilot_profiles/{uid} {
+      allow get: if isVerifiedUser() &&
+        isValidId(uid) &&
+        uid == request.auth.uid;
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        uid == request.auth.uid &&
+        isValidPilotProfile(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        uid == request.auth.uid &&
+        isValidPilotProfile(incoming()) &&
+        existing().uid == uid &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(uid) &&
+        uid == request.auth.uid;
     }
   }
 }

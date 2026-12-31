@@ -154,6 +154,7 @@ import {
   checkCurrentUserInstructorAccess,
   createInstructorCloudStage,
   deleteCloudStage,
+  fetchStudentCloudSubmission,
   listClubInstructors,
   listInstructorCloudStages,
   lookupCloudStage,
@@ -165,12 +166,16 @@ import {
   upsertStudentCloudSubmission,
   type CloudStageSummary,
   type ClubInstructorRecord,
+  type StudentCloudSubmissionSummary,
 } from './sim/stageFirestore';
 import {
   sanitizeStageCode,
   type StageSessionSnapshot,
   type StageStudentActivity,
 } from './sim/stageTypes';
+import { fetchCloudPilotProfile, saveCloudPilotProfile } from './sim/pilotProfileFirestore';
+import { buildReferenceGhostForCourse, type GhostMode } from './sim/ghostReference';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { ScreenWakeLockManager } from './sim/wakeLock';
 import {
   vibrateBuoy,
@@ -696,6 +701,13 @@ export function App(): React.ReactElement {
   });
   const noviceVoiceRef = useRef<NoviceVoiceOver | null>(null);
 
+  // Reference & Personal Ghost mode state
+  const [ghostMode, setGhostMode] = useState<GhostMode>('personal');
+  const ghostModeRef = useRef<GhostMode>('personal');
+  const [finalCourseGhostEnabled, setFinalCourseGhostEnabled] = useState<boolean>(true);
+  const finalCourseGhostEnabledRef = useRef<boolean>(true);
+  const cloudProfileHydratedUidRef = useRef<string | null>(null);
+
   // Multiplayer Race Mode state
   const [pilotName, setPilotName] = useState<string>(() => loadSavedPilotName());
   const pilotNameRef = useRef<string>(pilotName);
@@ -723,6 +735,22 @@ export function App(): React.ReactElement {
   const gyroRef = useRef<MobileGyroController | null>(null);
   const uiModeRef = useRef<AppUiMode>(uiMode);
   const mobileControlModeRef = useRef<MobileControlMode>(mobileControlMode);
+
+  useEffect(() => {
+    ghostModeRef.current = ghostMode;
+  }, [ghostMode]);
+
+  useEffect(() => {
+    finalCourseGhostEnabledRef.current = finalCourseGhostEnabled;
+    if (
+      uiModeRef.current === 'novice' &&
+      novicePhaseRef.current === 'practice' &&
+      noviceActivityRef.current === 'final_course' &&
+      simRef.current
+    ) {
+      simRef.current.race.ghostEnabled = finalCourseGhostEnabled;
+    }
+  }, [finalCourseGhostEnabled]);
 
   useEffect(() => {
     pilotNameRef.current = pilotName;
@@ -912,6 +940,15 @@ export function App(): React.ReactElement {
   useEffect(() => {
     modalOpenRef.current = leaderboardOpen || raceLobbyOpen || stageModalOpen;
   }, [leaderboardOpen, raceLobbyOpen, stageModalOpen]);
+
+  useEffect(() => {
+    if (stageModalOpen) {
+      noviceVoiceRef.current?.stop();
+      audioRef.current?.setPausedForModal(true);
+    } else {
+      audioRef.current?.setPausedForModal(false);
+    }
+  }, [stageModalOpen]);
 
   useEffect(() => {
     showWelcomeRef.current = showWelcome;
@@ -1863,6 +1900,8 @@ export function App(): React.ReactElement {
               const distM = Math.hypot(dx, dz);
               const elapsedSec = Math.max(0, (now - fc.startMs) / 1000);
               fc.elapsedSec = elapsedSec;
+              s.customGhostTimeSec = elapsedSec;
+              s.race.ghostEnabled = finalCourseGhostEnabledRef.current;
 
               const desiredHeading = Math.atan2(dx, -dz);
               let rel = desiredHeading - s.headingRad;
@@ -2596,9 +2635,9 @@ export function App(): React.ReactElement {
     };
   }, [clubUser, refreshCloudStages, refreshInstructorsList]);
 
-  // Auto-resume a persisted Cloud Student Stage across reloads once signed in with Google
+  // Auto-resume a persisted Cloud Student Stage across reloads (works with or without Google login)
   useEffect(() => {
-    if (!clubUser?.emailVerified || activeCloudStudentStage || activeCloudHostCode) return;
+    if (activeCloudStudentStage || activeCloudHostCode) return;
     try {
       const savedCode = window.localStorage.getItem('cvbm_cloud_stage_student_code_v1');
       if (!savedCode) return;
@@ -2612,7 +2651,7 @@ export function App(): React.ReactElement {
     } catch {
       // ignore storage errors
     }
-  }, [activeCloudHostCode, activeCloudStudentStage, clubUser?.emailVerified]);
+  }, [activeCloudHostCode, activeCloudStudentStage]);
 
   // Live Firestore subscription for instructor hosting a permanent Cloud Stage
   useEffect(() => {
@@ -2654,6 +2693,69 @@ export function App(): React.ReactElement {
     return unsub;
   }, [activeCloudStudentStage?.code]);
 
+  const mergeRemoteSubmissionLocally = useCallback((remote: StudentCloudSubmissionSummary) => {
+    setSchoolProgress((prev) => {
+      let changed = false;
+      const nextMods = { ...prev.completedModules };
+      for (const [k, v] of Object.entries(remote.completedModules) as Array<[SchoolModuleId, boolean]>) {
+        if (v && !nextMods[k]) {
+          nextMods[k] = true;
+          changed = true;
+        }
+      }
+      const nextQuiz =
+        remote.bestQuizScore !== null &&
+        (prev.bestQuizScore === null || remote.bestQuizScore > prev.bestQuizScore)
+          ? remote.bestQuizScore
+          : prev.bestQuizScore;
+      if (nextQuiz !== prev.bestQuizScore) changed = true;
+      const nextCourse =
+        remote.bestFinalCourseSec !== null &&
+        (prev.bestFinalCourseSec === null || remote.bestFinalCourseSec < prev.bestFinalCourseSec)
+          ? remote.bestFinalCourseSec
+          : prev.bestFinalCourseSec;
+      if (nextCourse !== prev.bestFinalCourseSec) changed = true;
+      const nextName =
+        !prev.studentName.trim() && remote.studentName && remote.studentName !== 'Élève'
+          ? remote.studentName
+          : prev.studentName;
+      if (nextName !== prev.studentName) changed = true;
+
+      if (!changed) return prev;
+      const next: SchoolProgressState = {
+        ...prev,
+        studentName: nextName,
+        completedModules: nextMods,
+        bestQuizScore: nextQuiz,
+        bestFinalCourseSec: nextCourse,
+      };
+      saveSchoolProgress(next);
+      return next;
+    });
+  }, []);
+
+  // Hydrate previously saved Cloud progress down to this device when a student signs in or rejoins a guest-enabled school stage
+  useEffect(() => {
+    const code = activeCloudStudentStage?.code;
+    const allowGuest = Boolean(activeCloudStudentStage?.allowGuestTracking);
+    if (!code || (!clubUser?.emailVerified && !allowGuest)) return;
+    let cancelled = false;
+    void fetchStudentCloudSubmission(code, { allowGuest }).then((remote) => {
+      if (!cancelled && remote) {
+        mergeRemoteSubmissionLocally(remote);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeCloudStudentStage?.allowGuestTracking,
+    activeCloudStudentStage?.code,
+    clubUser?.emailVerified,
+    clubUser?.uid,
+    mergeRemoteSubmissionLocally,
+  ]);
+
   // Sync student preparation progress to Live WebSocket AND/OR permanent Firestore Cloud Stage
   useEffect(() => {
     let currentActivity: StageStudentActivity = 'intro';
@@ -2673,24 +2775,32 @@ export function App(): React.ReactElement {
       });
     }
 
-    if (!activeCloudStudentStage || !clubUser?.emailVerified) return;
+    if (
+      !activeCloudStudentStage ||
+      (!clubUser?.emailVerified && !activeCloudStudentStage.allowGuestTracking)
+    ) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       void upsertStudentCloudSubmission({
         stage: activeCloudStudentStage,
         studentName:
-          schoolProgress.studentName.trim() || clubUser.displayName?.split(' ')[0] || 'Élève',
+          schoolProgress.studentName.trim() || clubUser?.displayName?.split(' ')[0] || 'Élève',
         currentActivity,
         completedModules: schoolProgress.completedModules,
         bestQuizScore: schoolProgress.bestQuizScore,
         bestFinalCourseSec: schoolProgress.bestFinalCourseSec,
-      }).catch(() => {
-        // Non-blocking background sync; retries on next state change
-      });
-    }, 650);
+      })
+        .then((merged) => mergeRemoteSubmissionLocally(merged))
+        .catch(() => {
+          // Non-blocking background sync; retries on next state change
+        });
+    }, 1200);
     return () => window.clearTimeout(timer);
   }, [
     activeCloudStudentStage,
     clubUser,
+    mergeRemoteSubmissionLocally,
     noviceActivity,
     novicePhase,
     schoolProgress.bestFinalCourseSec,
@@ -2733,6 +2843,7 @@ export function App(): React.ReactElement {
     const sim = simRef.current;
     if (sim) {
       sim.stopRace();
+      sim.customGhostTimeSec = null;
       sim.terrainId = 'beach_smooth';
       sim.sandType = 'lisse';
       sim.wind = {
@@ -2968,9 +3079,8 @@ export function App(): React.ReactElement {
         }
         sceneRef.current?.syncCourseMarks([], 0);
         sceneRef.current?.syncStopZone(null);
-        markSchoolModuleDone('wind_lab');
         noviceVoiceRef.current?.speak(
-          'Bienvenue au Labo du Vent. Modifie la force et la direction du vent pour observer comment le vent réel, le vent vitesse et le vent apparent changent devant le char.',
+          'Bienvenue au Labo des allures. Observe les quatre allures clés : Travers, Près, Largue et Zone d’arrêt, en pilotant ou avec les boutons, pour valider l’atelier.',
           { clipKey: 'wind_lab' },
         );
       } else if (activity === 'final_course') {
@@ -2992,6 +3102,16 @@ export function App(): React.ReactElement {
           );
           sim.input.sheetTrim = 0.44;
           sim.speedMs = 4.2;
+          const refGhost = buildReferenceGhostForCourse({
+            marks: NOVICE_FINAL_COURSE_MARKS,
+            laps: NOVICE_FINAL_COURSE_LAPS,
+            spawn: NOVICE_FINAL_COURSE_START_POSE,
+            windFromDeg: NOVICE_WIND_FROM_DEG,
+            targetSpeedMs: 9.2,
+          });
+          sim.setActiveGhost(refGhost.samples, refGhost.totalTimeSec);
+          sim.customGhostTimeSec = 0;
+          sim.race.ghostEnabled = finalCourseGhostEnabledRef.current;
         }
         const nowMs = performance.now();
         noviceFinalCourseRef.current = {
@@ -3027,6 +3147,8 @@ export function App(): React.ReactElement {
         );
       } else if (activity === 'clean_start') {
         if (sim) {
+          sim.customGhostTimeSec = null;
+          sim.setActiveGhost([], null);
           sim.resetPosition(6, 68, -Math.PI * 0.5, false); // Stopped head-to-wind (West)
           sim.speedMs = 0;
           sim.input.sheetTrim = 0.08;
@@ -3302,6 +3424,7 @@ export function App(): React.ReactElement {
       selectedModules: SchoolModuleId[];
       includeQuiz: boolean;
       instructorNote: string;
+      allowGuestTracking: boolean;
     }) => {
       setCloudStageError(null);
       try {
@@ -3325,10 +3448,13 @@ export function App(): React.ReactElement {
     async (
       code: string,
       patch: {
+        groupName?: string;
+        scheduledDate?: string;
         selectedModules?: SchoolModuleId[];
         includeQuiz?: boolean;
         instructorNote?: string;
         isOpen?: boolean;
+        allowGuestTracking?: boolean;
       },
     ) => {
       setCloudStageError(null);
@@ -3386,7 +3512,7 @@ export function App(): React.ReactElement {
         if (novicePhaseRef.current === 'demo') currentActivity = 'demo';
         else if (novicePhaseRef.current === 'practice') currentActivity = noviceActivityRef.current;
 
-        await upsertStudentCloudSubmission({
+        const merged = await upsertStudentCloudSubmission({
           stage: params.stage,
           studentName: cleanedName,
           currentActivity,
@@ -3394,6 +3520,7 @@ export function App(): React.ReactElement {
           bestQuizScore: schoolProgress.bestQuizScore,
           bestFinalCourseSec: schoolProgress.bestFinalCourseSec,
         });
+        mergeRemoteSubmissionLocally(merged);
         stageClientRef.current?.disconnect();
         setActiveCloudHostCode(null);
         setActiveCloudStudentStage(params.stage);
@@ -3412,6 +3539,48 @@ export function App(): React.ReactElement {
     },
     [
       handleUpdateStudentName,
+      mergeRemoteSubmissionLocally,
+      schoolProgress.bestFinalCourseSec,
+      schoolProgress.bestQuizScore,
+      schoolProgress.completedModules,
+    ],
+  );
+
+  const handleJoinCloudStageAsGuest = useCallback(
+    (params: { stage: CloudStageSummary; name: string }) => {
+      const cleanedName = params.name.trim().slice(0, 28) || 'Élève';
+      handleUpdateStudentName(cleanedName);
+      setCloudStageError(null);
+      stageClientRef.current?.disconnect();
+      setActiveCloudHostCode(null);
+      setActiveCloudStudentStage(params.stage);
+      try {
+        window.localStorage.setItem('cvbm_cloud_stage_student_code_v1', params.stage.code);
+      } catch {
+        // ignore
+      }
+      if (params.stage.allowGuestTracking) {
+        let currentActivity: StageStudentActivity = 'intro';
+        if (novicePhaseRef.current === 'demo') currentActivity = 'demo';
+        else if (novicePhaseRef.current === 'practice') currentActivity = noviceActivityRef.current;
+
+        void upsertStudentCloudSubmission({
+          stage: params.stage,
+          studentName: cleanedName,
+          currentActivity,
+          completedModules: schoolProgress.completedModules,
+          bestQuizScore: schoolProgress.bestQuizScore,
+          bestFinalCourseSec: schoolProgress.bestFinalCourseSec,
+        })
+          .then((merged) => mergeRemoteSubmissionLocally(merged))
+          .catch(() => {
+            // Non-blocking fallback; background effect retries
+          });
+      }
+    },
+    [
+      handleUpdateStudentName,
+      mergeRemoteSubmissionLocally,
       schoolProgress.bestFinalCourseSec,
       schoolProgress.bestQuizScore,
       schoolProgress.completedModules,
@@ -3440,6 +3609,7 @@ export function App(): React.ReactElement {
             includeQuiz: activeCloudStudentStage.includeQuiz,
             instructorNote: activeCloudStudentStage.instructorNote,
             isOpen: activeCloudStudentStage.isOpen,
+            allowGuestTracking: activeCloudStudentStage.allowGuestTracking,
             activeDirective: activeCloudStudentStage.activeDirective,
             directiveSeq: cloudStudentDirectiveSeq,
             createdAtMs: activeCloudStudentStage.createdAtMs,
@@ -3779,9 +3949,36 @@ export function App(): React.ReactElement {
       isDailyChallengeRunRef.current = dailyMode;
       currentRunSplitsRef.current = [];
 
-      const recKey = `${resolvedMode}_${laps}`;
-      const saved = chronoRecordsRef.current[recKey];
-      sim.setActiveGhost(saved ? saved.ghost : [], saved ? saved.timeSec : null);
+      const applyGhostSelection = (
+        courseId: string,
+        totalLaps: number,
+        mode: GhostMode,
+      ) => {
+        const recKey = `${courseId}_${totalLaps}`;
+        const saved = chronoRecordsRef.current[recKey];
+        sim.customGhostTimeSec = null;
+        if (mode === 'off') {
+          sim.race.ghostEnabled = false;
+          sim.setActiveGhost([], saved ? saved.timeSec : null);
+          return;
+        }
+        if (mode === 'personal' && saved && saved.ghost.length >= 2) {
+          sim.race.ghostEnabled = true;
+          sim.setActiveGhost(saved.ghost, saved.timeSec);
+          return;
+        }
+        const marksForRef = sim.getActiveCourseMarks();
+        const preset = COURSE_PRESETS.find((c) => c.id === courseId);
+        const refGhost = buildReferenceGhostForCourse({
+          marks: marksForRef,
+          laps: totalLaps,
+          spawn: preset?.spawn ?? { x: sim.x, z: sim.z, headingRad: sim.headingRad },
+          windFromDeg: sim.wind.fromDeg,
+          targetSpeedMs: 11.2,
+        });
+        sim.race.ghostEnabled = refGhost.samples.length >= 2;
+        sim.setActiveGhost(refGhost.samples, saved ? saved.timeSec : refGhost.totalTimeSec);
+      };
 
       peakRaceSpeedRef.current = 0;
       setPeakRaceSpeedKmh(0);
@@ -3789,6 +3986,7 @@ export function App(): React.ReactElement {
       setFreeLapFinish(null);
       sim.paused = false;
       sim.startRace(resolvedMode, false, 'quick', laps);
+      applyGhostSelection(resolvedMode, laps, ghostModeRef.current);
 
       const marks = sim.getActiveCourseMarks();
       activeMarkIdxRef.current = sim.race.nextMarkIndex;
@@ -3798,8 +3996,53 @@ export function App(): React.ReactElement {
     [chronoLaps],
   );
 
+  const handleCycleGhostMode = useCallback(() => {
+    const sim = simRef.current;
+    const courseId = courseModeRef.current;
+    const recKey = `${courseId}_${chronoLaps}`;
+    const saved = chronoRecordsRef.current[recKey];
+    const hasPersonal = Boolean(saved && saved.ghost.length >= 2);
+    setGhostMode((prev) => {
+      const next: GhostMode =
+        prev === 'personal'
+          ? 'reference'
+          : prev === 'reference'
+            ? 'off'
+            : hasPersonal
+              ? 'personal'
+              : 'reference';
+      ghostModeRef.current = next;
+      if (sim && courseId !== 'free') {
+        sim.customGhostTimeSec = null;
+        if (next === 'off') {
+          sim.race.ghostEnabled = false;
+          sim.setActiveGhost([], saved ? saved.timeSec : null);
+        } else if (next === 'personal' && hasPersonal && saved) {
+          sim.race.ghostEnabled = true;
+          sim.setActiveGhost(saved.ghost, saved.timeSec);
+        } else {
+          const marksForRef = sim.getActiveCourseMarks();
+          const preset = COURSE_PRESETS.find((c) => c.id === courseId);
+          const refGhost = buildReferenceGhostForCourse({
+            marks: marksForRef,
+            laps: chronoLaps,
+            spawn: preset?.spawn ?? { x: sim.x, z: sim.z, headingRad: sim.headingRad },
+            windFromDeg: sim.wind.fromDeg,
+            targetSpeedMs: 11.2,
+          });
+          sim.race.ghostEnabled = refGhost.samples.length >= 2;
+          sim.setActiveGhost(refGhost.samples, saved ? saved.timeSec : refGhost.totalTimeSec);
+        }
+      }
+      return next;
+    });
+  }, [chronoLaps]);
+
   const handleStopChrono = useCallback(() => {
-    simRef.current?.stopRace();
+    if (simRef.current) {
+      simRef.current.customGhostTimeSec = null;
+      simRef.current.stopRace();
+    }
     setIsNewBestChrono(false);
     setFreeLapFinish(null);
     setIsDailyChallengeRun(false);
@@ -4210,6 +4453,41 @@ export function App(): React.ReactElement {
       // ignore
     }
   }, [pilotName]);
+
+  // Cloud Sync "Mon Ludic" — Hydrate saved yacht customization & pilot nickname on Google sign-in
+  useEffect(() => {
+    if (!clubUser?.emailVerified) {
+      cloudProfileHydratedUidRef.current = null;
+      return;
+    }
+    const uid = clubUser.uid;
+    if (cloudProfileHydratedUidRef.current === uid) return;
+    let cancelled = false;
+    void fetchCloudPilotProfile().then((remote) => {
+      if (cancelled) return;
+      if (remote) {
+        setCustomization(remote.customization);
+        setPilotName(remote.pilotName);
+      }
+      cloudProfileHydratedUidRef.current = uid;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [clubUser?.emailVerified, clubUser?.uid]);
+
+  // Cloud Sync "Mon Ludic" — Debounced cloud save when signed-in pilot customizes yacht or nickname
+  useEffect(() => {
+    if (!clubUser?.emailVerified || cloudProfileHydratedUidRef.current !== clubUser.uid) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void saveCloudPilotProfile({ pilotName, customization }).catch(() => {
+        // Non-blocking cloud sync
+      });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [clubUser?.emailVerified, clubUser?.uid, customization, pilotName]);
 
   // Keep connected multiplayer profile synced if user edits colors/name
   useEffect(() => {
@@ -4627,6 +4905,7 @@ export function App(): React.ReactElement {
           onUpdateStudentName={handleUpdateStudentName}
           onUpdateClubName={handleUpdateClubName}
           onRecordQuizScore={handleRecordQuizScore}
+          onCompleteWindLab={() => markSchoolModuleDone('wind_lab')}
           onOpenStageModal={(mode) => {
             setStageModalDefaultMode(mode ?? 'student');
             setStageModalOpen(true);
@@ -4666,6 +4945,8 @@ export function App(): React.ReactElement {
           }}
           onSwitchUiMode={handleSwitchUiModeClean}
           onOpenIntro={handleEnterNoviceMode}
+          finalCourseGhostEnabled={finalCourseGhostEnabled}
+          onToggleFinalCourseGhost={() => setFinalCourseGhostEnabled((v) => !v)}
         />
         </Suspense>
       )}
@@ -4801,6 +5082,7 @@ export function App(): React.ReactElement {
           }
         }}
         onJoinCloudStageAsStudent={handleJoinCloudStageAsStudent}
+        onJoinCloudStageAsGuest={handleJoinCloudStageAsGuest}
         onJoinLiveStageAsStudent={handleJoinStageAsStudent}
         onLeaveStage={() => {
           if (activeCloudStudentStage) {
@@ -5266,6 +5548,11 @@ export function App(): React.ReactElement {
                   handleStartChrono(courseMode, chronoLaps, false);
                 }}
                 onOpenWelcome={handleOpenWelcome}
+                ghostMode={ghostMode}
+                hasPersonalGhost={Boolean(
+                  chronoRecordsRef.current[`${courseMode}_${chronoLaps}`]?.ghost?.length,
+                )}
+                onCycleGhostMode={handleCycleGhostMode}
               />
             )}
 
@@ -5367,6 +5654,8 @@ export function App(): React.ReactElement {
           />
         </Suspense>
       )}
+      {/* Offline Beach Indicator Banner */}
+      <OfflineIndicator />
     </main>
   );
 }

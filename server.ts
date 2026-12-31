@@ -81,11 +81,79 @@ interface ServerRoom {
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS_PER_ROOM = 12;
 const MAX_ROOMS = 60;
+const MAX_TOTAL_WS_CLIENTS = 400;
 const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
 /** Keep disconnected mobile players & rooms alive for 3 minutes (e.g. switching to WhatsApp to share code) */
 const RECONNECT_GRACE_MS = 180_000;
 const MIN_JOIN_BUFFER_MS = 25_000;
 const rooms = new Map<string, ServerRoom>();
+
+const ALLOWED_SPOT_IDS = new Set([
+  'lestrevet',
+  'st_brevin',
+  'berck',
+  'st_jean_monts',
+  'quiberon',
+  'omaha',
+  'le_touquet',
+]);
+const ALLOWED_SAND_TYPES = new Set(['lisse', 'mouille', 'mou', 'coquillages']);
+const ALLOWED_SAIL_SIZES = new Set(['3.0', '4.5', '5.5', '6.0']);
+
+function sanitizeHexColor(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : fallback;
+}
+
+function sanitizeSailNumber(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const clean = raw.replace(/[^a-zA-Z0-9 -]/g, '').trim().slice(0, 6);
+  return clean || fallback;
+}
+
+function sanitizeSailSizeId(
+  raw: unknown,
+  fallback: MultiplayerProfile['sailSizeId'],
+): MultiplayerProfile['sailSizeId'] {
+  return typeof raw === 'string' && ALLOWED_SAIL_SIZES.has(raw)
+    ? (raw as MultiplayerProfile['sailSizeId'])
+    : fallback;
+}
+
+function sanitizeSpotId(
+  raw: unknown,
+  fallback: MultiplayerRoomSettings['spotId'],
+): MultiplayerRoomSettings['spotId'] {
+  return typeof raw === 'string' && ALLOWED_SPOT_IDS.has(raw)
+    ? (raw as MultiplayerRoomSettings['spotId'])
+    : fallback;
+}
+
+function sanitizeSandType(
+  raw: unknown,
+  fallback: MultiplayerRoomSettings['sandType'],
+): MultiplayerRoomSettings['sandType'] {
+  return typeof raw === 'string' && ALLOWED_SAND_TYPES.has(raw)
+    ? (raw as MultiplayerRoomSettings['sandType'])
+    : fallback;
+}
+
+function sanitizeProfile(
+  raw: unknown,
+  fallback?: Partial<MultiplayerProfile>,
+): MultiplayerProfile {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    name: sanitizePilotName(typeof obj.name === 'string' ? obj.name : fallback?.name ?? ''),
+    hullColor: sanitizeHexColor(obj.hullColor, fallback?.hullColor ?? '#1162c7'),
+    sailPrimaryColor: sanitizeHexColor(
+      obj.sailPrimaryColor,
+      fallback?.sailPrimaryColor ?? '#1162c7',
+    ),
+    sailAccentColor: sanitizeHexColor(obj.sailAccentColor, fallback?.sailAccentColor ?? '#f8fafc'),
+    sailNumber: sanitizeSailNumber(obj.sailNumber, fallback?.sailNumber ?? '29'),
+    sailSizeId: sanitizeSailSizeId(obj.sailSizeId, fallback?.sailSizeId ?? '4.5'),
+  };
+}
 
 function createPlayerId(): string {
   return createCryptographicId('p', 8);
@@ -302,6 +370,7 @@ function makeDefaultPlayer(
     origin.nextZ,
     gridSlot,
   );
+  const safeProfile = sanitizeProfile(profile);
   return {
     id,
     ws,
@@ -309,12 +378,12 @@ function makeDefaultPlayer(
     reconnectToken: createSecretToken(16),
     connected: true,
     ready: false,
-    name: sanitizePilotName(profile.name),
-    hullColor: profile.hullColor || '#1162c7',
-    sailPrimaryColor: profile.sailPrimaryColor || '#1162c7',
-    sailAccentColor: profile.sailAccentColor || '#f8fafc',
-    sailNumber: (profile.sailNumber || '29').slice(0, 6),
-    sailSizeId: profile.sailSizeId || '4.5',
+    name: safeProfile.name,
+    hullColor: safeProfile.hullColor,
+    sailPrimaryColor: safeProfile.sailPrimaryColor,
+    sailAccentColor: safeProfile.sailAccentColor,
+    sailNumber: safeProfile.sailNumber,
+    sailSizeId: safeProfile.sailSizeId,
     isHost,
     gridSlot,
     x: pose.x,
@@ -396,6 +465,12 @@ async function startServer(): Promise<void> {
   const app = express();
   // Trust Nginx TLS proxy so Secure; SameSite=None cookies work inside the AI Studio iframe
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '64kb' }));
   app.use(cookieParser());
 
@@ -669,7 +744,8 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/auth/spotify/logout', (req, res) => {
-    if (!isAllowedRequestOrigin(req.headers.origin)) {
+    const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+    if (!isAllowedRequestOrigin(req.headers.origin, hostHeader, req.headers['x-forwarded-proto'])) {
       res.status(403).json({ error: 'Origine non autorisée' });
       return;
     }
@@ -685,11 +761,32 @@ async function startServer(): Promise<void> {
 
   server.on('upgrade', (request, socket, head) => {
     const reqUrl = request.url || '';
-    if (reqUrl.startsWith('/ws/race')) {
+    const isRaceWs = reqUrl.startsWith('/ws/race');
+    const isStageWs = reqUrl.startsWith('/ws/stage');
+    if (!isRaceWs && !isStageWs) return;
+
+    const origin = request.headers.origin;
+    const hostHeader = request.headers['x-forwarded-host'] || request.headers.host;
+    if (
+      origin &&
+      !isAllowedRequestOrigin(origin, hostHeader, request.headers['x-forwarded-proto'])
+    ) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (wss.clients.size + stageWss.clients.size >= MAX_TOTAL_WS_CLIENTS) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (isRaceWs) {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });
-    } else if (reqUrl.startsWith('/ws/stage')) {
+    } else if (isStageWs) {
       stageWss.handleUpgrade(request, socket, head, (ws) => {
         stageWss.emit('connection', ws, request);
       });
@@ -721,9 +818,12 @@ async function startServer(): Promise<void> {
     });
 
     ws.on('message', (raw) => {
+      try {
       let msg: ClientToServerMessage;
       try {
-        msg = JSON.parse(String(raw)) as ClientToServerMessage;
+        const parsed: unknown = JSON.parse(String(raw));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        msg = parsed as ClientToServerMessage;
       } catch {
         return;
       }
@@ -772,9 +872,15 @@ async function startServer(): Promise<void> {
           } while (rooms.has(code));
         }
 
+        const rawSettings =
+          msg.settings && typeof msg.settings === 'object'
+            ? msg.settings
+            : ({} as Partial<MultiplayerRoomSettings>);
+
         const waitDurationSec =
-          typeof msg.settings.waitDurationSec === 'number' && Number.isFinite(msg.settings.waitDurationSec)
-            ? Math.max(0, Math.min(180, Math.round(msg.settings.waitDurationSec)))
+          typeof rawSettings.waitDurationSec === 'number' &&
+          Number.isFinite(rawSettings.waitDurationSec)
+            ? Math.max(0, Math.min(180, Math.round(rawSettings.waitDurationSec)))
             : 0;
 
         const room: ServerRoom = {
@@ -784,21 +890,21 @@ async function startServer(): Promise<void> {
           heatNumber: 1,
           heatScored: false,
           settings: {
-            spotId: msg.settings.spotId || 'lestrevet',
+            spotId: sanitizeSpotId(rawSettings.spotId, 'lestrevet'),
             courseMode:
-              msg.settings.courseMode === 'triangle' ||
-              msg.settings.courseMode === 'test_2' ||
-              msg.settings.courseMode === 'test_3' ||
-              msg.settings.courseMode === 'isrr_banane' ||
-              msg.settings.courseMode === 'isrr_trapeze'
-                ? msg.settings.courseMode
+              rawSettings.courseMode === 'triangle' ||
+              rawSettings.courseMode === 'test_2' ||
+              rawSettings.courseMode === 'test_3' ||
+              rawSettings.courseMode === 'isrr_banane' ||
+              rawSettings.courseMode === 'isrr_trapeze'
+                ? rawSettings.courseMode
                 : 'banane',
-            laps: Math.max(1, Math.min(5, Math.round(msg.settings.laps || 2))),
-            windKts: Math.max(4, Math.min(40, Number(msg.settings.windKts) || 14)),
-            windDirDeg: ((Number(msg.settings.windDirDeg) || 295) % 360 + 360) % 360,
-            sandType: msg.settings.sandType || 'lisse',
+            laps: Math.max(1, Math.min(5, Math.round(Number(rawSettings.laps) || 2))),
+            windKts: Math.max(4, Math.min(40, Number(rawSettings.windKts) || 14)),
+            windDirDeg: ((Number(rawSettings.windDirDeg) || 295) % 360 + 360) % 360,
+            sandType: sanitizeSandType(rawSettings.sandType, 'lisse'),
             waitDurationSec,
-            isPublic: msg.settings.isPublic !== false,
+            isPublic: rawSettings.isPublic !== false,
           },
           waitEndsAtMs: null,
           waitTimer: null,
@@ -871,12 +977,13 @@ async function startServer(): Promise<void> {
           playerId = existing.id;
           existing.ws = ws;
           existing.connected = true;
-          existing.name = sanitizePilotName(msg.profile.name);
-          existing.hullColor = msg.profile.hullColor || existing.hullColor;
-          existing.sailPrimaryColor = msg.profile.sailPrimaryColor || existing.sailPrimaryColor;
-          existing.sailAccentColor = msg.profile.sailAccentColor || existing.sailAccentColor;
-          existing.sailNumber = (msg.profile.sailNumber || existing.sailNumber).slice(0, 6);
-          existing.sailSizeId = msg.profile.sailSizeId || existing.sailSizeId;
+          const nextProfile = sanitizeProfile(msg.profile, existing);
+          existing.name = nextProfile.name;
+          existing.hullColor = nextProfile.hullColor;
+          existing.sailPrimaryColor = nextProfile.sailPrimaryColor;
+          existing.sailAccentColor = nextProfile.sailAccentColor;
+          existing.sailNumber = nextProfile.sailNumber;
+          existing.sailSizeId = nextProfile.sailSizeId;
           currentRoom = room;
 
           sendJson(ws, {
@@ -989,8 +1096,9 @@ async function startServer(): Promise<void> {
 
       if (msg.type === 'room:update_settings') {
         if (room.hostId !== playerId) return;
-        const s = msg.settings;
-        if (s.spotId) room.settings.spotId = s.spotId;
+        const s = msg.settings && typeof msg.settings === 'object' ? msg.settings : null;
+        if (!s) return;
+        if (s.spotId !== undefined) room.settings.spotId = sanitizeSpotId(s.spotId, room.settings.spotId);
         if (
           s.courseMode === 'banane' ||
           s.courseMode === 'triangle' ||
@@ -1001,16 +1109,18 @@ async function startServer(): Promise<void> {
         ) {
           room.settings.courseMode = s.courseMode;
         }
-        if (typeof s.laps === 'number') {
+        if (typeof s.laps === 'number' && Number.isFinite(s.laps)) {
           room.settings.laps = Math.max(1, Math.min(5, Math.round(s.laps)));
         }
-        if (typeof s.windKts === 'number') {
+        if (typeof s.windKts === 'number' && Number.isFinite(s.windKts)) {
           room.settings.windKts = Math.max(4, Math.min(40, s.windKts));
         }
-        if (typeof s.windDirDeg === 'number') {
+        if (typeof s.windDirDeg === 'number' && Number.isFinite(s.windDirDeg)) {
           room.settings.windDirDeg = ((s.windDirDeg % 360) + 360) % 360;
         }
-        if (s.sandType) room.settings.sandType = s.sandType;
+        if (s.sandType !== undefined) {
+          room.settings.sandType = sanitizeSandType(s.sandType, room.settings.sandType);
+        }
         if (typeof s.isPublic === 'boolean') {
           room.settings.isPublic = s.isPublic;
         }
@@ -1140,12 +1250,13 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'player:profile') {
-        player.name = sanitizePilotName(msg.profile.name);
-        player.hullColor = msg.profile.hullColor || player.hullColor;
-        player.sailPrimaryColor = msg.profile.sailPrimaryColor || player.sailPrimaryColor;
-        player.sailAccentColor = msg.profile.sailAccentColor || player.sailAccentColor;
-        player.sailNumber = (msg.profile.sailNumber || player.sailNumber).slice(0, 6);
-        player.sailSizeId = msg.profile.sailSizeId || player.sailSizeId;
+        const nextProfile = sanitizeProfile(msg.profile, player);
+        player.name = nextProfile.name;
+        player.hullColor = nextProfile.hullColor;
+        player.sailPrimaryColor = nextProfile.sailPrimaryColor;
+        player.sailAccentColor = nextProfile.sailAccentColor;
+        player.sailNumber = nextProfile.sailNumber;
+        player.sailSizeId = nextProfile.sailSizeId;
         broadcastSnapshot(room);
         return;
       }
@@ -1153,26 +1264,50 @@ async function startServer(): Promise<void> {
       if (msg.type === 'player:state') {
         if (!rateLimiter.allow('state', 40, 1_000)) return;
         const st = msg.state;
-        player.x = Number.isFinite(st.x) ? st.x : player.x;
-        player.z = Number.isFinite(st.z) ? st.z : player.z;
-        player.vx = Number.isFinite(st.vx) ? st.vx : 0;
-        player.vz = Number.isFinite(st.vz) ? st.vz : 0;
-        player.headingRad = Number.isFinite(st.headingRad) ? st.headingRad : 0;
-        player.heelRad = Number.isFinite(st.heelRad) ? st.heelRad : 0;
-        player.boomAngleRad = Number.isFinite(st.boomAngleRad) ? st.boomAngleRad : 0;
-        player.steerRad = Number.isFinite(st.steerRad) ? st.steerRad : 0;
-        player.speedKmh = Number.isFinite(st.speedKmh) ? st.speedKmh : 0;
-        player.sheetTrim = Number.isFinite(st.sheetTrim) ? st.sheetTrim : 0.5;
+        if (!st || typeof st !== 'object') return;
+        const clampNum = (v: unknown, min: number, max: number, fb: number): number =>
+          typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
+
+        player.x = clampNum(st.x, -2500, 2500, player.x);
+        player.z = clampNum(st.z, -2500, 2500, player.z);
+        player.vx = clampNum(st.vx, -60, 60, 0);
+        player.vz = clampNum(st.vz, -60, 60, 0);
+        player.headingRad = clampNum(st.headingRad, -Math.PI * 4, Math.PI * 4, 0);
+        player.heelRad = clampNum(st.heelRad, -Math.PI / 2, Math.PI / 2, 0);
+        player.boomAngleRad = clampNum(st.boomAngleRad, -Math.PI, Math.PI, 0);
+        player.steerRad = clampNum(st.steerRad, -1.5, 1.5, 0);
+        player.speedKmh = clampNum(st.speedKmh, 0, 150, 0);
+        player.sheetTrim = clampNum(st.sheetTrim, 0, 1, 0.5);
         player.luffing = Boolean(st.luffing);
-        player.currentLap = st.currentLap || 1;
-        player.nextMarkIndex = st.nextMarkIndex || 1;
-        player.progressScore = Number.isFinite(st.progressScore) ? st.progressScore : 0;
+        player.currentLap = Math.max(1, Math.min(10, Math.round(clampNum(st.currentLap, 1, 10, 1))));
+        player.nextMarkIndex = Math.max(
+          0,
+          Math.min(12, Math.round(clampNum(st.nextMarkIndex, 0, 12, 1))),
+        );
+        player.progressScore = clampNum(st.progressScore, 0, 1_000_000, 0);
         player.lastUpdatedMs = Date.now();
+
+        const sanitizedState = {
+          x: player.x,
+          z: player.z,
+          vx: player.vx,
+          vz: player.vz,
+          headingRad: player.headingRad,
+          heelRad: player.heelRad,
+          boomAngleRad: player.boomAngleRad,
+          steerRad: player.steerRad,
+          speedKmh: player.speedKmh,
+          sheetTrim: player.sheetTrim,
+          luffing: player.luffing,
+          currentLap: player.currentLap,
+          nextMarkIndex: player.nextMarkIndex,
+          progressScore: player.progressScore,
+        };
 
         const deltaPayload = JSON.stringify({
           type: 'player:delta',
           playerId,
-          state: st,
+          state: sanitizedState,
           sentAtMs: player.lastUpdatedMs,
         } satisfies ServerToClientMessage);
 
@@ -1208,6 +1343,9 @@ async function startServer(): Promise<void> {
         removePlayerFromRoom(room, playerId);
         currentRoom = null;
       }
+      } catch {
+        // Ignore malformed client frames cleanly so one bad socket can never impact other rooms
+      }
     });
 
     ws.on('close', () => {
@@ -1225,7 +1363,10 @@ async function startServer(): Promise<void> {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server, path: '/__vite_hmr' },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

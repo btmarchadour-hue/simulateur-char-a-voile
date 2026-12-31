@@ -237,6 +237,10 @@
           "type": "boolean",
           "description": "Whether students can join and submit preparation progress"
         },
+        "allowGuestTracking": {
+          "type": "boolean",
+          "description": "When true, school students without Google accounts can submit progress with their first name and a device-scoped guest identifier"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -441,6 +445,80 @@
         "updatedByUid",
         "updatedAt"
       ]
+    },
+    "PilotProfile": {
+      "title": "PilotProfile",
+      "description": "Private cross-device cloud sync for an authenticated pilot's customized Seagull Ludic yacht appearance, sail size, and nickname.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the pilot matching the document ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pilotName": {
+          "type": "string",
+          "description": "Pilot nickname displayed in club leaderboard and multiplayer",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "hullColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "sailPrimaryColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "sailAccentColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "sailThemeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "yachtClassId": {
+          "type": "string",
+          "enum": ["cvbm_ecole", "cvbm_perf", "cvbm_proto", "cvbm_f50"]
+        },
+        "sailNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10
+        },
+        "sailSizeId": {
+          "type": "string",
+          "enum": ["2.5", "3.5", "4.5", "6.0"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last customization save"
+        }
+      },
+      "required": [
+        "uid",
+        "pilotName",
+        "yachtClassId",
+        "hullColor",
+        "sailPrimaryColor",
+        "sailAccentColor",
+        "sailThemeId",
+        "sailNumber",
+        "sailSizeId",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -466,13 +544,19 @@
       "schema": {
         "$ref": "#/entities/SchoolStageSubmission"
       },
-      "description": "Student preparation submissions for a stage, keyed by the student's Firebase Auth UID."
+      "description": "Student preparation submissions for a stage, keyed by Firebase Auth UID or a device-scoped guest ID when guest tracking is enabled."
     },
     "/voice_clips/{clipKey}": {
       "schema": {
         "$ref": "#/entities/VoiceClip"
       },
       "description": "Instructor-recorded human voice-over clips for demo steps and school ateliers."
+    },
+    "/pilot_profiles/{uid}": {
+      "schema": {
+        "$ref": "#/entities/PilotProfile"
+      },
+      "description": "Owner-only cross-device customization profile for signed-in pilots."
     }
   }
 }

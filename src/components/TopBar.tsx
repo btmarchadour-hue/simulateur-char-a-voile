@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { CameraMode } from '../sim/types';
 import { ClubLogo } from './ClubLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type ActivePanel = 'play' | 'spots' | 'garage';
 
@@ -213,6 +214,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span className="hidden xl:inline">Musique</span>
           </button>
 
+          <PWAInstallButton compact className="hidden lg:inline-flex" />
+
           <div className="w-px h-4 bg-white/12 mx-0.5" aria-hidden="true" />
 
           <button
@@ -264,7 +267,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onToggleWindField}
-            title="Afficher ou masquer les flèches de vent 3D"
+            title="Afficher ou masquer les flux de vent 3D"
             className={`px-2 py-1 text-[11px] font-medium rounded-lg flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
               showWindField
                 ? 'bg-sky-500/20 text-sky-200 border border-sky-400/35'

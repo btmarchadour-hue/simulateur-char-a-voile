@@ -19,6 +19,7 @@ export interface StageStudentRecord {
   bestQuizScore: number | null;
   bestFinalCourseSec: number | null;
   source?: 'cloud' | 'live';
+  isGuest?: boolean;
 }
 
 export interface StageSessionSnapshot {
@@ -31,6 +32,7 @@ export interface StageSessionSnapshot {
   includeQuiz: boolean;
   instructorNote?: string;
   isOpen?: boolean;
+  allowGuestTracking?: boolean;
   activeDirective: SchoolModuleId | null;
   directiveSeq: number;
   createdAtMs: number;

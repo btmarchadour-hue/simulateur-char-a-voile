@@ -4494,7 +4494,8 @@ export class BeachSceneController {
     this.updatePedagogicalWindRose();
     this.updateYachtWindCue(rawDt);
 
-    const ghostSample = this.sim.getGhostSampleAt(this.sim.race.elapsedSec);
+    const ghostClockSec = this.sim.customGhostTimeSec ?? this.sim.race.elapsedSec;
+    const ghostSample = this.sim.getGhostSampleAt(ghostClockSec);
     if (ghostSample) {
       this.ghostHandles.root.visible = true;
       updateYachtRigAnimation(this.ghostHandles, spec, {

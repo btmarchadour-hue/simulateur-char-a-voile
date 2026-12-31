@@ -4,10 +4,12 @@ import {
   Award,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Compass,
   Download,
+  Ghost,
   GraduationCap,
   Home,
   MoreHorizontal,
@@ -75,6 +77,8 @@ import type { StageClientState } from '../sim/stageClient';
 import type { CameraMode, SimTelemetry } from '../sim/types';
 import { useViewportLayout } from '../sim/useViewportLayout';
 import { ClubLogo } from './ClubLogo';
+import { ClubBookingCard } from './ClubBookingCard';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolWindLabPanel } from './SchoolWindLabPanel';
 import type { SchoolModalAccessMode } from './SchoolStageModal';
 
@@ -145,8 +149,11 @@ interface NoviceExperienceProps {
   onRightYacht: () => void;
   onTouchSteer: (steer: number | null) => void;
   onSheetChange: (trim: number | null) => void;
+  onCompleteWindLab?: () => void;
   onSwitchUiMode: (mode: AppUiMode) => void;
   onOpenIntro: () => void;
+  finalCourseGhostEnabled?: boolean;
+  onToggleFinalCourseGhost?: () => void;
 }
 
 export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
@@ -212,8 +219,11 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   onRightYacht,
   onTouchSteer,
   onSheetChange,
+  onCompleteWindLab,
   onSwitchUiMode,
   onOpenIntro,
+  finalCourseGhostEnabled = true,
+  onToggleFinalCourseGhost,
 }) => {
   const { isShortLandscape, isNarrowPortrait, width } = useViewportLayout();
   const isCompactScreen = width < 960;
@@ -232,13 +242,30 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
   const [sheetDragging, setSheetDragging] = useState(false);
   const [dismissedVictory, setDismissedVictory] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [atelierPickerOpen, setAtelierPickerOpen] = useState(false);
+  const [controlsGuideDismissed, setControlsGuideDismissed] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem('cvbm_novice_keys_dismissed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [labDockOpen, setLabDockOpen] = useState<boolean>(() => !(width < 960 || isShortLandscape));
+  const [windLabSessionCompleted, setWindLabSessionCompleted] = useState(false);
+  const [windLabResetKey, setWindLabResetKey] = useState(0);
 
   useEffect(() => {
     if (activity === 'wind_lab') {
       setLabDockOpen(!(isCompactScreen || isShortLandscape));
     }
   }, [activity, isCompactScreen, isShortLandscape]);
+
+  useEffect(() => {
+    if (activity === 'wind_lab') {
+      setWindLabSessionCompleted(false);
+      setDismissedVictory(false);
+    }
+  }, [activity]);
 
   const steerTrackRef = useRef<HTMLDivElement | null>(null);
   const sheetTrackRef = useRef<HTMLDivElement | null>(null);
@@ -879,10 +906,19 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             <button
               type="button"
               onClick={handleDownloadMyDiploma}
-              className="min-h-[44px] px-3 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              title={
+                passportReady
+                  ? 'Télécharger ton attestation de préparation validée (PNG)'
+                  : 'Télécharger un aperçu de ton carnet en cours (PNG)'
+              }
+              className={`min-h-[44px] px-3 rounded-xl text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                passportReady
+                  ? 'bg-emerald-700 hover:bg-emerald-800'
+                  : 'bg-sky-700 hover:bg-sky-800'
+              }`}
             >
               <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              Attestation PNG
+              {passportReady ? 'Attestation PNG' : 'Aperçu carnet'}
             </button>
             <button
               type="button"
@@ -1023,6 +1059,9 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                   {passportCopied ? 'Copié !' : 'Partager résumé'}
                 </button>
               </div>
+
+              <ClubBookingCard windKts={telemetry?.trueWindKts} compact />
+              <PWAInstallButton className="w-full" />
             </div>
           )}
         </div>
@@ -1631,6 +1670,45 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                   <div className="text-[11px] font-medium text-slate-500">{currentStep.tip}</div>
                 </div>
 
+                {/* Live Compact Direction + Écoute Mirror for Mobile Students during Demo */}
+                <div className="md:hidden grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-200/80">
+                  <div className="rounded-xl bg-white border border-slate-200 px-2.5 py-1.5 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-slate-600">
+                      <span>Direction</span>
+                      <span className="text-sky-800 font-bold">
+                        {demoAutopilotSteer > 0.12
+                          ? 'Droite →'
+                          : demoAutopilotSteer < -0.12
+                            ? '← Gauche'
+                            : 'Tout droit'}
+                      </span>
+                    </div>
+                    <div className="relative h-3 rounded-full bg-slate-200">
+                      <div className="absolute left-1/2 top-0.5 bottom-0.5 w-px bg-slate-400" />
+                      <div
+                        className="absolute top-1/2 -mt-2 -ml-2 w-4 h-4 rounded-full bg-sky-700 border-2 border-white shadow transition-[left] duration-100"
+                        style={{
+                          left: `${50 + Math.max(-1, Math.min(1, demoAutopilotSteer)) * 38}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white border border-slate-200 px-2.5 py-1.5 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-slate-600">
+                      <span>Écoute</span>
+                      <span className="font-mono-tabular text-orange-700 font-bold">
+                        {Math.round(demoAutopilotSheet * 100)}%
+                      </span>
+                    </div>
+                    <div className="relative h-3 rounded-full bg-slate-200 overflow-hidden">
+                      <div
+                        className="h-full bg-orange-500 rounded-full transition-[width] duration-100"
+                        style={{ width: `${Math.round(demoAutopilotSheet * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
                   <div className="flex items-center gap-1.5">
                     <button
@@ -1836,7 +1914,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             </button>
           )}
 
-          {/* Always-accessible Upright button when heeled/capsized/in water or on desktop */}
+          {/* Always-accessible Upright button when heeled/capsized/in water/stuck in soft sand or on desktop */}
           {!isWindLab && (
             <button
               type="button"
@@ -1847,7 +1925,10 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
               aria-label="Remettre le char droit ici"
               title="Remettre le char droit ici (sans revenir au départ)"
               className={`${
-                telemetry?.capsized || telemetry?.surface === 'mer'
+                telemetry?.capsized ||
+                telemetry?.surface === 'mer' ||
+                telemetry?.surface === 'sable_mou' ||
+                (telemetry && telemetry.hazardAlert.severity !== 'none')
                   ? 'flex bg-amber-500 border-amber-600 text-slate-950'
                   : 'hidden md:flex bg-[#f8fafc]/95 border-slate-900/12 text-slate-800 hover:bg-white'
               } ${
@@ -2035,27 +2116,133 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
 
       {/* Atelier Switcher & Contextual Pedagogical Guidance (or Monitor Briefing Lab!) */}
       {isWindLab ? (
-        <SchoolWindLabPanel
-          telemetry={telemetry}
-          windKts={labWindKts}
-          windFromDeg={labWindFromDeg}
-          timeScale={simTimeScale}
-          cameraMode={cameraMode}
-          showWindRose={showWindRose}
-          showSailVectors={showSailVectors}
-          showWindField={showWindField}
-          compact={isCompactScreen || isShortLandscape}
-          dockOpen={labDockOpen}
-          onToggleDock={() => setLabDockOpen((v) => !v)}
-          onChangeWindKts={onChangeLabWindKts}
-          onChangeWindFromDeg={onChangeLabWindFromDeg}
-          onChangeTimeScale={onChangeSimTimeScale}
-          onChangeCamera={onChangeCamera}
-          onToggleWindRose={onToggleWindRose}
-          onToggleSailVectors={onToggleSailVectors}
-          onToggleWindField={onToggleWindField}
-          onResetLab={onResetPractice}
-        />
+        <>
+          <SchoolWindLabPanel
+            telemetry={telemetry}
+            windKts={labWindKts}
+            windFromDeg={labWindFromDeg}
+            timeScale={simTimeScale}
+            cameraMode={cameraMode}
+            showWindRose={showWindRose}
+            showSailVectors={showSailVectors}
+            showWindField={showWindField}
+            isCompleted={schoolProgress.completedModules.wind_lab}
+            sessionCompleted={windLabSessionCompleted}
+            resetKey={windLabResetKey}
+            onCompleteWindLab={() => {
+              onCompleteWindLab?.();
+              setWindLabSessionCompleted(true);
+              setDismissedVictory(false);
+            }}
+            onRequestFinishLab={() => {
+              setWindLabSessionCompleted(true);
+              setDismissedVictory(false);
+            }}
+            compact={isCompactScreen || isShortLandscape}
+            dockOpen={labDockOpen}
+            onToggleDock={() => setLabDockOpen((v) => !v)}
+            onChangeWindKts={onChangeLabWindKts}
+            onChangeWindFromDeg={onChangeLabWindFromDeg}
+            onChangeTimeScale={onChangeSimTimeScale}
+            onChangeCamera={onChangeCamera}
+            onToggleWindRose={onToggleWindRose}
+            onToggleSailVectors={onToggleSailVectors}
+            onToggleWindField={onToggleWindField}
+            onResetLab={() => {
+              setWindLabSessionCompleted(false);
+              setDismissedVictory(false);
+              setWindLabResetKey((k) => k + 1);
+              onResetPractice();
+            }}
+          />
+
+          {/* Clean Editorial Victory / Closing Modal for Wind Lab — identical flow to all other ateliers */}
+          {windLabSessionCompleted && !dismissedVictory && (() => {
+            const nextAfterLab = getNextAfterActivity('wind_lab');
+            return (
+              <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/45 pointer-events-auto overflow-y-auto">
+                <div
+                  className={`w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-2xl bg-[#f8fafc] border border-slate-900/14 text-center text-slate-900 shadow-2xl ${
+                    isShortLandscape ? 'p-4 space-y-3' : 'p-6 space-y-4'
+                  }`}
+                >
+                  {!isShortLandscape && (
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                      <CheckCircle2 className="w-7 h-7" aria-hidden="true" />
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-emerald-700">
+                      Compétence enregistrée au Carnet de Préparation
+                    </div>
+                    <h2 className="font-display text-lg sm:text-xl font-bold text-slate-950">
+                      Labo des allures validé !
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                      Bravo ! Tu as observé les 4 allures clés (Travers, Près, Largue et Zone
+                      d’arrêt) et vu comment le vent réel et le vent apparent évoluent autour du
+                      char.
+                    </p>
+                  </div>
+                  <div className="space-y-2 pt-1">
+                    {nextAfterLab ? (
+                      <button
+                        type="button"
+                        onClick={() => launchModule(nextAfterLab.id)}
+                        className="w-full min-h-[46px] rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-display font-bold text-sm cursor-pointer px-4"
+                      >
+                        Atelier suivant · {nextAfterLab.number}. {nextAfterLab.shortTitle}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIntroTab('passport');
+                          onOpenIntro();
+                        }}
+                        className="w-full min-h-[46px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-display font-bold text-sm cursor-pointer px-4"
+                      >
+                        {activeIncludeQuiz
+                          ? 'Passer le Quiz & obtenir mon Attestation'
+                          : 'Voir mon Carnet & Attestation'}
+                      </button>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setDismissedVictory(true)}
+                        className="min-h-[42px] rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Continuer dans le Labo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenIntro}
+                        className="min-h-[42px] rounded-xl bg-white border border-slate-300 text-xs font-bold text-sky-800 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Retour au programme
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWindLabSessionCompleted(false);
+                        setDismissedVictory(false);
+                        setWindLabResetKey((k) => k + 1);
+                        onResetPractice();
+                      }}
+                      className="w-full min-h-[34px] text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      Recommencer l’objectif du Labo (0/4)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </>
       ) : (
         (() => {
           const isVictory =
@@ -2297,29 +2484,80 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                     right: 'max(0.625rem, env(safe-area-inset-right))',
                   }}
                 >
-                  {/* Dynamic Practice Switcher Bar (filters cleanly to active session or all practice modules) */}
-                  <div className="pointer-events-auto inline-flex items-center gap-0.5 p-1 rounded-xl bg-[#f8fafc]/95 border border-slate-900/12 shadow-sm shrink-0 overflow-x-auto max-w-full no-scrollbar">
-                    {activePracticeModules.map((item) => {
-                      const active = activity === item.id;
-                      const done = schoolProgress.completedModules[item.id];
-                      return (
+                  {/* Compact On-Demand Atelier Switcher (prevents accidental mid-maneuver taps & frees 3D sightlines) */}
+                  {(() => {
+                    const activeMod = activePracticeModules.find((m) => m.id === activity);
+                    return (
+                      <div className="relative pointer-events-auto shrink-0">
                         <button
-                          key={item.id}
                           type="button"
-                          onClick={() => launchModule(item.id)}
-                          className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-sky-700 text-white'
-                              : done
-                                ? 'text-emerald-700 hover:bg-emerald-50'
-                                : 'text-slate-600 hover:text-slate-950'
-                          }`}
+                          onClick={() => setAtelierPickerOpen((v) => !v)}
+                          aria-expanded={atelierPickerOpen}
+                          className="min-h-[34px] px-3 py-1 rounded-xl bg-[#f8fafc]/95 border border-slate-900/12 shadow-sm text-[11px] font-bold text-slate-800 hover:bg-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
-                          {compactHint ? item.shortTitle : `${item.number} · ${item.shortTitle}`}
+                          <span className="text-sky-800">
+                            {activeMod
+                              ? `Atelier ${activeMod.number} · ${activeMod.shortTitle}`
+                              : 'Ateliers'}
+                          </span>
+                          <span className="text-slate-400 font-mono-tabular">
+                            ({completedModulesCount}/{activeModules.length})
+                          </span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 text-slate-500 transition-transform ${
+                              atelierPickerOpen ? 'rotate-180' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
                         </button>
-                      );
-                    })}
-                  </div>
+
+                        {atelierPickerOpen && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-25"
+                              onClick={() => setAtelierPickerOpen(false)}
+                              aria-hidden="true"
+                            />
+                            <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-30 w-[min(300px,calc(100vw-1.5rem))] max-h-[55dvh] overflow-y-auto rounded-2xl bg-[#f8fafc] border border-slate-900/14 p-1.5 shadow-2xl space-y-0.5">
+                              {activePracticeModules.map((item) => {
+                                const isCurrent = activity === item.id;
+                                const done = schoolProgress.completedModules[item.id];
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setAtelierPickerOpen(false);
+                                      launchModule(item.id);
+                                    }}
+                                    className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl text-left text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                                      isCurrent
+                                        ? 'bg-sky-700 text-white'
+                                        : done
+                                          ? 'text-emerald-800 hover:bg-emerald-50'
+                                          : 'text-slate-700 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    <span className="truncate">
+                                      {item.number}. {item.title}
+                                    </span>
+                                    {done && (
+                                      <Check
+                                        className={`w-3.5 h-3.5 shrink-0 ${
+                                          isCurrent ? 'text-white' : 'text-emerald-600'
+                                        }`}
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Active Coach Guidance Box */}
                   {isShortLandscape ? (
@@ -2416,9 +2654,26 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                           </span>
                         )}
                         {activity === 'final_course' && (
-                          <span className="font-mono-tabular text-emerald-700">
-                            · {finalCourseHud.distM} m · {turnCueLabel} ·{' '}
-                            {formatSchoolDurationSec(finalCourseHud.elapsedSec)}
+                          <span className="font-mono-tabular text-emerald-700 inline-flex items-center gap-1.5">
+                            <span>
+                              · {finalCourseHud.distM} m · {turnCueLabel} ·{' '}
+                              {formatSchoolDurationSec(finalCourseHud.elapsedSec)}
+                            </span>
+                            {onToggleFinalCourseGhost && (
+                              <button
+                                type="button"
+                                onClick={onToggleFinalCourseGhost}
+                                className={`pointer-events-auto inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold cursor-pointer border ${
+                                  finalCourseGhostEnabled
+                                    ? 'bg-sky-600 text-white border-sky-700'
+                                    : 'bg-slate-200 text-slate-600 border-slate-300'
+                                }`}
+                                title="Afficher ou masquer le char fantôme de référence du moniteur"
+                              >
+                                <Ghost className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                {finalCourseGhostEnabled ? 'Fantôme ON' : 'Fantôme OFF'}
+                              </button>
+                            )}
                           </span>
                         )}
                       </div>
@@ -2855,6 +3110,45 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
         </div>
       )}
 
+      {/* Desktop Quick Keyboard Guide (clarifies ↓ = Border / ↑ = Relâcher so beginners never stall) */}
+      {!isWindLab && !controlsGuideDismissed && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-15 hidden lg:flex items-center gap-3 px-3.5 py-1.5 rounded-xl bg-[#f8fafc]/92 border border-slate-900/12 text-[11px] text-slate-700 shadow-sm pointer-events-auto whitespace-nowrap"
+          style={{ bottom: 'max(0.95rem, env(safe-area-inset-bottom))' }}
+        >
+          <span>
+            <strong className="font-mono-tabular text-slate-950">← / →</strong> Tourner
+          </span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span>
+            <strong className="font-mono-tabular text-orange-700">↓ ou S</strong> Border (tirer)
+          </span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span>
+            <strong className="font-mono-tabular text-sky-700">↑ ou Z</strong> Relâcher
+          </span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span>
+            <strong className="font-mono-tabular text-slate-950">X</strong> Tout lâcher
+          </span>
+          <button
+            type="button"
+            aria-label="Masquer l’aide clavier"
+            onClick={() => {
+              setControlsGuideDismissed(true);
+              try {
+                window.sessionStorage.setItem('cvbm_novice_keys_dismissed_v1', '1');
+              } catch {
+                // ignore
+              }
+            }}
+            className="ml-0.5 text-slate-400 hover:text-slate-800 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {/* ================================================================= */}
       {/* COMMAND 2 (Bottom-Right): ÉCOUTE (Relâcher / Border)              */}
       {/* ================================================================= */}
@@ -2874,7 +3168,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
           {!isShortLandscape && (
             <div className="text-[11px] font-bold text-slate-900 bg-[#f8fafc]/90 border border-slate-900/10 rounded-lg px-2 py-0.5 flex items-center gap-2">
               <span className="hidden md:inline text-[10px] font-mono-tabular text-slate-500">
-                ↑ / ↓
+                ↑ Ouvrir · ↓ Tirer
               </span>
               <span>2. Écoute</span>
             </div>
@@ -2935,7 +3229,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
                 ? '↑ LÂCHE !'
                 : activity === 'two_wheels' && twoWheelsStage === 'balancing' && twoWheelsHeelDeg >= 28
                   ? '↑ CHOQUE !'
-                  : 'Relâcher'}
+                  : '↑ Relâcher'}
             </span>
 
             <div className="relative w-3 sm:w-3.5 flex-1 my-1.5 rounded-full bg-slate-200 overflow-hidden pointer-events-none">
@@ -2954,7 +3248,7 @@ export const NoviceExperience: React.FC<NoviceExperienceProps> = ({
             </div>
 
             <span className="text-[9px] sm:text-[10px] font-bold text-orange-700 pointer-events-none">
-              Border
+              ↓ Border
             </span>
 
             <div

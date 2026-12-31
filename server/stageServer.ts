@@ -177,9 +177,12 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
     };
 
     ws.on('message', (raw) => {
+      try {
       let msg: StageClientToServerMessage;
       try {
-        msg = JSON.parse(String(raw)) as StageClientToServerMessage;
+        const parsed: unknown = JSON.parse(String(raw));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        msg = parsed as StageClientToServerMessage;
       } catch {
         return;
       }
@@ -462,6 +465,9 @@ export function createStageWebSocketServer(server: http.Server): WebSocketServer
 
       if (msg.type === 'stage:leave') {
         detachCurrent();
+      }
+      } catch {
+        // Ignore malformed stage frames cleanly
       }
     });
 

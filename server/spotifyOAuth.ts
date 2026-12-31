@@ -45,8 +45,23 @@ export function getExpectedOrigin(): string {
   return new URL(getAppUrl()).origin;
 }
 
-export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
-  return Boolean(originHeader && originHeader === getExpectedOrigin());
+export function isAllowedRequestOrigin(
+  originHeader: string | undefined,
+  hostHeader?: string | string[],
+  forwardedProto?: string | string[],
+): boolean {
+  if (!originHeader || typeof originHeader !== 'string') return false;
+  if (originHeader === getExpectedOrigin()) return true;
+
+  const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  const host = typeof rawHost === 'string' ? rawHost.split(',')[0].trim() : '';
+  if (!host || !/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(host)) return false;
+
+  const rawProto = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+  const proto =
+    typeof rawProto === 'string' && rawProto.split(',')[0].trim() === 'http' ? 'http' : 'https';
+
+  return originHeader === `https://${host}` || originHeader === `${proto}://${host}`;
 }
 
 export function getRedirectUri(callbackPath = '/auth/callback'): string {

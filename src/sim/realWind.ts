@@ -251,8 +251,8 @@ export async function fetchAllSpotsLiveWeather(options?: {
 }
 
 export function pickBestWindSpot(weatherMap: Record<SpotId, SpotLiveWeather>): SpotId {
-  // Prefer a spot with ideal land-yachting breeze (11-22 kts), otherwise windiest spot
-  let bestId: SpotId = 'st_brevin';
+  // Prefer a spot with ideal land-yachting breeze (11-22 kts), favoring CVBM home beach Lestrevet on ties
+  let bestId: SpotId = 'lestrevet';
   let bestScore = -999;
 
   for (const spot of FRENCH_SPOTS) {
@@ -266,7 +266,7 @@ export function pickBestWindSpot(weatherMap: Record<SpotId, SpotLiveWeather>): S
     } else if (kts > 22 && kts <= 30) {
       score += 22;
     }
-    if (spot.id === 'st_brevin' && kts >= 10 && kts <= 24) {
+    if (spot.id === 'lestrevet' && kts >= 10 && kts <= 24) {
       score += 4;
     }
     if (score > bestScore) {

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Flame,
   Flag,
+  Ghost,
   Home,
   LogIn,
   Navigation,
@@ -15,6 +16,7 @@ import {
   Trophy,
   Zap,
 } from 'lucide-react';
+import type { GhostMode } from '../sim/ghostReference';
 import type { AppUiMode } from '../sim/mobileMotion';
 import {
   computeChronoMedal,
@@ -83,6 +85,9 @@ interface RaceChronoOverlayProps {
   onDismissFreeFinish: () => void;
   onStartChronoFromFree: () => void;
   onOpenWelcome: () => void;
+  ghostMode?: GhostMode;
+  hasPersonalGhost?: boolean;
+  onCycleGhostMode?: () => void;
 }
 
 export function formatChrono(sec: number): string {
@@ -156,6 +161,9 @@ export const RaceChronoOverlay: React.FC<RaceChronoOverlayProps> = ({
   onDismissFreeFinish,
   onStartChronoFromFree,
   onOpenWelcome,
+  ghostMode = 'reference',
+  hasPersonalGhost = false,
+  onCycleGhostMode,
 }) => {
   const { race } = telemetry;
 
@@ -785,6 +793,34 @@ export const RaceChronoOverlay: React.FC<RaceChronoOverlayProps> = ({
                   {formatChrono(race.bestTimeSec)}
                 </span>
               </div>
+            </>
+          )}
+
+          {/* Ghost Mode Toggle */}
+          {onCycleGhostMode && (
+            <>
+              <div className="hidden sm:block w-px h-5 bg-white/12" />
+              <button
+                type="button"
+                onClick={onCycleGhostMode}
+                title="Changer le char fantôme (Mon record / Référence moniteur / Off)"
+                className={`hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                  ghostMode === 'off'
+                    ? 'bg-slate-800/80 text-slate-400 hover:text-slate-200'
+                    : ghostMode === 'personal' && hasPersonalGhost
+                      ? 'bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                      : 'bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
+                }`}
+              >
+                <Ghost className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {ghostMode === 'off'
+                    ? 'Fantôme : Off'
+                    : ghostMode === 'personal' && hasPersonalGhost
+                      ? 'Fantôme : Mon record'
+                      : 'Fantôme : Réf. moniteur'}
+                </span>
+              </button>
             </>
           )}
 

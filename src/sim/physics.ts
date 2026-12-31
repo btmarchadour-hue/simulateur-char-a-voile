@@ -703,6 +703,8 @@ export class LandYachtSimulation {
     }
   }
 
+  public customGhostTimeSec: number | null = null;
+
   public setActiveGhost(samples: GhostSample[], bestTimeSec: number | null): void {
     this.activeGhost = samples;
     this.race.bestTimeSec = bestTimeSec;
@@ -897,7 +899,13 @@ export class LandYachtSimulation {
 
   public getGhostSampleAt(t: number): GhostSample | null {
     if (!this.race.ghostEnabled || this.race.examMode || this.activeGhost.length < 2) return null;
-    if (this.race.phase !== 'running' && this.race.phase !== 'finished') return null;
+    if (
+      this.customGhostTimeSec === null &&
+      this.race.phase !== 'running' &&
+      this.race.phase !== 'finished'
+    ) {
+      return null;
+    }
 
     const list = this.activeGhost;
     if (t <= list[0].t) return list[0];
